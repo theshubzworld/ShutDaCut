@@ -1,107 +1,132 @@
 <div align="center">
 
-<img src="public/brand/readme-banner.png" alt="ShutDaCut — Local-First AI Video Studio for Windows" width="100%" />
+<img src="public/brand/readme-banner.png" alt="ShutDaCut — Free, local-first AI video editor for Windows" width="100%">
 
-<br />
+<br>
 
 ### Cut. Caption. Grade. Upscale.
+**A free, Windows-first AI video studio with 60fps editing, Groq Whisper word-synced lyrics, Premiere-style Color &amp; EQ, and NVIDIA NVENC + NGX 4K upscaling — no account, no watermark, no subscription.**
 
-**Free, local-first AI video editor for Windows** — built for creators who want CapCut speed, Premiere control, word-synced Groq Whisper lyrics, and hardware NVIDIA NVENC + NGX 4K upscaling with **zero watermarks, zero accounts, and zero subscriptions.**
+<br>
 
-<p>
-  <a href="https://github.com/theshubzworld/ShutDaCut/releases">
-    <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10/11" />
-  </a>
-  <img src="https://img.shields.io/badge/Electron%20%2B%20React%20%2B%20FFmpeg-181920?style=for-the-badge&logo=electron&logoColor=F97316" alt="Electron + React + FFmpeg" />
-  <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-Apache%202.0-F97316?style=for-the-badge" alt="Apache License 2.0" />
-  </a>
-  <a href="https://github.com/theshubzworld/ShutDaCut/issues">
-    <img src="https://img.shields.io/badge/PRs-Welcome-22C55E?style=for-the-badge" alt="PRs Welcome" />
-  </a>
-</p>
+<a href="https://github.com/theshubzworld/ShutDaCut/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-Windows%2010%20%2F%2011-f97316?style=for-the-badge" alt="Download for Windows"></a>&nbsp;
+<a href="https://theshubzworld.github.io/ShutDaCut/"><img src="https://img.shields.io/badge/%F0%9F%8C%90%20Website-theshubzworld.github.io%2FShutDaCut-181920?style=for-the-badge" alt="ShutDaCut Website"></a>
 
-<p>
-  <a href="#why-shutdacut">Why ShutDaCut</a> &nbsp;·&nbsp;
-  <a href="#key-features">Features</a> &nbsp;·&nbsp;
-  <a href="#studio-themes">Themes</a> &nbsp;·&nbsp;
-  <a href="#keyboard-shortcuts">Shortcuts</a> &nbsp;·&nbsp;
-  <a href="#groq-whisper-subtitles--lyrics">Groq Whisper</a> &nbsp;·&nbsp;
-  <a href="#optional-nvidia-ngx-ai-upscaler">NVIDIA NGX</a> &nbsp;·&nbsp;
-  <a href="#building-from-source">Build</a>
-</p>
+<br>
+
+[![Latest release](https://img.shields.io/github/v/release/theshubzworld/ShutDaCut?style=flat-square&color=181920&label=release)](https://github.com/theshubzworld/ShutDaCut/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/theshubzworld/ShutDaCut/total?style=flat-square&color=f59e0b)](https://github.com/theshubzworld/ShutDaCut/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-f97316?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/releases)
+[![Built with](https://img.shields.io/badge/Electron%20%2B%20React%20%2B%20FFmpeg-181920?style=flat-square)](#-building-from-source)
+[![License](https://img.shields.io/badge/license-Apache%202.0-10b981?style=flat-square)](LICENSE)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-f59e0b?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/issues)
+
+<br>
+
+[**Why ShutDaCut**](#-why-shutdacut) ·
+[**Quick start**](#-quick-start) ·
+[**Features**](#-features) ·
+[**Themes**](#-studio-themes) ·
+[**Shortcuts**](#-keyboard-shortcuts) ·
+[**Groq Whisper**](#-groq-whisper-subtitles--lyrics) ·
+[**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
+[**Privacy**](#-privacy-by-design) ·
+[**Build**](#-building-from-source)
 
 </div>
 
----
+<sub>
 
-## Why ShutDaCut?
+> Unsigned Windows builds may show a SmartScreen prompt the first time you run the installer. Click **More info → Run anyway**, or build it yourself with `npm run package:win`.
 
-Modern desktop editors either lock basic features like captions and 4K export behind monthly paywalls, or weigh gigabytes of cloud bloat just to trim a 30-second reel. **ShutDaCut** is a native Windows desktop studio that keeps everything fast, local, and under your control.
-
-| Feature | **ShutDaCut** | CapCut Desktop | Premiere Pro |
-| :--- | :---: | :---: | :---: |
-| **100% Free & Open Source (Apache-2.0)** | ✅ | ❌ (Pro paywall) | ❌ (Subscription) |
-| **Zero Watermarks & No Login** | ✅ | ❌ | ❌ |
-| **100% Local Media & Projects** | ✅ | ❌ | ✅ |
-| **60fps Hardware-Locked Preview + NVENC Export** | ✅ | ✅ | ✅ |
-| **Word-Synced Karaoke Captions & Hinglish Lyrics (Groq)** | ✅ (Free API) | 🔒 Pro | ⚠️ Basic |
-| **Live WebAudio 3-Band EQ, Pan & Compressor** | ✅ | ⚠️ Limited | ✅ |
-| **True Original-vs-AI Split-Wipe Compare (NVIDIA NGX)** | ✅ | ❌ | ❌ |
-| **4 Cozy Studio Themes (Dark, Espresso, Paper, Matcha)** | ✅ | ❌ | ❌ |
+</sub>
 
 ---
 
-## Key Features
+## ✨ Why ShutDaCut
 
-### 1. Zero-Lag 60fps Multi-Track Timeline
-- **5 Dedicated Tracks**: `V2 Overlay`, `V1 Main`, `T1 Captions & Titles`, `A1 Voice`, and `A2 Music` with live waveforms and hardware-locked 60fps playhead sync.
-- **Pro Multi-Selection & Batch Editing**: `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, and batch Inspector styling across selected clips.
-- **Premiere-Speed Editing**: Blade Split (`B` / `C`), Ripple Trim Start/End (`Q` / `W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable Clip (`E`), Track Solo (`S`), Extract/Detach Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame, Monitor Snapshot PNG, smooth logarithmic playhead-anchored zoom, and Auto-Scroll Follow Playhead.
+Modern desktop editors either lock captions and 4K export behind monthly paywalls, or require accounts and cloud uploads just to trim a 30-second clip. **ShutDaCut** is a native Windows desktop studio built for instant speed, Premiere-style control, and 100% local ownership.
 
-### 2. 1:1 WYSIWYG Color Grading, Gradients & Compare
-- **Exact Preview-to-Export Parity**: Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and Cinematic Gradient Washes (`Neon`, `Sunset`, `Cinema`, `Emerald`, `Midnight`) render identically in the 60fps viewport and FFmpeg export.
-- **Live Split-Wipe Before/After Compare**: Drag the interactive divider right on the Cinema Monitor to compare ungraded vs graded frames — or **Original 720p vs AI-Upscaled 4K** side by side at full resolution.
+| You want to… | Shortcut / Tool | What happens |
+| :-- | :-: | :-- |
+| ✂️ Split or ripple-trim at playhead | `B` / `Q` / `W` | Precision blade cuts and Premiere-style start/end ripple trims at 60fps. |
+| 🧲 Select & style multiple clips | `Drag` / `Ctrl+Click` | Marquee rubber-band box, locked group drag, and batch Inspector styling. |
+| 🎙️ Generate word-synced lyrics | **Script → Transcribe** | Groq Whisper returns word-level timestamps in ~460 ms (EN / HI / Hinglish) + ASS `\k` karaoke. |
+| 🔇 Strip dead air automatically | **Cut Da Silence** | Local WebAudio energy detector trims silent pauses out of talking-head clips in one click. |
+| 🎨 Grade & compare side by side | **Compare Wipe** | Drag a live Before/After divider for Ungraded vs Graded or **Original 720p vs AI 4K**. |
+| 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
-### 3. Live WebAudio Mixing & Cut Da Silence
-- **Real-Time Audio Chain**: Live WebAudio 3-Band EQ (Low/Mid/High), Stereo Pan, Dynamics Compressor, Fade In/Out, and a zero-rerender Stereo VU Meter.
-- **Cut Da Silence**: Local WebAudio dead-air detector strips awkward pauses out of talking-head clips in one click.
+### ShutDaCut at a glance
 
-### 4. Groq Whisper Word-Synced Captions & Karaoke
-- **Sub-Second Transcription**: Powered by Groq's `whisper-large-v3-turbo` with word-level timestamps, smart pause & punctuation cue grouping, and language selection (English, Hindi, Hinglish, Auto-Detect).
-- **Animated Word Karaoke**: 5 creator caption presets (`Hormozi`, `Karaoke`, `Minimal`, `Neon`, `Cinema`), inline lyric editor, `.SRT` export, and hardware-burned ASS `\k` karaoke timing on MP4 export.
+| | **ShutDaCut** | CapCut Desktop | Premiere Pro |
+| :-- | :-: | :-: | :-: |
+| Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
+| Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
+| 60fps multi-track timeline + NVENC | ✅ Local FFmpeg + NVENC | ✅ | ✅ |
+| Word-synced karaoke & Hinglish lyrics | ✅ Free BYOK Groq Whisper | 🔒 Pro | ⚠️ Basic |
+| Live WebAudio 3-Band EQ, Pan & Compressor | ✅ Real-time + exported | ⚠️ Limited | ✅ |
+| Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
+| Cozy Studio Themes | ✅ **4 themes** (Paper, Matcha, Dark, Espresso) | ❌ | ❌ |
 
-### 5. Standalone NVIDIA NGX AI Upscaler *(Optional Local Drop-In)*
-- **RTX Video Super Resolution (VSR v1.1)**: `1×–4×` upscaling, Quality `1–4`, and TrueHDR tone mapping directly on your RTX GPU.
-- **DLSS Frame Generation (`60 / 90 / 120 fps`)** & **DLSS 5 Neural Remaster (`Natural` / `Cinematic`)**, plus combined VSR + FPS mode and Stage-2 Export AI post-pass.
-- **Compare Track (`V2`) vs Replace**: Place upscaled clips on `V2` above the original for instant A/B inspection, or replace the clip in place.
+---
 
-### 6. Hardware-Accelerated MP4 Export
+## 🚀 Quick start
+
+1. **Download** `ShutDaCut Setup x.y.z.exe` from the [latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
+2. **Run the installer.** Pick your install folder; it creates Desktop and Start Menu shortcuts with the **Playhead Slice** icon.
+3. **Drop your clips** into the Media Pool (or click **Sample Kit** to try a built-in demo timeline immediately).
+4. **Cut, caption, grade & export** straight to local MP4 — no login, no watermark.
+
+---
+
+## 🧰 Features
+
+### 🎬 60fps Multi-Track Timeline & Pro Multi-Select
+- **5 Dedicated Tracks:** `V2 Overlay`, `V1 Main`, `T1 Captions & Titles`, `A1 Voice`, and `A2 Music` with live waveforms and a zero-rerender `playheadClock` engine.
+- **Marquee & Multi-Clip Workflow:** `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, and batch Inspector styling.
+- **Premiere Pack 1 Editing:** Blade (`B`/`C`), Ripple Trim (`Q`/`W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame (2s), Monitor Snapshot PNG, smooth logarithmic zoom, and Auto-Scroll Follow Playhead.
+
+### 🎨 1:1 WYSIWYG Color Grading, Washes & Split-Wipe Compare
+- **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
+- **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
+
+### 🎙️ Live WebAudio Mixing & Cut Da Silence
+- **Real-Time Audio Chain:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, and a zero-rerender Stereo VU Meter.
+- **Cut Da Silence:** Local WebAudio dead-air detector strips pauses out of talking-head clips in one click.
+
+### 💬 Groq Whisper Word-Synced Captions & Karaoke
+- **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
+- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
+
+### ⚡ Hardware NVENC Export & Social Aspect Ratios
 - Auto-detects **NVIDIA NVENC (`h264_nvenc`)** with automatic `libx264` fallback.
-- Supports `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait aspect ratios with toggleable social Safe Zone guides.
+- 1-click `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait canvas modes with toggleable Safe Zone guides.
 
 ---
 
-## Studio Themes
+## 🎨 Studio Themes
 
-Switch instantly from the Top Bar palette button (saved automatically in `localStorage`). The Cinema Monitor viewport always stays neutral `#08090B` dark so your color grading stays accurate in every theme:
+Switch instantly from the Top Bar palette button (persisted in `localStorage`). The Cinema Monitor always stays neutral `#08090B` dark so your color grading stays accurate in every theme:
 
-- **Carbon Dark** — Deep neutral charcoal studio with warm ember accents
-- **Midnight Espresso** — Cozy roasted-coffee dark mode for late-night cuts
-- **Warm Paper** — Soft cream daylight workspace (`#FBF8F3`) with crisp dark ink
-- **Matcha Cream** — Calm sage-tinted light studio (`#F5F9F3`)
+| Theme | Vibe | Surface |
+| :-- | :-- | :-- |
+| **Warm Paper** | Cozy cream daylight desk | `#FBF8F3` |
+| **Matcha Cream** | Calm sage-tinted light studio | `#F5F9F3` |
+| **Carbon Dark** | Deep neutral charcoal studio | `#0C0D12` |
+| **Midnight Espresso** | Warm roasted-coffee dark mode | `#130F0C` |
 
 ---
 
-## Keyboard Shortcuts
+## ⌨️ Keyboard shortcuts
 
 | Shortcut | Action |
-| :--- | :--- |
-| `Space` | Play / Pause |
+| :-- | :-- |
+| `Space` | Play / Pause 60fps preview |
 | `V` / `B` (or `C`) | Selection Tool / Blade Split Tool |
 | `Q` / `W` | Ripple Trim Clip Start / End to Playhead |
 | `E` | Enable / Disable Selected Clip(s) |
-| `Ctrl+Shift+A` | Extract / Detach Audio to `A1` |
+| `S` | Solo Track (from track header) |
+| `Ctrl+Shift+A` | Extract / Detach Audio onto `A1` |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / Cut / Paste Clips at Playhead |
 | `Ctrl+Shift+C` / `Ctrl+Alt+V` | Copy / Paste Clip Attributes (Color, EQ, Style) |
 | `Ctrl+A` / `Esc` | Select All Clips / Clear Selection |
@@ -110,9 +135,9 @@ Switch instantly from the Top Bar palette button (saved automatically in `localS
 
 ---
 
-## Groq Whisper Subtitles & Lyrics
+## 🎤 Groq Whisper subtitles & lyrics
 
-ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API key for ultra-fast Whisper transcription:
+ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API key for ultra-fast word-level transcription:
 
 1. Open the **Script / Captions** panel in ShutDaCut.
 2. Paste your `gsk_...` API key in Settings.
@@ -120,31 +145,30 @@ ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API k
 
 ---
 
-## Optional NVIDIA NGX AI Upscaler
+## ✨ Optional NVIDIA NGX AI Upscaler
 
-To keep the repository lightweight (and comply with NVIDIA redistributable licensing), the ~1 GB NGX runtime binaries are excluded from git (`engine/` is in `.gitignore`).
+To keep the repository lightweight (and comply with NVIDIA redistributable licensing), the ~1 GB NGX runtime binaries are excluded from git (`/engine/` is in `.gitignore`).
 
-If you have an NVIDIA RTX GPU and want local **RTX VSR / DLSS Frame Gen / DLSS 5 Neural Remaster** inside ShutDaCut:
-1. Place the standalone NGX runtime folder at `engine/ngx/` inside the project root (or next to the packaged app).
-2. ShutDaCut automatically detects `engine/ngx/` on startup and unlocks the **AI Upscale** tab in the Inspector and Export Modal.
+If you have an NVIDIA RTX GPU and want local **RTX VSR (`1×–4×`, TrueHDR) / DLSS Frame Gen (`60–120fps`) / DLSS 5 Neural Remaster** inside ShutDaCut:
 
----
-
-## Privacy by Design
-
-- **100% Local Processing**: Video files, proxies, audio mixing, silence removal, color grading, and FFmpeg/NVENC exports never leave your PC.
-- **No Telemetry, No Accounts**: Zero analytics, zero crash trackers, zero sign-in walls.
-- **Explicit Cloud Calls Only**: The only external network request ShutDaCut ever makes is when you explicitly trigger Groq Whisper transcription with your own API key.
+1. Place the standalone NGX runtime folder at `engine/ngx/` inside the project root (or next to the installed app).
+2. ShutDaCut automatically detects `engine/ngx/` on startup and unlocks **AI Upscale** in the Inspector (with `Compare Track (V2)` vs `Replace Clip`) and Stage-2 Export AI post-pass.
 
 ---
 
-## Building from Source
+## 🔒 Privacy by design
+
+- **100% Local Processing:** Media, proxies, waveforms, WebAudio DSP, silence removal, color grading, and FFmpeg/NVENC exports never leave your PC.
+- **No Telemetry, No Accounts:** Zero analytics, zero tracking beacons, zero login walls.
+- **Explicit Cloud Calls Only:** The only external request ShutDaCut ever makes is when you explicitly trigger Groq Whisper transcription with your own API key.
+
+---
+
+## 🛠️ Building from source
 
 ### Prerequisites
 - **Windows 10 / 11** (64-bit)
 - **Node.js 20+** and **npm**
-
-### Commands
 
 ```powershell
 # 1. Clone the repo
@@ -172,18 +196,18 @@ npm run icons
 
 ---
 
-## Tech Stack
+## 🧩 More apps by Shubz World
 
-- **Desktop**: Electron 33 + TypeScript + esbuild
-- **UI**: React 19 + Vite 6 + Tailwind CSS 3 + Lucide Icons
-- **State**: Zustand 5 + zero-rerender `playheadClock` pub/sub engine
-- **Media Engine**: `ffmpeg-static`, `ffprobe-static`, WebAudio API, HTML5 Canvas 2D Compositor, optional NVIDIA NGX CLI
+| App | What it does | Links |
+| :-- | :-- | :-- |
+| **Recordme** | Free Windows system-tray screen recorder, 5 ms freeze-frame snip, 13-tool Paint Studio & 65 ms offline OCR | [Website](https://theshubzworld.github.io/RecordME/) · [GitHub](https://github.com/theshubzworld/RecordME) |
+| **Owlio** | Free, 100% offline Windows voice typing across 100+ languages & Hinglish (local Whisper / Bodhan / Parakeet) | [Website](https://theshubzworld.github.io/OwliO/) · [GitHub](https://github.com/theshubzworld/OwliO) |
 
 ---
 
 <div align="center">
 
-Part of the **theshubzworld** local-first creator suite alongside [Recordme](https://github.com/theshubzworld) & [Owlio](https://github.com/theshubzworld).
+Built by **Shubz World** · [theinstadna.com](https://theinstadna.com) · [@theshubzworld](https://github.com/theshubzworld) · [@theinstadna](https://instagram.com/theinstadna) · [@shubz.ai.labs](https://instagram.com/shubz.ai.labs)
 
 Licensed under the [Apache License 2.0](LICENSE).
 

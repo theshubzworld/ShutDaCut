@@ -12,7 +12,7 @@
     "type": "git",
     "url": "https://github.com/theshubzworld/ShutDaCut.git"
   },
-  "homepage": "https://github.com/theshubzworld/ShutDaCut#readme",
+  "homepage": "https://theshubzworld.github.io/ShutDaCut/",
   "bugs": {
     "url": "https://github.com/theshubzworld/ShutDaCut/issues"
   },
@@ -78,7 +78,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "ShutDaCut"
+      "shortcutName": "ShutDaCut",
+      "installerIcon": "public/icons/shutdacut.ico",
+      "uninstallerIcon": "public/icons/shutdacut.ico",
+      "installerHeaderIcon": "public/icons/shutdacut.ico"
     }
   }
 }

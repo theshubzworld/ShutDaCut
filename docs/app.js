@@ -1,0 +1,328 @@
+(() => {
+  const REPO = 'theshubzworld/ShutDaCut';
+  const FALLBACK_VERSION = 'v0.1.0';
+
+  // 1. 4-Theme Studio Switcher (Warm Paper, Matcha Cream, Carbon Dark, Midnight Espresso)
+  const THEMES = [
+    { id: 'paper', name: 'Warm Paper', swatch: 'linear-gradient(135deg, #fbf8f3 50%, #f97316 50%)' },
+    { id: 'matcha', name: 'Matcha Cream', swatch: 'linear-gradient(135deg, #f5f9f3 50%, #10b981 50%)' },
+    { id: 'dark', name: 'Carbon Dark', swatch: 'linear-gradient(135deg, #0c0d12 50%, #f97316 50%)' },
+    { id: 'espresso', name: 'Midnight Espresso', swatch: 'linear-gradient(135deg, #1c1612 50%, #fb923c 50%)' },
+  ];
+
+  const root = document.documentElement;
+  const themeBadge = document.getElementById('grade-theme-badge');
+
+  function applyTheme(id) {
+    const valid = THEMES.find((t) => t.id === id) || THEMES[0];
+    root.dataset.theme = valid.id;
+    localStorage.setItem('shutdacut-site-theme', valid.id);
+
+    document.querySelectorAll('.theme-dot').forEach((dot) => {
+      dot.classList.toggle('active', dot.dataset.setTheme === valid.id);
+    });
+    document.querySelectorAll('#theme-grid .swatch-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.setTheme === valid.id);
+    });
+    if (themeBadge) themeBadge.textContent = `Theme · ${valid.name}`;
+  }
+
+  document.querySelectorAll('.theme-dot').forEach((dot) => {
+    dot.addEventListener('click', () => applyTheme(dot.dataset.setTheme));
+  });
+
+  // Build Theme Swatch Grid inside Showcase
+  const themeGrid = document.getElementById('theme-grid');
+  if (themeGrid) {
+    THEMES.forEach((t) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'swatch-btn';
+      btn.dataset.setTheme = t.id;
+      btn.innerHTML = `<span class="swatch-dot" style="background:${t.swatch}"></span><span>${t.name}</span>`;
+      btn.addEventListener('click', () => applyTheme(t.id));
+      themeGrid.appendChild(btn);
+    });
+  }
+
+  applyTheme(localStorage.getItem('shutdacut-site-theme') || 'paper');
+
+  // 2. Populate Mini Waveform Bars inside Hero Monitor
+  const waveformEl = document.getElementById('mini-waveform');
+  if (waveformEl) {
+    const heights = [
+      6, 12, 9, 15, 11, 7, 14, 16, 10, 6, 13, 15, 11, 8, 14, 16, 9, 7, 13, 15, 12, 8, 14, 11, 6, 10, 14, 8, 5, 9, 12, 7,
+      11, 15, 13, 7, 10, 16, 12, 8, 14, 11, 6, 13, 15, 9, 7, 14, 12, 8, 15, 10, 6, 11, 13, 9, 7, 12, 8, 5, 10, 7,
+    ];
+    waveformEl.innerHTML = heights.map((h) => `<i style="height:${h}px"></i>`).join('');
+  }
+
+  // 3. Draggable Before / After Split-Wipe in Hero Cinema Monitor
+  const viewport = document.getElementById('cinema-viewport');
+  const miniTimeline = document.getElementById('mini-timeline');
+  let dragging = false;
+
+  function setWipeFromClientX(clientX) {
+    if (!viewport) return;
+    const rect = viewport.getBoundingClientRect();
+    const pct = Math.max(12, Math.min(88, ((clientX - rect.left) / rect.width) * 100));
+    const val = `${pct.toFixed(1)}%`;
+    viewport.style.setProperty('--wipe', val);
+    if (miniTimeline) miniTimeline.style.setProperty('--wipe', val);
+  }
+
+  if (viewport) {
+    viewport.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      viewport.setPointerCapture(e.pointerId);
+      setWipeFromClientX(e.clientX);
+    });
+    viewport.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      setWipeFromClientX(e.clientX);
+    });
+    viewport.addEventListener('pointerup', () => {
+      dragging = false;
+    });
+    viewport.addEventListener('pointercancel', () => {
+      dragging = false;
+    });
+  }
+
+  // 4. Interactive Hero Studio Modes (exact aligned text on Before/After so dragging wipe sharpens & grades in place!)
+  const HERO_MODES = {
+    ngx: {
+      title: 'ShutDaCut · 4K 60 FPS · NVENC + NGX',
+      afterBg:
+        'radial-gradient(circle at 70% 42%, rgba(249, 115, 22, 0.56), transparent 52%), radial-gradient(circle at 26% 74%, rgba(56, 189, 248, 0.25), transparent 50%), linear-gradient(135deg, #0d1626 0%, #1d2b44 45%, #4a2312 100%)',
+      leftBadge: 'Before · Original 720p',
+      rightBadge: 'After · VSR 2× + Cinema',
+      headline: 'RTX VSR 4K + Cinema Grade',
+      sub: 'Drag the split-wipe to inspect raw 720p source vs neural detail & 1:1 FFmpeg color.',
+      karaoke: 'Every frame feels <span class="kw-hi">sharper.</span>',
+      tlBadge: 'AI 2×',
+      status: 'RTX VSR · Compare Live',
+    },
+    timeline: {
+      title: 'ShutDaCut · 60 FPS Multi-Track Timeline',
+      afterBg:
+        'radial-gradient(circle at 66% 42%, rgba(56, 189, 248, 0.45), transparent 54%), linear-gradient(135deg, #0b1627 0%, #172554 52%, #1e1b4b 100%)',
+      leftBadge: 'Raw Uncut · 02:14',
+      rightBadge: 'Tight Edit · 00:42',
+      headline: '60fps Multi-Track & Ripple Cut',
+      sub: 'Blade split (B), Q/W ripple trim, marquee group drag & 1-click Cut Da Silence.',
+      karaoke: 'Cut dead air in <span class="kw-hi">one click.</span>',
+      tlBadge: 'RIPPLE',
+      status: 'B / Q / W · 60 FPS Lock',
+    },
+    lyrics: {
+      title: 'ShutDaCut · Groq Whisper Word Karaoke',
+      afterBg:
+        'radial-gradient(circle at 68% 40%, rgba(236, 72, 153, 0.48), transparent 52%), linear-gradient(135deg, #1e1033 0%, #3b1754 52%, #1b1733 100%)',
+      leftBadge: 'No Subtitles',
+      rightBadge: 'Groq · 462 ms Synced',
+      headline: 'Word-Synced Hinglish & EN Lyrics',
+      sub: 'Sub-second Whisper v3 Turbo timestamps, 5 viral styles, .SRT & ASS \\k burn-in.',
+      karaoke: 'Exact word timing in <span class="kw-hi">462 ms.</span>',
+      tlBadge: 'ASS \\k',
+      status: 'Whisper v3 Turbo · Ready',
+    },
+    color: {
+      title: 'ShutDaCut · Premiere Color & WebAudio EQ',
+      afterBg:
+        'radial-gradient(circle at 68% 44%, rgba(16, 185, 129, 0.46), transparent 52%), radial-gradient(circle at 30% 70%, rgba(245, 158, 11, 0.3), transparent 52%), linear-gradient(135deg, #0c1f1c 0%, #14332d 50%, #2c1e12 100%)',
+      leftBadge: 'Ungraded + Raw Mic',
+      rightBadge: 'Graded + 3-Band EQ',
+      headline: 'Premiere Grade + Live 3-Band EQ',
+      sub: 'Real-time WebAudio EQ, Pan, Compressor & cinema color washes with 1:1 NVENC export.',
+      karaoke: 'Studio sound & <span class="kw-hi">cinema grade.</span>',
+      tlBadge: 'EQ + FX',
+      status: 'WebAudio DSP · 1:1 Parity',
+    },
+  };
+
+  function setHeroMode(key) {
+    const m = HERO_MODES[key];
+    if (!m) return;
+    document.querySelectorAll('.dock-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === key);
+    });
+    const el = (id) => document.getElementById(id);
+    if (el('monitor-title')) el('monitor-title').textContent = m.title;
+    if (el('cinema-after')) el('cinema-after').style.background = m.afterBg;
+    if (el('wipe-badge-left')) el('wipe-badge-left').textContent = m.leftBadge;
+    if (el('wipe-badge-right')) el('wipe-badge-right').textContent = m.rightBadge;
+    if (el('before-headline')) el('before-headline').textContent = m.headline;
+    if (el('before-sub')) el('before-sub').textContent = m.sub;
+    if (el('after-headline')) el('after-headline').textContent = m.headline;
+    if (el('after-sub')) el('after-sub').textContent = m.sub;
+    if (el('karaoke-pill')) el('karaoke-pill').innerHTML = m.karaoke;
+    if (el('tl-badge')) el('tl-badge').textContent = m.tlBadge;
+    if (el('dock-status')) el('dock-status').textContent = m.status;
+  }
+
+  document.querySelectorAll('.dock-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setHeroMode(btn.dataset.mode));
+  });
+  setHeroMode('ngx');
+
+  // 5. Interactive Color Washes & Caption Presets Showcase
+  const WASHES = [
+    { name: 'Cinema', bg: 'radial-gradient(circle at 72% 35%, rgba(249,115,22,0.58), transparent 55%), linear-gradient(135deg, #0d1b2a 0%, #1b263b 52%, #4a2410 100%)' },
+    { name: 'Sunset', bg: 'radial-gradient(circle at 28% 30%, rgba(251,191,36,0.52), transparent 55%), linear-gradient(135deg, #431407 0%, #9a3412 48%, #701a75 100%)' },
+    { name: 'Neon', bg: 'radial-gradient(circle at 74% 32%, rgba(236,72,153,0.55), transparent 52%), linear-gradient(135deg, #0f172a 0%, #312e81 52%, #0e7490 100%)' },
+    { name: 'Emerald', bg: 'radial-gradient(circle at 68% 36%, rgba(16,185,129,0.52), transparent 55%), linear-gradient(135deg, #052e16 0%, #064e3b 52%, #0f172a 100%)' },
+    { name: 'Midnight', bg: 'radial-gradient(circle at 30% 35%, rgba(99,102,241,0.48), transparent 55%), linear-gradient(135deg, #020617 0%, #1e1b4b 55%, #0f172a 100%)' },
+  ];
+
+  const CAPTIONS = [
+    { id: 'karaoke', name: 'Karaoke', html: 'Cut faster. <span>Keep every frame.</span>' },
+    { id: 'hormozi', name: 'Hormozi', html: 'ZERO WATERMARKS. <span>100% LOCAL.</span>' },
+    { id: 'minimal', name: 'Minimal', html: 'Clean captions with <span>exact timing.</span>' },
+    { id: 'neon', name: 'Neon', html: 'Glow lyrics on <span>NVENC 60fps.</span>' },
+    { id: 'cinema', name: 'Cinema', html: 'Every frame feels <span>sharper.</span>' },
+  ];
+
+  const washPills = document.getElementById('wash-pills');
+  const washOverlay = document.getElementById('grade-wash-overlay');
+  const washBadge = document.getElementById('grade-wash-badge');
+
+  if (washPills && washOverlay) {
+    WASHES.forEach((w, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cap-pill-btn${idx === 0 ? ' active' : ''}`;
+      btn.textContent = w.name;
+      btn.addEventListener('click', () => {
+        washPills.querySelectorAll('.cap-pill-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        washOverlay.style.background = w.bg;
+        if (washBadge) washBadge.textContent = `Wash · ${w.name}`;
+      });
+      washPills.appendChild(btn);
+    });
+    washOverlay.style.background = WASHES[0].bg;
+  }
+
+  const capPills = document.getElementById('caption-pills');
+  const capPreview = document.getElementById('grade-caption-preview');
+
+  if (capPills && capPreview) {
+    CAPTIONS.forEach((c, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cap-pill-btn${idx === 0 ? ' active' : ''}`;
+      btn.textContent = c.name;
+      btn.addEventListener('click', () => {
+        capPills.querySelectorAll('.cap-pill-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        capPreview.className = `grade-caption-preview style-${c.id}`;
+        capPreview.innerHTML = c.html;
+      });
+      capPills.appendChild(btn);
+    });
+  }
+
+  // 6. Tabbed Keyboard Shortcuts
+  const SHORTCUTS = {
+    edit: [
+      { action: 'Play / Pause 60fps Preview', sub: 'Hardware-locked zero-rerender playhead clock', keys: ['Space'] },
+      { action: 'Select Tool / Blade Split Tool', sub: 'Switch cleanly between pointer and razor cuts', keys: ['V', 'B'] },
+      { action: 'Ripple Trim Clip Start / End', sub: 'Instant Premiere-style Q/W trim straight to playhead', keys: ['Q', 'W'] },
+      { action: 'Copy · Cut · Paste at Playhead', sub: 'Duplicate or move clips accurately across tracks', keys: ['Ctrl', 'C / X / V'] },
+      { action: 'Enable / Disable Selected Clip(s)', sub: 'Toggle clip visibility without deleting it', keys: ['E'] },
+      { action: 'Undo / Redo Timeline History', sub: 'Full multi-step undo stack for every edit', keys: ['Ctrl', 'Z / Y'] },
+    ],
+    select: [
+      { action: 'Multi-Select Toggle / Range Select', sub: 'Select multiple clips across any track for group drag', keys: ['Ctrl', 'Click'] },
+      { action: 'Marquee Rubber-Band Selection', sub: 'Drag empty timeline space to lasso clips together', keys: ['Drag'] },
+      { action: 'Select All / Clear Selection', sub: 'Batch style captions or shift entire timeline', keys: ['Ctrl', 'A / Esc'] },
+      { action: 'Track Solo Toggle', sub: 'Isolate V1, V2, A1 or A2 instantly from track header', keys: ['S'] },
+      { action: 'Copy / Paste Clip Attributes', sub: 'Transfer color grade, EQ, scale & style across clips', keys: ['Ctrl', 'Shift', 'C'] },
+      { action: 'Delete Selected Clip(s)', sub: 'Remove selected video, caption, or audio blocks', keys: ['Del'] },
+    ],
+    mix: [
+      { action: 'Extract / Detach Audio to A1', sub: 'Separate clip audio onto A1 for independent mixing', keys: ['Ctrl', 'Shift', 'A'] },
+      { action: 'Before / After Split-Wipe Compare', sub: 'Drag live divider for Ungraded vs Graded or Raw vs AI 4K', keys: ['Compare'] },
+      { action: 'FFmpeg Freeze Frame (2s)', sub: 'Right-click any video clip to insert a crisp hold frame', keys: ['Right-Click'] },
+      { action: 'Monitor Snapshot PNG', sub: 'Save full-resolution graded frame directly from preview', keys: ['Snapshot'] },
+      { action: 'Groq Whisper Word-Synced Lyrics', sub: 'Transcribe EN / HI / Hinglish with 5 karaoke presets', keys: ['Script'] },
+      { action: 'Hardware NVENC / NGX Export', sub: 'Export MP4 in 9:16, 16:9, 1:1 or 4:5 with optional 4K pass', keys: ['Export'] },
+    ],
+  };
+
+  const shortcutList = document.getElementById('shortcut-list');
+  function renderShortcuts(tabKey) {
+    if (!shortcutList) return;
+    document.querySelectorAll('.shortcut-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.tab === tabKey);
+    });
+    const rows = SHORTCUTS[tabKey] || [];
+    shortcutList.innerHTML = rows
+      .map(
+        (r) => `
+      <div class="shortcut-row">
+        <div>
+          <div class="shortcut-action">${r.action}</div>
+          <div class="shortcut-sub">${r.sub}</div>
+        </div>
+        <div class="kbd-group">${r.keys.map((k) => `<kbd class="key">${k}</kbd>`).join('')}</div>
+      </div>`
+      )
+      .join('');
+  }
+
+  document.querySelectorAll('.shortcut-tab').forEach((btn) => {
+    btn.addEventListener('click', () => renderShortcuts(btn.dataset.tab));
+  });
+  renderShortcuts('edit');
+
+  // 7. Live GitHub Repo & Latest Release Hydration
+  async function loadGitHubMeta() {
+    try {
+      const [repoRes, relRes] = await Promise.all([
+        fetch(`https://api.github.com/repos/${REPO}`, { headers: { Accept: 'application/vnd.github+json' } }),
+        fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } }),
+      ]);
+
+      if (repoRes.ok) {
+        const repo = await repoRes.json();
+        const starsEl = document.getElementById('repo-stars');
+        if (starsEl && typeof repo.stargazers_count === 'number') {
+          starsEl.textContent = repo.stargazers_count.toLocaleString();
+        }
+      }
+
+      if (relRes.ok) {
+        const latest = await relRes.json();
+        const tag = latest.tag_name || FALLBACK_VERSION;
+        const exe = (latest.assets || []).find((a) => /\.exe$/i.test(a.name || ''));
+        const url = exe?.browser_download_url || latest.html_url;
+
+        document.querySelectorAll('[data-latest-version]').forEach((el) => {
+          el.textContent = tag;
+        });
+        if (url) {
+          document.querySelectorAll('[data-download-exe]').forEach((a) => a.setAttribute('href', url));
+        }
+        if (exe) {
+          document.querySelectorAll('[data-download-label]').forEach((el) => {
+            el.textContent = 'Download for Windows';
+          });
+        }
+        const dateEl = document.getElementById('latest-date');
+        if (dateEl && latest.published_at) {
+          dateEl.textContent = new Date(latest.published_at).toLocaleDateString(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+          });
+        }
+      }
+    } catch {
+      // Keep graceful static fallbacks
+    }
+  }
+
+  loadGitHubMeta();
+})();

@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en" data-theme="paper">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ShutDaCut — Free Local-First AI Video Editor for Windows</title>
+    <meta
+      name="description"
+      content="Cut. Caption. Grade. Upscale. Free, open-source Windows 10/11 video editor with 60fps multi-track timeline, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, 4 Studio Themes, and NVIDIA NVENC + NGX 4K upscaling."
+    />
+    <meta name="author" content="Shubz World (@theshubzworld)" />
+    <link rel="icon" type="image/svg+xml" href="./assets/mark.svg" />
+    <link rel="icon" type="image/png" href="./assets/icon-256.png" />
+
+    <!-- Open Graph / Social Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://theshubzworld.github.io/ShutDaCut/" />
+    <meta property="og:title" content="ShutDaCut — Free Local-First AI Video Editor for Windows" />
+    <meta
+      property="og:description"
+      content="60fps multi-track timeline, Groq Whisper word-synced karaoke, Premiere-style Color & WebAudio EQ, 4 Studio Themes, and optional NVIDIA NGX 4K upscaling. Apache 2.0."
+    />
+    <meta property="og:image" content="https://theshubzworld.github.io/ShutDaCut/assets/og-banner.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ShutDaCut — Local-First AI Video Studio for Windows" />
+    <meta name="twitter:image" content="https://theshubzworld.github.io/ShutDaCut/assets/og-banner.png" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css?v=1" />
+  </head>
+  <body>
+    <div class="clapper-ribbon" aria-hidden="true"></div>
+
+    <header class="site-header">
+      <div class="container nav-inner">
+        <a href="#top" class="brand" aria-label="ShutDaCut Home">
+          <img src="./assets/mark.svg" alt="" class="brand-mark" width="36" height="36" />
+          <span>ShutDa<span class="brand-accent">Cut</span></span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#features">Features</a>
+          <a href="#studio-look">Themes &amp; Grade</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#compare">Compare</a>
+          <a href="#releases">Build</a>
+          <a href="#more-apps">More Apps</a>
+        </nav>
+
+        <div class="nav-actions">
+          <div class="theme-switcher" role="group" aria-label="Studio Theme Switcher">
+            <button type="button" class="theme-dot active" data-set-theme="paper" title="Warm Paper theme"></button>
+            <button type="button" class="theme-dot" data-set-theme="matcha" title="Matcha Cream theme"></button>
+            <button type="button" class="theme-dot" data-set-theme="dark" title="Carbon Dark theme"></button>
+            <button type="button" class="theme-dot" data-set-theme="espresso" title="Midnight Espresso theme"></button>
+          </div>
+          <a
+            href="https://github.com/theshubzworld/ShutDaCut"
+            target="_blank"
+            rel="noopener"
+            class="btn btn-secondary btn-sm"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.07.78 2.15v3.19c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"
+              />
+            </svg>
+            <span class="btn-text-hide">GitHub</span>
+          </a>
+          <a
+            data-download-exe
+            href="https://github.com/theshubzworld/ShutDaCut/releases"
+            class="btn btn-primary btn-sm"
+          >
+            Get App <span class="btn-text-hide" data-latest-version>v0.1.0</span>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top">
+      <!-- HERO -->
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <div class="eyebrow">
+              <span class="rec-dot" aria-hidden="true"></span>
+              Local-First AI Video Studio · Windows 10 / 11
+            </div>
+            <h1>
+              Cut. Caption.<br />
+              Grade. <span class="accent">Upscale.</span>
+            </h1>
+            <p class="hero-sub">
+              A free, open-source Windows creator video editor with a 60fps multi-track timeline, Groq Whisper
+              word-synced lyrics, Premiere-style Color &amp; WebAudio EQ, and standalone NVIDIA NGX 4K upscaling — zero
+              watermarks, zero login.
+            </p>
+
+            <div class="hero-cta-row">
+              <a
+                data-download-exe
+                href="https://github.com/theshubzworld/ShutDaCut/releases"
+                class="btn btn-primary btn-lg"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span data-download-label>Download / Releases</span>
+              </a>
+              <a
+                href="https://github.com/theshubzworld/ShutDaCut"
+                target="_blank"
+                rel="noopener"
+                class="btn btn-secondary btn-lg"
+              >
+                View Source
+              </a>
+            </div>
+
+            <div class="release-meta">
+              <span class="meta-pill">Version: <strong data-latest-version>v0.1.0</strong></span>
+              <span class="meta-pill">Export: <strong>NVENC + x264</strong></span>
+              <span class="meta-pill">License: <strong>Apache 2.0</strong></span>
+              <span class="meta-pill">Account: <strong>None required</strong></span>
+            </div>
+
+            <p class="smartscreen-note">
+              100% local media &amp; FFmpeg export. Run straight from source in 30 seconds with
+              <code>npm install &amp;&amp; npm start</code> or package a Windows installer via <code>npm run package:win</code>.
+            </p>
+          </div>
+
+          <!-- Interactive Cinema Studio Monitor with Draggable Before/After Split-Wipe -->
+          <div class="monitor-wrap">
+            <div class="studio-monitor" aria-label="Interactive ShutDaCut Cinema Monitor Preview">
+              <div class="monitor-chrome">
+                <div class="traffic-lights" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="monitor-title" id="monitor-title">ShutDaCut · 4K 60 FPS · NVENC + NGX</div>
+              </div>
+
+              <div class="cinema-viewport" id="cinema-viewport" style="--wipe: 52%;">
+                <!-- Before Layer -->
+                <div class="cinema-layer cinema-before">
+                  <div class="cinema-scene-art"></div>
+                  <div class="cinema-subject">
+                    <div class="cinema-subject-title" id="before-headline">Raw 720p Flat Footage</div>
+                    <div class="cinema-subject-sub" id="before-sub">Soft compression edges, flat shadows &amp; ungraded source.</div>
+                  </div>
+                </div>
+
+                <!-- After Layer (clipped by --wipe) -->
+                <div class="cinema-layer cinema-after" id="cinema-after">
+                  <div class="cinema-scene-art"></div>
+                  <div class="cinema-subject">
+                    <div class="cinema-subject-title" id="after-headline">RTX VSR 2× + Cinema Grade</div>
+                    <div class="cinema-subject-sub" id="after-sub">Crisp neural detail, warm amber highlights &amp; 1:1 FFmpeg parity.</div>
+                  </div>
+                </div>
+
+                <span class="wipe-badge wipe-badge-left" id="wipe-badge-left">Before · Original 720p</span>
+                <span class="wipe-badge wipe-badge-right" id="wipe-badge-right">After · VSR 2× + Cinema</span>
+
+                <div class="wipe-line" aria-hidden="true">
+                  <div class="wipe-knob">↔</div>
+                </div>
+
+                <div class="karaoke-pill" id="karaoke-pill">
+                  Every frame feels <span class="kw-hi">sharper.</span>
+                </div>
+                <span class="wipe-hint">Drag to compare</span>
+              </div>
+
+              <!-- Mini 3-Track Timeline -->
+              <div class="mini-timeline" id="mini-timeline" style="--wipe: 52%;">
+                <div class="mini-playhead" aria-hidden="true"></div>
+                <div class="tl-row">
+                  <span class="tl-tag">V1</span>
+                  <div class="tl-lane">
+                    <div class="tl-clip tl-v1" style="flex: 1.55;">
+                      <span>Main_Hook.mp4</span>
+                      <span class="tl-v1-ai" id="tl-badge">AI 2×</span>
+                    </div>
+                    <div class="tl-clip tl-v1" style="flex: 1;">
+                      <span>Broll_02.mp4</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="tl-row">
+                  <span class="tl-tag">T1</span>
+                  <div class="tl-lane">
+                    <div class="tl-clip tl-t1" style="flex: 1;">T Every frame feels</div>
+                    <div class="tl-clip tl-t1" style="flex: 1.05;">T sharper with NVENC</div>
+                    <div class="tl-clip tl-t1" style="flex: 0.72;">T zero watermark</div>
+                  </div>
+                </div>
+                <div class="tl-row">
+                  <span class="tl-tag">A1</span>
+                  <div class="tl-lane">
+                    <div class="tl-a1" id="mini-waveform" aria-hidden="true"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="monitor-dock">
+                <div class="dock-tabs" role="tablist" aria-label="Studio Workspace Modes">
+                  <button type="button" class="dock-tab active" data-mode="ngx"><kbd>NGX</kbd> Upscale</button>
+                  <button type="button" class="dock-tab" data-mode="timeline"><kbd>B</kbd> Timeline</button>
+                  <button type="button" class="dock-tab" data-mode="lyrics"><kbd>Groq</kbd> Lyrics</button>
+                  <button type="button" class="dock-tab" data-mode="color"><kbd>FX</kbd> Color &amp; EQ</button>
+                </div>
+                <div class="dock-status" id="dock-status">RTX VSR · Compare Live</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- METRICS -->
+      <section class="metrics-strip" aria-label="Studio highlights">
+        <div class="container metrics-grid">
+          <div class="metric-card">
+            <div class="metric-val">60 <span class="accent">fps</span></div>
+            <div class="metric-label">Zero-rerender playhead &amp; preview</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">~460 <span class="accent">ms</span></div>
+            <div class="metric-label">Groq Whisper word-synced lyrics</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">1:1 <span class="accent">WYSIWYG</span></div>
+            <div class="metric-label">Exact monitor-to-FFmpeg parity</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">4× <span class="accent">RTX</span></div>
+            <div class="metric-label">Optional local NVIDIA NGX VSR</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">$0 <span class="accent">/mo</span></div>
+            <div class="metric-label">No watermark · Apache 2.0</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- FEATURES -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Everything In One Native Desktop Studio</div>
+            <h2>CapCut speed meets Premiere precision — 100% local on Windows.</h2>
+            <p>
+              Edit multi-track timelines, clean dead air, burn word-synced karaoke, color grade with live split-wipe
+              compare, and render with NVIDIA NVENC without uploading a single frame.
+            </p>
+          </div>
+
+          <div class="features-grid">
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+                </span>
+                <span class="feature-tag">B · Q · W</span>
+              </div>
+              <h3>60fps Multi-Track &amp; Multi-Select</h3>
+              <p>Five dedicated tracks (<code>V2</code>, <code>V1</code>, <code>T1</code>, <code>A1</code>, <code>A2</code>) with marquee box selection, locked group drag, and batch Inspector edits.</p>
+              <ul class="feature-bullets">
+                <li>Blade split (<code>B</code>/<code>C</code>), ripple trim (<code>Q</code>/<code>W</code>), &amp; Copy/Paste Attributes</li>
+                <li>Extract Audio (<code>Ctrl+Shift+A</code>), Track Solo (<code>S</code>), &amp; Disable Clip (<code>E</code>)</li>
+                <li>FFmpeg Freeze Frame, Monitor Snapshot PNG &amp; smooth zoom</li>
+              </ul>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+                </span>
+                <span class="feature-tag">1:1 Parity</span>
+              </div>
+              <h3>Premiere Color, Washes &amp; Split-Wipe</h3>
+              <p>Dial in Exposure, Contrast, Saturation, Temp, Tint, Highlights, Shadows, Vignette, Sharpen, and cinematic gradient washes.</p>
+              <ul class="feature-bullets">
+                <li>Interactive Before/After wipe right on the Cinema Monitor</li>
+                <li>Identical RGBA overlay &amp; color curves in FFmpeg export</li>
+                <li>Monitor viewport stays neutral <code>#08090B</code> dark in all themes</li>
+              </ul>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                </span>
+                <span class="feature-tag">Groq Whisper</span>
+              </div>
+              <h3>Word-Synced Lyrics &amp; Karaoke</h3>
+              <p>Transcribe English, Hindi, or Hinglish in under a second using your own free Groq key with exact per-word timing.</p>
+              <ul class="feature-bullets">
+                <li>5 creator caption styles: Hormozi, Karaoke, Minimal, Neon, Cinema</li>
+                <li>Smart pause &amp; punctuation cue grouping + inline lyric editor</li>
+                <li>Export <code>.SRT</code> or burn exact ASS <code>\k</code> karaoke into MP4</li>
+              </ul>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>
+                </span>
+                <span class="feature-tag">Live WebAudio</span>
+              </div>
+              <h3>3-Band EQ, Compressor &amp; Cut Silence</h3>
+              <p>Shape voice and music live during playback with zero-latency WebAudio DSP and a stereo VU meter.</p>
+              <ul class="feature-bullets">
+                <li>Live Low/Mid/High EQ, Stereo Pan, Compressor &amp; Fade In/Out</li>
+                <li>1-click <strong>Cut Da Silence</strong> local dead-air remover</li>
+                <li>Audio filters mirrored cleanly into FFmpeg export chain</li>
+              </ul>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>
+                </span>
+                <span class="feature-tag">Optional NGX</span>
+              </div>
+              <h3>Standalone NVIDIA NGX AI Upscaler</h3>
+              <p>Drop in the optional local RTX runtime at <code>engine/ngx/</code> to upscale clips and exports directly on your GPU.</p>
+              <ul class="feature-bullets">
+                <li>RTX VSR v1.1 (<code>1×–4×</code>, Quality 1–4, TrueHDR) + DLSS-FG <code>60–120fps</code></li>
+                <li>DLSS 5 Neural Remaster + Stage-2 Export AI post-pass</li>
+                <li>Compare Track (<code>V2</code>) vs Replace + Hi-Res Original-vs-AI wipe</li>
+              </ul>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon-row">
+                <span class="feature-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                </span>
+                <span class="feature-tag">NVENC MP4</span>
+              </div>
+              <h3>Hardware Export &amp; Social Ratios</h3>
+              <p>Auto-detects <strong>NVIDIA NVENC (<code>h264_nvenc</code>)</strong> with automatic <code>libx264</code> fallback for every Windows PC.</p>
+              <ul class="feature-bullets">
+                <li>1-click <code>9:16</code> Reels/Shorts, <code>16:9</code> YouTube, <code>1:1</code> &amp; <code>4:5</code> canvas</li>
+                <li>Toggleable TikTok / Reels / Shorts Safe Zone guides</li>
+                <li>4 cozy Studio Themes saved automatically to <code>localStorage</code></li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE THEMES, COLOR WASHES & CAPTION STYLES -->
+      <section class="section" id="studio-look">
+        <div class="container">
+          <div class="showcase-panel">
+            <div>
+              <div class="section-kicker">Cozy Themes · Color Washes · Captions</div>
+              <h2 style="margin: 0 0 10px; font-size: clamp(1.55rem, 2.6vw, 2.08rem); font-weight: 800; letter-spacing: -0.03em;">
+                Make your studio feel yours — keep your monitor color-true.
+              </h2>
+              <p style="margin: 0; color: var(--ink-muted); font-size: 0.94rem;">
+                Try ShutDaCut's 4 live studio themes right on this page, mix cinematic gradient washes, and preview all
+                5 animated caption presets:
+              </p>
+
+              <div class="control-group-label">1. Studio Theme (switches this page live)</div>
+              <div class="swatch-grid" id="theme-grid"></div>
+
+              <div class="control-group-label">2. Cinematic Color Wash</div>
+              <div class="caption-pills" id="wash-pills"></div>
+
+              <div class="control-group-label">3. Word-Synced Caption Preset</div>
+              <div class="caption-pills" id="caption-pills"></div>
+            </div>
+
+            <div class="grade-canvas">
+              <div class="grade-wash-overlay" id="grade-wash-overlay"></div>
+              <div class="grade-hud-top">
+                <span class="grade-pill" id="grade-theme-badge">Theme · Warm Paper</span>
+                <span class="grade-pill" id="grade-wash-badge">Wash · Cinema</span>
+              </div>
+              <div class="grade-caption-stage">
+                <div class="grade-caption-preview style-karaoke" id="grade-caption-preview">
+                  Cut faster. <span>Keep every frame.</span>
+                </div>
+              </div>
+              <div class="grade-hud-bottom">
+                <span>Cinema Monitor · Neutral #08090B</span>
+                <span style="color: #34d399; font-weight: 700;">1:1 FFmpeg Parity ✓</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SHORTCUTS -->
+      <section class="section" id="shortcuts">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Premiere-Speed Editing</div>
+            <h2>Hands on the keyboard. Zero menu hunting.</h2>
+            <p>Every everyday cut, ripple trim, attribute paste, and track solo is one keypress away.</p>
+          </div>
+
+          <div class="shortcut-panel">
+            <div class="shortcut-tabs" role="tablist">
+              <button type="button" class="shortcut-tab active" data-tab="edit">Timeline &amp; Edit</button>
+              <button type="button" class="shortcut-tab" data-tab="select">Multi-Select &amp; Tracks</button>
+              <button type="button" class="shortcut-tab" data-tab="mix">Audio, Color &amp; Export</button>
+            </div>
+            <div class="shortcut-list" id="shortcut-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- COMPARISON -->
+      <section class="section" id="compare">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">ShutDaCut At A Glance</div>
+            <h2>No subscriptions, no paywalled captions, no cloud lock-in.</h2>
+          </div>
+
+          <div class="table-card">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>Capability</th>
+                  <th class="col-shutdacut">ShutDaCut</th>
+                  <th>CapCut Desktop</th>
+                  <th>Premiere Pro</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Price &amp; License</td>
+                  <td class="col-shutdacut">Free, Open Source (Apache 2.0)</td>
+                  <td>Pro subscription paywalls</td>
+                  <td>Monthly subscription</td>
+                </tr>
+                <tr>
+                  <td>Watermarks &amp; Account Login</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Zero watermarks, no login</td>
+                  <td><span class="check-no">✕</span> Account + Pro locks</td>
+                  <td><span class="check-no">✕</span> Creative Cloud required</td>
+                </tr>
+                <tr>
+                  <td>60fps Multi-Track Timeline + NVENC Export</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Local FFmpeg + NVENC</td>
+                  <td><span class="check-yes">✓</span></td>
+                  <td><span class="check-yes">✓</span></td>
+                </tr>
+                <tr>
+                  <td>Word-Synced Karaoke &amp; Hinglish Lyrics</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Free BYOK Groq Whisper</td>
+                  <td><span class="check-no">✕</span> Locked behind Pro</td>
+                  <td>Basic captions</td>
+                </tr>
+                <tr>
+                  <td>Live WebAudio 3-Band EQ, Pan &amp; Cut Silence</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Built-in &amp; real-time</td>
+                  <td>Limited</td>
+                  <td><span class="check-yes">✓</span></td>
+                </tr>
+                <tr>
+                  <td>Original-vs-AI Split-Wipe (NVIDIA NGX 4K)</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> VSR + DLSS-FG + DLSS 5</td>
+                  <td><span class="check-no">✕</span></td>
+                  <td><span class="check-no">✕</span></td>
+                </tr>
+                <tr>
+                  <td>Cozy Studio Themes (Paper, Matcha, Dark, Espresso)</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> 4 built-in themes</td>
+                  <td><span class="check-no">✕</span></td>
+                  <td><span class="check-no">✕</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- RELEASES & BUILD / PRIVACY -->
+      <section class="section" id="releases">
+        <div class="container trust-grid">
+          <div class="trust-card">
+            <div>
+              <div class="section-kicker">Latest Release · <span id="latest-date">Open Source on GitHub</span></div>
+              <h3>ShutDaCut Studio <span data-latest-version>v0.1.0</span></h3>
+            </div>
+            <ul class="release-notes-list" id="latest-notes-list">
+              <li><strong>60fps Multi-Track Engine:</strong> Zero-rerender playhead clock, marquee multi-select, Blade/Q/W ripple &amp; Extract Audio.</li>
+              <li><strong>Groq Whisper Word Karaoke:</strong> Sub-second English/Hindi/Hinglish word timing + 5 viral caption presets + ASS <code>\k</code> burn-in.</li>
+              <li><strong>1:1 Color &amp; Live WebAudio EQ:</strong> Premiere-style grading, gradient washes, 3-band EQ, Compressor &amp; Cut Da Silence.</li>
+              <li><strong>Optional NVIDIA NGX 4K Upscaler:</strong> Drop local RTX runtime into <code>engine/ngx/</code> for VSR 4K, DLSS-FG &amp; split-wipe compare.</li>
+            </ul>
+            <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+              <a
+                data-download-exe
+                href="https://github.com/theshubzworld/ShutDaCut/releases"
+                class="btn btn-primary btn-sm"
+              >
+                Releases (<span data-latest-version>v0.1.0</span>)
+              </a>
+              <a
+                href="https://github.com/theshubzworld/ShutDaCut"
+                target="_blank"
+                rel="noopener"
+                class="btn btn-secondary btn-sm"
+              >
+                Browse Repo
+              </a>
+              <span style="font-family:var(--font-mono); font-size:0.78rem; color:var(--ink-soft); margin-left:auto;">
+                Stars: <strong id="repo-stars" style="color:var(--ink);">—</strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="trust-card">
+            <div>
+              <div class="section-kicker">Privacy &amp; Build From Source</div>
+              <h3>100% local media. Zero telemetry. Build in 30 seconds.</h3>
+            </div>
+            <p style="margin:0; font-size:0.91rem; color:var(--ink-muted);">
+              Your videos, proxies, audio mixes, and exports never leave your Windows PC. Your optional Groq Whisper key
+              lives only in <code>%APPDATA%\shutdacut\settings.json</code>.
+            </p>
+            <pre class="code-block"><code>git clone https://github.com/theshubzworld/ShutDaCut.git
+cd ShutDaCut
+npm install
+npm start            # builds &amp; opens ShutDaCut Studio
+npm run package:win  # builds Windows NSIS installer</code></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- MORE APPS BY SHUBZ WORLD -->
+      <section class="section" id="more-apps" style="padding-top: 24px;">
+        <div class="container">
+          <div class="section-head" style="margin-bottom: 24px;">
+            <div class="section-kicker">More Apps by Shubz World</div>
+            <h2>Companion Windows creator tools built with the same local-first craft.</h2>
+          </div>
+
+          <div class="more-apps-stack">
+            <!-- Recordme -->
+            <div class="more-app-card">
+              <div class="more-app-left">
+                <img
+                  src="./assets/recordme-icon-128.png"
+                  alt="Recordme icon"
+                  class="more-app-icon"
+                  width="64"
+                  height="64"
+                />
+                <div class="more-app-info">
+                  <div class="more-app-title-row">
+                    <h3>Recordme</h3>
+                    <span class="feature-tag">Screen Recorder &amp; Snip · Windows 10 / 11</span>
+                    <span class="feature-tag" style="color: var(--emerald);">Offline OCR</span>
+                  </div>
+                  <p>
+                    System-tray Windows capture &amp; motion studio. 5 ms freeze-frame screenshots with Win32 auto
+                    window snap, 13-tool Paint Studio, 65 ms offline Windows OCR, and zero-drift 60fps auto-zoom screen
+                    recording.
+                  </p>
+                  <div class="more-app-pills">
+                    <span>Smart Auto-Zoom</span>
+                    <span>13 Paint Tools</span>
+                    <span>65 ms Offline OCR</span>
+                  </div>
+                </div>
+              </div>
+              <div class="more-app-actions">
+                <a
+                  href="https://theshubzworld.github.io/RecordME/"
+                  target="_blank"
+                  rel="noopener"
+                  class="btn btn-primary btn-sm"
+                >
+                  Visit Recordme Website
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M7 17 17 7" />
+                    <path d="M7 7h10v10" />
+                  </svg>
+                </a>
+                <a
+                  href="https://github.com/theshubzworld/RecordME"
+                  target="_blank"
+                  rel="noopener"
+                  class="btn btn-secondary btn-sm"
+                >
+                  GitHub Repo
+                </a>
+              </div>
+            </div>
+
+            <!-- Owlio -->
+            <div class="more-app-card">
+              <div class="more-app-left">
+                <img
+                  src="./assets/owlio-icon-128.png"
+                  alt="Owlio icon"
+                  class="more-app-icon"
+                  width="64"
+                  height="64"
+                />
+                <div class="more-app-info">
+                  <div class="more-app-title-row">
+                    <h3>Owlio</h3>
+                    <span class="feature-tag">Voice Typing · Windows 10 / 11</span>
+                    <span class="feature-tag" style="color: var(--emerald);">100% Offline</span>
+                  </div>
+                  <p>
+                    Free, offline voice typing companion for any Windows app. Press a shortcut and speak naturally into
+                    VS Code, Slack, Notion, or any text box — powered by local Whisper, Bodhan Flex &amp; Parakeet TDT
+                    across 100+ languages including 27 Indian languages &amp; Hinglish.
+                  </p>
+                  <div class="more-app-pills">
+                    <span>Local CPU &amp; NVIDIA GPU</span>
+                    <span>100+ Languages + Hinglish</span>
+                    <span>No Account Required</span>
+                  </div>
+                </div>
+              </div>
+              <div class="more-app-actions">
+                <a
+                  href="https://theshubzworld.github.io/OwliO/"
+                  target="_blank"
+                  rel="noopener"
+                  class="btn btn-primary btn-sm"
+                >
+                  Visit Owlio Website
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M7 17 17 7" />
+                    <path d="M7 7h10v10" />
+                  </svg>
+                </a>
+                <a
+                  href="https://github.com/theshubzworld/OwliO"
+                  target="_blank"
+                  rel="noopener"
+                  class="btn btn-secondary btn-sm"
+                >
+                  GitHub Repo
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BOTTOM CTA -->
+      <section class="section" style="padding-top: 24px;">
+        <div class="container">
+          <div class="cta-banner">
+            <div>
+              <h2>Ready to cut faster without paywalls?</h2>
+              <p>Open ShutDaCut locally on Windows. Drop in your clips, transcribe in 460 ms, and export crisp NVENC MP4s.</p>
+            </div>
+            <div style="display:flex; gap:12px; flex-wrap:wrap;">
+              <a
+                data-download-exe
+                href="https://github.com/theshubzworld/ShutDaCut/releases"
+                class="btn btn-primary btn-lg"
+              >
+                Get ShutDaCut <span data-latest-version>v0.1.0</span>
+              </a>
+              <a
+                href="https://github.com/theshubzworld/ShutDaCut"
+                target="_blank"
+                rel="noopener"
+                class="btn btn-secondary btn-lg"
+                style="background:#1d1f29; color:#fffdf9; border-color:rgba(255,255,255,0.22);"
+              >
+                Star on GitHub
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-inner">
+          <div style="display:flex; align-items:center; gap:10px;">
+            <img src="./assets/mark.svg" alt="" width="24" height="24" />
+            <span><strong>ShutDaCut Studio</strong> · Apache 2.0 · Windows 10 / 11</span>
+          </div>
+          <div class="footer-links">
+            <a href="https://github.com/theshubzworld/ShutDaCut" target="_blank" rel="noopener">Repository</a>
+            <a href="https://github.com/theshubzworld/ShutDaCut/releases" target="_blank" rel="noopener">Releases</a>
+            <a href="https://github.com/theshubzworld/ShutDaCut/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
+            <a href="https://github.com/theshubzworld/ShutDaCut/issues" target="_blank" rel="noopener">Report Issue</a>
+          </div>
+        </div>
+
+        <div class="footer-maker">
+          <div class="maker-id">
+            <img
+              src="https://avatars.githubusercontent.com/u/176368083?v=4&s=64"
+              alt="Shubz World"
+              class="maker-avatar"
+              width="28"
+              height="28"
+              loading="lazy"
+            />
+            <span>Built by <strong>Shubz World</strong></span>
+          </div>
+          <div class="maker-socials">
+            <a href="https://theinstadna.com" target="_blank" rel="noopener" class="social-pill" aria-label="Website theinstadna.com">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="2" y1="12" x2="22" y2="12" />
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+              </svg>
+              theinstadna.com
+            </a>
+            <a href="https://github.com/theshubzworld" target="_blank" rel="noopener" class="social-pill" aria-label="GitHub @theshubzworld">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.1.78-.25.78-.55v-1.94c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.07.78 2.15v3.19c0 .31.21.66.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+              </svg>
+              @theshubzworld
+            </a>
+            <a href="https://instagram.com/theinstadna" target="_blank" rel="noopener" class="social-pill" aria-label="Instagram @theinstadna">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+              </svg>
+              @theinstadna
+            </a>
+            <a href="https://instagram.com/shubz.ai.labs" target="_blank" rel="noopener" class="social-pill" aria-label="Instagram @shubz.ai.labs">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+                <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+                <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+              </svg>
+              @shubz.ai.labs
+            </a>
+          </div>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js?v=1"></script>
+  </body>
+</html>
