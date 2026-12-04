@@ -1,0 +1,780 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  AiUpscaleRequest,
+  ClipColor,
+  ExportConfig,
+  ExportProgressEvent,
+  GradientOverlayId,
+  MediaAsset,
+  ProjectPayload,
+  TimelineClip,
+} from '../shared/types';
+import { detectCapabilities, resolveFfmpegPath } from './mediaProbe';
+import { cancelActiveUpscale, runAiUpscale } from './upscaler';
+
+let activeExportProc: ChildProcess | null = null;
+let exportCancelled = false;
+
+export function cancelActiveExport(): void {
+  exportCancelled = true;
+  cancelActiveUpscale();
+  if (activeExportProc && !activeExportProc.killed) {
+    try {
+      activeExportProc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+  activeExportProc = null;
+}
+
+function formatAssTime(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const h = Math.floor(clamped / 3600000);
+  const m = Math.floor((clamped % 3600000) / 60000);
+  const s = Math.floor((clamped % 60000) / 1000);
+  const cs = Math.floor((clamped % 1000) / 10);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function hexToAssColor(hex: string, alphaHex = '00'): string {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length !== 6) return `&H${alphaHex}FFFFFF`;
+  const r = clean.slice(0, 2);
+  const g = clean.slice(2, 4);
+  const b = clean.slice(4, 6);
+  return `&H${alphaHex}${b}${g}${r}`.toUpperCase();
+}
+
+function escapeAssText(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}').replace(/\n/g, '\\N');
+}
+
+function buildAssSubtitleFile(
+  textClips: TimelineClip[],
+  outWidth: number,
+  outHeight: number
+): string | null {
+  if (textClips.length === 0) return null;
+  const lines: string[] = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${outWidth}`,
+    `PlayResY: ${outHeight}`,
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Default,Segoe UI,${Math.round(outWidth * 0.058)},&H00FFFFFF,&H0000FFFF,&H0012121A,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,5,40,40,40,1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+  ];
+
+  for (const clip of textClips) {
+    const st = clip.textStyle;
+    if (!st || !st.text.trim()) continue;
+    const start = formatAssTime(clip.timelineStartMs);
+    const end = formatAssTime(clip.timelineStartMs + clip.durationMs);
+    const pxX = Math.round(outWidth * (0.5 + clip.transform.x * 0.5));
+    const pxY = Math.round(outHeight * st.yPos);
+    const narrowFactor = outWidth < outHeight ? Math.max(0.72, outWidth / (outHeight * 0.72)) : 1;
+    const fontSize = Math.max(
+      18,
+      Math.round((st.fontSize / 1080) * outWidth * clip.transform.scale * narrowFactor)
+    );
+    const baseCol = hexToAssColor(st.color || '#FFFFFF');
+    const accentCol = hexToAssColor(st.accentColor || '#F28C28');
+    const outlineCol = st.preset === 'neon' ? accentCol : '&H000B0B10';
+    const borderTag =
+      st.preset === 'karaoke'
+        ? '\\bord5\\shad0'
+        : st.preset === 'minimal'
+          ? '\\bord2\\shad1'
+          : '\\bord5\\shad3';
+
+    const useKaraokeWords =
+      (st.preset === 'hormozi' || st.preset === 'karaoke') &&
+      Array.isArray(st.words) &&
+      st.words.length > 0;
+
+    if (useKaraokeWords) {
+      // Emit true ASS \k karaoke timing synced to exact Groq word timestamps!
+      let cursorMs = clip.timelineStartMs;
+      const parts: string[] = [];
+      st.words!.forEach((w, idx) => {
+        const wStart = Math.max(cursorMs, w.startMs);
+        const leadCs = Math.max(0, Math.round((wStart - cursorMs) / 10));
+        if (leadCs > 0) parts.push(`{\\k${leadCs}}`);
+        const durCs = Math.max(8, Math.round((w.endMs - wStart) / 10));
+        const wordTxt = escapeAssText(st.uppercase ? w.word.toUpperCase() : w.word);
+        const sep = idx < st.words!.length - 1 ? ' ' : '';
+        parts.push(`{\\k${durCs}}${wordTxt}${sep}`);
+        cursorMs = Math.max(wStart + 80, w.endMs);
+      });
+      const tag = `{\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\1c${accentCol}\\2c${baseCol}\\3c${outlineCol}${borderTag}}`;
+      lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tag}${parts.join('')}`);
+    } else {
+      const rawText = st.uppercase ? st.text.toUpperCase() : st.text;
+      const text = escapeAssText(rawText);
+      const tag = `{\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\c${baseCol}\\3c${outlineCol}${borderTag}}`;
+      lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tag}${text}`);
+    }
+  }
+
+  const assPath = path.join(os.tmpdir(), `shutdacut-sub-${Date.now()}.ass`);
+  fs.writeFileSync(assPath, lines.join('\n'), 'utf8');
+  return assPath;
+}
+
+function escapeFfmpegFilterPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+}
+
+function buildAtempoChain(speed: number): string {
+  const filters: string[] = [];
+  let rem = Math.max(0.25, Math.min(4, speed));
+  while (rem > 2.0) {
+    filters.push('atempo=2.0');
+    rem /= 2.0;
+  }
+  while (rem < 0.5) {
+    filters.push('atempo=0.5');
+    rem /= 0.5;
+  }
+  filters.push(`atempo=${rem.toFixed(4)}`);
+  return filters.join(',');
+}
+
+function buildColorFilters(color: ClipColor): string[] {
+  if (!color.enabled) return [];
+  const k = Math.max(0, Math.min(1, color.intensity ?? 1));
+  let b = color.brightness + (color.highlights || 0) * 0.12 + (color.shadows || 0) * 0.1;
+  let c =
+    1 +
+    color.contrast +
+    ((color.highlights || 0) - (color.shadows || 0)) * 0.15 -
+    (color.fadedFilm || 0) * 0.2;
+  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65;
+
+  if (color.look === 'vivid') {
+    c += 0.12 * k;
+    s += 0.3 * k;
+  } else if (color.look === 'cinema') {
+    c += 0.15 * k;
+    s -= 0.14 * k;
+  } else if (color.look === 'moody') {
+    b -= 0.05 * k;
+    c += 0.2 * k;
+    s -= 0.25 * k;
+  } else if (color.look === 'warm') {
+    b += 0.02 * k;
+    s += 0.14 * k;
+  } else if (color.look === 'teal_orange') {
+    c += 0.14 * k;
+    s += 0.16 * k;
+  } else if (color.look === 'film_fade') {
+    b += 0.04 * k;
+    c -= 0.12 * k;
+    s -= 0.14 * k;
+  } else if (color.look === 'bw') {
+    s = Math.max(0, 1 - k);
+    c += 0.18 * k;
+  }
+
+  const out: string[] = [];
+  if (Math.abs(b) > 0.005 || Math.abs(c - 1) > 0.005 || Math.abs(s - 1) > 0.005) {
+    out.push(`eq=brightness=${b.toFixed(3)}:contrast=${c.toFixed(3)}:saturation=${Math.max(0, s).toFixed(3)}`);
+  }
+  const temp = (color.temperature || 0) + (color.look === 'warm' ? 0.25 * k : 0);
+  const tint = color.tint || 0;
+  if (Math.abs(temp) > 0.02 || Math.abs(tint) > 0.02 || color.look === 'teal_orange') {
+    const rm = (temp * 0.14 + (color.look === 'teal_orange' ? 0.08 * k : 0)).toFixed(3);
+    const gm = (-tint * 0.12).toFixed(3);
+    const bm = (-temp * 0.14).toFixed(3);
+    const bs = (color.look === 'teal_orange' ? 0.14 * k : 0).toFixed(3);
+    out.push(`colorbalance=rm=${rm}:gm=${gm}:bm=${bm}:bs=${bs}`);
+  }
+  if ((color.sharpen || 0) > 0.04) {
+    const amt = (color.sharpen * 1.4).toFixed(2);
+    out.push(`unsharp=5:5:${amt}:5:5:0.0`);
+  }
+  if ((color.vignette || 0) > 0.02) {
+    const angle = (0.3 + color.vignette * 0.9).toFixed(3);
+    out.push(`vignette=angle=${angle}`);
+  }
+  return out;
+}
+
+/**
+ * Generates a lightweight 64x64 RGBA PAM texture matching Canvas2D drawGradientWash()
+ * so FFmpeg renders the exact same Gradient Overlay 1:1 with the live preview!
+ */
+function buildGradientPamFile(id: GradientOverlayId, opacity: number, idx: number): string | null {
+  if (!id || id === 'none' || opacity <= 0.01) return null;
+  const W = 64;
+  const H = 64;
+  const op = Math.max(0, Math.min(0.95, opacity));
+  const header = Buffer.from(
+    `P7\nWIDTH ${W}\nHEIGHT ${H}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`,
+    'ascii'
+  );
+  const pixels = Buffer.alloc(W * H * 4);
+
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+  for (let y = 0; y < H; y++) {
+    const ny = y / (H - 1);
+    for (let x = 0; x < W; x++) {
+      const nx = x / (W - 1);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let a = 0;
+
+      if (id === 'noir_bottom') {
+        const t = clamp01((ny - 0.45) / 0.55);
+        r = 0;
+        g = 0;
+        b = 0;
+        a = t * 0.92 * op;
+      } else if (id === 'teal_cinema') {
+        const t = clamp01((nx + ny) * 0.5);
+        r = lerp(14, 242, t);
+        g = lerp(165, 140, t);
+        b = lerp(233, 40, t);
+        a = 0.42 * op;
+      } else if (id === 'sunset') {
+        const t = clamp01((nx + ny) * 0.5);
+        if (t < 0.55) {
+          const u = t / 0.55;
+          r = lerp(249, 236, u);
+          g = lerp(115, 72, u);
+          b = lerp(22, 153, u);
+          a = lerp(0.5, 0.3, u) * op;
+        } else {
+          const u = (t - 0.55) / 0.45;
+          r = lerp(236, 15, u);
+          g = lerp(72, 23, u);
+          b = lerp(153, 42, u);
+          a = lerp(0.3, 0.42, u) * op;
+        }
+      } else if (id === 'amber_glow') {
+        const dx = nx - 0.2;
+        const dy = ny - 0.15;
+        const d = clamp01(Math.hypot(dx, dy) / 0.9);
+        if (d < 0.55) {
+          const u = d / 0.55;
+          r = lerp(255, 242, u);
+          g = lerp(190, 140, u);
+          b = lerp(118, 40, u);
+          a = lerp(0.65, 0.24, u) * op;
+        } else {
+          const u = (d - 0.55) / 0.45;
+          r = 242;
+          g = 140;
+          b = 40;
+          a = lerp(0.24, 0, u) * op;
+        }
+      }
+
+      const off = (y * W + x) * 4;
+      pixels[off] = Math.round(r);
+      pixels[off + 1] = Math.round(g);
+      pixels[off + 2] = Math.round(b);
+      pixels[off + 3] = Math.round(clamp01(a) * 255);
+    }
+  }
+
+  const pamPath = path.join(os.tmpdir(), `shutdacut-grad-${Date.now()}-${idx}.pam`);
+  fs.writeFileSync(pamPath, Buffer.concat([header, pixels]));
+  return pamPath;
+}
+
+export async function runProjectExport(
+  project: ProjectPayload,
+  config: ExportConfig,
+  onProgress: (ev: ExportProgressEvent) => void
+): Promise<{ ok: boolean; outputPath?: string; error?: string }> {
+  exportCancelled = false;
+  const ffmpeg = resolveFfmpegPath();
+  const caps = await detectCapabilities();
+  const useNvenc =
+    config.encoder === 'nvenc'
+      ? caps.nvencAvailable
+      : config.encoder === 'auto'
+        ? caps.nvencAvailable
+        : false;
+
+  const outW = config.width - (config.width % 2);
+  const outH = config.height - (config.height % 2);
+  const fps = config.fps || 30;
+
+  const assetMap = new Map<string, MediaAsset>();
+  for (const a of project.assets) assetMap.set(a.id, a);
+
+  const trackMap = new Map(project.tracks.map((t, idx) => [t.id, { track: t, order: idx }]));
+
+  const activeClips = project.clips.filter((c) => {
+    if (c.disabled) return false;
+    const tInfo = trackMap.get(c.trackId);
+    if (!tInfo) return false;
+    if (tInfo.track.hidden && c.kind !== 'audio') return false;
+    return c.durationMs > 30;
+  });
+
+  if (activeClips.length === 0) {
+    return { ok: false, error: 'Timeline is empty. Add at least one clip before exporting.' };
+  }
+
+  const totalDurationMs = Math.max(
+    500,
+    ...activeClips.map((c) => c.timelineStartMs + c.durationMs)
+  );
+  const totalSec = totalDurationMs / 1000;
+
+  // Video & image clips sorted bottom-to-top (higher track index = lower z-order, V1 below V2)
+  const visualClips = activeClips
+    .filter((c) => (c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
+    .sort((a, b) => {
+      const oa = trackMap.get(a.trackId)?.order ?? 0;
+      const ob = trackMap.get(b.trackId)?.order ?? 0;
+      if (oa !== ob) return ob - oa; // V2 (index 0) overlays V1 (index 1)
+      return a.timelineStartMs - b.timelineStartMs;
+    });
+
+  // Text / caption clips
+  const textClips = activeClips.filter((c) => c.kind === 'text');
+  const assPath = buildAssSubtitleFile(textClips, outW, outH);
+
+  // Audio-producing clips (audio tracks + non-muted video clips with audio; honors Track Solo!)
+  const anySoloAudio = project.tracks.some((t) => t.type !== 'text' && t.solo);
+  const audioClips = activeClips.filter((c) => {
+    const tInfo = trackMap.get(c.trackId);
+    if (!tInfo || tInfo.track.muted || c.muted || c.volume <= 0.001) return false;
+    if (anySoloAudio && !tInfo.track.solo) return false;
+    if (!c.assetId) return false;
+    const asset = assetMap.get(c.assetId);
+    if (!asset) return false;
+    return c.kind === 'audio' || (c.kind === 'video' && asset.hasAudio);
+  });
+
+  onProgress({
+    stage: 'preparing',
+    percent: 4,
+    message: `Building filtergraph (${useNvenc ? 'NVIDIA NVENC' : 'x264 CPU'})…`,
+  });
+
+  // Build inputs:
+  // Input 0: solid canvas background
+  const bgHex = (project.bgColor || '#09090D').replace('#', '0x');
+  const args: string[] = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'warning',
+    '-stats',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=${bgHex}:s=${outW}x${outH}:r=${fps}:d=${totalSec.toFixed(3)}`,
+  ];
+
+  // Track unique input index per clip-need so seeking/trimming stays exact and fast
+  const visualInputs: Array<{
+    clip: TimelineClip;
+    asset: MediaAsset;
+    inputIdx: number;
+    gradInputIdx?: number;
+  }> = [];
+  const audioInputs: Array<{ clip: TimelineClip; asset: MediaAsset; inputIdx: number }> = [];
+  const tempGradientFiles: string[] = [];
+  let nextInputIdx = 1;
+
+  for (let i = 0; i < visualClips.length; i++) {
+    const clip = visualClips[i];
+    const asset = assetMap.get(clip.assetId!)!;
+    if (clip.kind === 'image') {
+      args.push('-loop', '1', '-t', (clip.durationMs / 1000).toFixed(3), '-i', asset.filePath);
+    } else {
+      args.push('-i', asset.filePath);
+    }
+    const vidIdx = nextInputIdx++;
+    let gradInputIdx: number | undefined;
+    if (clip.color.enabled && clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none') {
+      const pam = buildGradientPamFile(
+        clip.color.gradientOverlay,
+        clip.color.gradientOpacity ?? 0.35,
+        i
+      );
+      if (pam) {
+        tempGradientFiles.push(pam);
+        args.push('-i', pam);
+        gradInputIdx = nextInputIdx++;
+      }
+    }
+    visualInputs.push({ clip, asset, inputIdx: vidIdx, gradInputIdx });
+  }
+
+  for (const clip of audioClips) {
+    const asset = assetMap.get(clip.assetId!)!;
+    // Reuse input if the same video clip was already added visually
+    const existingVis = visualInputs.find((v) => v.clip.id === clip.id);
+    if (existingVis) {
+      audioInputs.push({ clip, asset, inputIdx: existingVis.inputIdx });
+    } else {
+      args.push('-i', asset.filePath);
+      audioInputs.push({ clip, asset, inputIdx: nextInputIdx++ });
+    }
+  }
+
+  const filterParts: string[] = [];
+  let currentVideoLabel = '0:v';
+
+  visualInputs.forEach(({ clip, inputIdx, gradInputIdx }, idx) => {
+    const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
+    const srcDur = ((clip.durationMs * clip.speed) / 1000).toFixed(3);
+    const tlStart = (clip.timelineStartMs / 1000).toFixed(3);
+    const tlEnd = ((clip.timelineStartMs + clip.durationMs) / 1000).toFixed(3);
+
+    const targetW = Math.max(2, Math.round((outW * clip.transform.scale) / 2) * 2);
+    const targetH = Math.max(2, Math.round((outH * clip.transform.scale) / 2) * 2);
+    const scaleExpr =
+      clip.transform.fit === 'cover'
+        ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`
+        : `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`;
+
+    const preChain: string[] = [];
+    if (clip.kind === 'video') {
+      preChain.push(`trim=start=${srcStart}:duration=${srcDur}`);
+      preChain.push(`setpts=(PTS-STARTPTS)/${clip.speed.toFixed(4)}+${tlStart}/TB`);
+    } else {
+      preChain.push(`setpts=PTS-STARTPTS+${tlStart}/TB`);
+    }
+    preChain.push(`fps=${fps}`);
+    // Optional crop before scaling
+    const ct = Math.max(0, Math.min(0.45, clip.transform.cropTop || 0));
+    const cb = Math.max(0, Math.min(0.45, clip.transform.cropBottom || 0));
+    const cl = Math.max(0, Math.min(0.45, clip.transform.cropLeft || 0));
+    const cr = Math.max(0, Math.min(0.45, clip.transform.cropRight || 0));
+    if (ct + cb + cl + cr > 0.005) {
+      const cw = Math.max(0.1, 1 - cl - cr).toFixed(4);
+      const ch = Math.max(0.1, 1 - ct - cb).toFixed(4);
+      preChain.push(`crop=iw*${cw}:ih*${ch}:iw*${cl.toFixed(4)}:ih*${ct.toFixed(4)}`);
+    }
+    if (clip.transform.flipH) preChain.push('hflip');
+    if (clip.transform.flipV) preChain.push('vflip');
+    preChain.push(scaleExpr);
+
+    const colorFilters = buildColorFilters(clip.color);
+    for (const cf of colorFilters) preChain.push(cf);
+    preChain.push('format=rgba');
+
+    const postChain: string[] = [];
+    if (Math.abs(clip.transform.rotation) > 0.1) {
+      const rad = ((clip.transform.rotation * Math.PI) / 180).toFixed(5);
+      postChain.push(`rotate=${rad}:c=none:ow=rotw(${rad}):oh=roth(${rad})`);
+    }
+    if (clip.transform.opacity < 0.99) {
+      postChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
+    }
+    if (clip.fadeInMs > 30) {
+      postChain.push(`fade=t=in:st=${tlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
+    }
+    if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
+      const fOutStart = ((clip.timelineStartMs + clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
+      postChain.push(`fade=t=out:st=${fOutStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:alpha=1`);
+    }
+
+    const clipLabel = `vc${idx}`;
+    if (gradInputIdx !== undefined) {
+      const preLabel = `vcpre${idx}`;
+      const gradLabel = `vg${idx}`;
+      filterParts.push(`[${inputIdx}:v]${preChain.join(',')}[${preLabel}]`);
+      filterParts.push(
+        `[${gradInputIdx}:v]scale=${targetW}:${targetH}:flags=bilinear,format=rgba[${gradLabel}]`
+      );
+      if (postChain.length > 0) {
+        filterParts.push(
+          `[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto,${postChain.join(',')}[${clipLabel}]`
+        );
+      } else {
+        filterParts.push(
+          `[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto[${clipLabel}]`
+        );
+      }
+    } else {
+      const fullChain = [...preChain, ...postChain];
+      filterParts.push(`[${inputIdx}:v]${fullChain.join(',')}[${clipLabel}]`);
+    }
+
+    const ox = Math.round(clip.transform.x * (outW / 2));
+    const oy = Math.round(clip.transform.y * (outH / 2));
+    const nextBase = `vb${idx}`;
+    filterParts.push(
+      `[${currentVideoLabel}][${clipLabel}]overlay=x=(W-w)/2+(${ox}):y=(H-h)/2+(${oy}):eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+    );
+    currentVideoLabel = nextBase;
+  });
+
+  // Burn in ASS subtitles/captions if present
+  if (assPath) {
+    const escapedAss = escapeFfmpegFilterPath(assPath);
+    filterParts.push(`[${currentVideoLabel}]ass='${escapedAss}',format=yuv420p[vout]`);
+    currentVideoLabel = 'vout';
+  } else {
+    filterParts.push(`[${currentVideoLabel}]format=yuv420p[vout]`);
+    currentVideoLabel = 'vout';
+  }
+
+  // Audio mixing graph
+  let hasOutputAudio = false;
+  if (audioInputs.length > 0) {
+    const mixedLabels: string[] = [];
+    audioInputs.forEach(({ clip, inputIdx }, idx) => {
+      const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
+      const srcDur = ((clip.durationMs * clip.speed) / 1000).toFixed(3);
+      const delayMs = Math.max(0, Math.round(clip.timelineStartMs));
+      const aChain: string[] = [
+        `atrim=start=${srcStart}:duration=${srcDur}`,
+        'asetpts=PTS-STARTPTS',
+      ];
+      if (Math.abs(clip.speed - 1) > 0.01) {
+        aChain.push(buildAtempoChain(clip.speed));
+      }
+      if (clip.voiceEnhance || (config.audioVoicePolish && clip.trackId === 'track-a1')) {
+        aChain.push('highpass=f=80', 'afftdn=nf=-22', 'speechnorm=e=12:r=0.0002:l=1');
+      } else if ((clip.audioFx?.denoiseStrength || 0) > 0.05) {
+        const nf = Math.round(-45 + clip.audioFx.denoiseStrength * 28);
+        aChain.push(`afftdn=nf=${nf}`);
+      }
+      if (clip.audioFx) {
+        if (Math.abs(clip.audioFx.eqBass) > 0.3) {
+          aChain.push(`equalizer=f=100:t=q:w=1.2:g=${clip.audioFx.eqBass.toFixed(1)}`);
+        }
+        if (Math.abs(clip.audioFx.eqMid) > 0.3) {
+          aChain.push(`equalizer=f=1000:t=q:w=1.2:g=${clip.audioFx.eqMid.toFixed(1)}`);
+        }
+        if (Math.abs(clip.audioFx.eqTreble) > 0.3) {
+          aChain.push(`equalizer=f=8000:t=q:w=1.2:g=${clip.audioFx.eqTreble.toFixed(1)}`);
+        }
+        if (clip.audioFx.compressor) {
+          aChain.push('acompressor=threshold=-18dB:ratio=4:attack=5:release=80:makeup=3dB');
+        }
+        if (Math.abs(clip.audioFx.pan) > 0.03) {
+          const leftGain = Math.min(1, 1 - clip.audioFx.pan).toFixed(2);
+          const rightGain = Math.min(1, 1 + clip.audioFx.pan).toFixed(2);
+          aChain.push(`pan=stereo|c0=${leftGain}*c0|c1=${rightGain}*c1`);
+        }
+      }
+      if (clip.fadeInMs > 30) {
+        aChain.push(`afade=t=in:st=0:d=${(clip.fadeInMs / 1000).toFixed(3)}`);
+      }
+      if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
+        const outStart = ((clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
+        aChain.push(`afade=t=out:st=${outStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}`);
+      }
+      const vol =
+        config.audioDuckMusic && clip.trackId === 'track-a2' ? clip.volume * 0.42 : clip.volume;
+      aChain.push(`volume=${vol.toFixed(3)}`);
+      aChain.push('aresample=44100');
+      if (delayMs > 0) {
+        aChain.push(`adelay=${delayMs}|${delayMs}`);
+      }
+      const label = `ac${idx}`;
+      filterParts.push(`[${inputIdx}:a]${aChain.join(',')}[${label}]`);
+      mixedLabels.push(`[${label}]`);
+    });
+
+    if (mixedLabels.length === 1) {
+      filterParts.push(`${mixedLabels[0]}apad=whole_dur=${totalSec.toFixed(3)}[aout]`);
+    } else {
+      filterParts.push(
+        `${mixedLabels.join('')}amix=inputs=${mixedLabels.length}:duration=longest:normalize=0,alimiter=limit=0.95[aout]`
+      );
+    }
+    hasOutputAudio = true;
+  }
+
+  args.push('-filter_complex', filterParts.join(';'));
+  args.push('-map', `[${currentVideoLabel}]`);
+  if (hasOutputAudio) {
+    args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100');
+  } else {
+    args.push('-an');
+  }
+
+  fs.mkdirSync(path.dirname(config.outputPath), { recursive: true });
+
+  const buildEncoderArgs = (nvenc: boolean): string[] => {
+    if (nvenc) {
+      const cq = config.quality === 'high' ? '17' : config.quality === 'fast' ? '24' : '20';
+      const preset = config.quality === 'high' ? 'p6' : config.quality === 'fast' ? 'p3' : 'p4';
+      return ['-c:v', 'h264_nvenc', '-preset', preset, '-rc', 'vbr', '-cq', cq, '-b:v', '0'];
+    }
+    const crf = config.quality === 'high' ? '16' : config.quality === 'fast' ? '23' : '19';
+    const preset = config.quality === 'high' ? 'slow' : config.quality === 'fast' ? 'ultrafast' : 'veryfast';
+    return ['-c:v', 'libx264', '-preset', preset, '-crf', crf];
+  };
+
+  const rangeStartSec =
+    config.useInOutRange && project.inPointMs !== null ? Math.max(0, project.inPointMs / 1000) : 0;
+  const rangeEndSec =
+    config.useInOutRange && project.outPointMs !== null && project.outPointMs > (project.inPointMs ?? 0)
+      ? Math.min(totalSec, project.outPointMs / 1000)
+      : totalSec;
+  const exportDurSec = Math.max(0.2, rangeEndSec - rangeStartSec);
+
+  const hasAiPostPass = Boolean(config.aiEnhance && config.aiEnhance !== 'none');
+  const intermediatePath = hasAiPostPass
+    ? path.join(os.tmpdir(), `shutdacut-pre-ai-${Date.now()}.mp4`)
+    : config.outputPath;
+
+  const runSpawn = (nvenc: boolean): Promise<{ ok: boolean; error?: string }> =>
+    new Promise((resolve) => {
+      const finalArgs = [
+        ...args,
+        ...buildEncoderArgs(nvenc),
+        ...(rangeStartSec > 0.01 ? ['-ss', rangeStartSec.toFixed(3)] : []),
+        '-t',
+        exportDurSec.toFixed(3),
+        '-movflags',
+        '+faststart',
+        intermediatePath,
+      ];
+      const proc = spawn(ffmpeg, finalArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+      activeExportProc = proc;
+      let stderrTail = '';
+
+      proc.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString();
+        stderrTail = (stderrTail + text).slice(-2500);
+        const timeMatch = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+        const speedMatch = text.match(/speed=\s*([\d.]+x)/);
+        if (timeMatch) {
+          const sec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+          const rawPct = Math.min(99, Math.max(5, Math.round((sec / exportDurSec) * 100)));
+          const pct = hasAiPostPass ? Math.min(48, Math.round(rawPct * 0.48)) : rawPct;
+          onProgress({
+            stage: 'encoding',
+            percent: pct,
+            speed: speedMatch?.[1],
+            message: `${hasAiPostPass ? 'Stage 1/2 Rendering' : 'Encoding'} ${rawPct}%${speedMatch ? ` (${speedMatch[1]})` : ''}…`,
+          });
+        }
+      });
+
+      proc.on('error', (err) => {
+        activeExportProc = null;
+        resolve({ ok: false, error: err.message });
+      });
+
+      proc.on('close', (code) => {
+        activeExportProc = null;
+        if (exportCancelled) {
+          fs.rmSync(intermediatePath, { force: true });
+          resolve({ ok: false, error: 'Export cancelled' });
+          return;
+        }
+        if (code === 0) {
+          resolve({ ok: true });
+        } else {
+          const errMsg =
+            stderrTail.trim().split('\n').slice(-4).join(' | ') || `FFmpeg exited with code ${code}`;
+          resolve({ ok: false, error: errMsg });
+        }
+      });
+    });
+
+  let attempt = await runSpawn(useNvenc);
+  // Auto-fallback to libx264 if NVENC fails at runtime in 'auto' mode
+  if (!attempt.ok && !exportCancelled && useNvenc && config.encoder === 'auto') {
+    onProgress({
+      stage: 'preparing',
+      percent: 6,
+      message: 'NVENC busy — falling back to libx264 CPU encoder…',
+    });
+    attempt = await runSpawn(false);
+  }
+
+  if (assPath) fs.rmSync(assPath, { force: true });
+  for (const tmpGrad of tempGradientFiles) fs.rmSync(tmpGrad, { force: true });
+
+  if (exportCancelled) {
+    if (hasAiPostPass) fs.rmSync(intermediatePath, { force: true });
+    onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+    return { ok: false, error: 'Export cancelled' };
+  }
+
+  // Optional Stage 2: Standalone NVIDIA NGX AI Post-Enhance Pass (RTX VSR / DLSS-FG / DLSS 5 NR)
+  if (attempt.ok && hasAiPostPass) {
+    const aiReq: AiUpscaleRequest =
+      config.aiEnhance === 'vsr_4x'
+        ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'ngx_vsr', vsrScale: 4, vsrQuality: 4 }
+        : config.aiEnhance === 'dlssg_60'
+          ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 60 }
+          : config.aiEnhance === 'dlss5_natural'
+            ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'nr', nrStyle: 'Natural', nrIntensity: 0.65 }
+            : config.aiEnhance === 'dlss5_cinematic'
+              ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'nr', nrStyle: 'Cinematic', nrIntensity: 0.7 }
+              : { filePath: intermediatePath, outputPath: config.outputPath, task: 'ngx_vsr', vsrScale: 2, vsrQuality: 4 };
+
+    const aiRes = await runAiUpscale(
+      aiReq,
+      (ev) => {
+        if (ev.stage === 'processing' || ev.stage === 'preparing' || ev.stage === 'muxing') {
+          const mapped = Math.min(99, 50 + Math.round((ev.percent / 100) * 49));
+          onProgress({
+            stage: 'encoding',
+            percent: mapped,
+            message: `Stage 2/2 ${ev.message}`,
+          });
+        }
+      },
+      true
+    );
+    fs.rmSync(intermediatePath, { force: true });
+
+    if (exportCancelled) {
+      onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+      return { ok: false, error: 'Export cancelled' };
+    }
+    if (!aiRes.ok) {
+      onProgress({
+        stage: 'error',
+        percent: 0,
+        message: 'AI Enhance post-pass failed',
+        error: aiRes.error,
+      });
+      return { ok: false, error: aiRes.error };
+    }
+    onProgress({
+      stage: 'done',
+      percent: 100,
+      message: `Export + ${aiRes.tag || 'AI Enhance'} complete!`,
+      outputPath: aiRes.outputPath || config.outputPath,
+    });
+    return { ok: true, outputPath: aiRes.outputPath || config.outputPath };
+  }
+
+  if (attempt.ok) {
+    onProgress({
+      stage: 'done',
+      percent: 100,
+      message: 'Export complete!',
+      outputPath: config.outputPath,
+    });
+    return { ok: true, outputPath: config.outputPath };
+  }
+  onProgress({
+    stage: 'error',
+    percent: 0,
+    message: 'Export failed',
+    error: attempt.error,
+  });
+  return { ok: false, error: attempt.error };
+}

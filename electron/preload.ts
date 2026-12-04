@@ -1,0 +1,52 @@
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type {
+  AiUpscaleProgressEvent,
+  AiUpscaleRequest,
+  ExportConfig,
+  ExportProgressEvent,
+  ProjectPayload,
+  ShutDaCutBridge,
+} from '../shared/types';
+
+const api: ShutDaCutBridge = {
+  getCapabilities: () => ipcRenderer.invoke('sdc:capabilities'),
+  pickMediaFiles: () => ipcRenderer.invoke('sdc:pick-media'),
+  probeMediaFile: (filePath: string) => ipcRenderer.invoke('sdc:probe-media', filePath),
+  createPreviewProxy: (filePath: string) => ipcRenderer.invoke('sdc:create-proxy', filePath),
+  detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
+  transcribeGroq: (req) => ipcRenderer.invoke('sdc:transcribe-groq', req),
+  getGroqKey: () => ipcRenderer.invoke('sdc:get-groq-key'),
+  saveGroqKey: (key) => ipcRenderer.invoke('sdc:save-groq-key', key),
+  exportSrtFile: (srtContent, defaultName) =>
+    ipcRenderer.invoke('sdc:export-srt', srtContent, defaultName),
+  saveSnapshotPng: (dataUrl, defaultName) =>
+    ipcRenderer.invoke('sdc:save-snapshot-png', dataUrl, defaultName),
+  extractFreezeFrame: (filePath, timeSec) =>
+    ipcRenderer.invoke('sdc:extract-freeze-frame', filePath, timeSec),
+  getUpscaleCapabilities: () => ipcRenderer.invoke('sdc:upscale-capabilities'),
+  runAiUpscale: (req: AiUpscaleRequest) => ipcRenderer.invoke('sdc:run-ai-upscale', req),
+  cancelAiUpscale: () => ipcRenderer.invoke('sdc:cancel-ai-upscale'),
+  onUpscaleProgress: (cb: (event: AiUpscaleProgressEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, payload: AiUpscaleProgressEvent) => cb(payload);
+    ipcRenderer.on('sdc:upscale-progress', handler);
+    return () => ipcRenderer.removeListener('sdc:upscale-progress', handler);
+  },
+  generateSampleMedia: () => ipcRenderer.invoke('sdc:generate-samples'),
+  pickExportPath: (defaultFileName: string) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName),
+  startExport: (project: ProjectPayload, config: ExportConfig) =>
+    ipcRenderer.invoke('sdc:start-export', project, config),
+  cancelExport: () => ipcRenderer.invoke('sdc:cancel-export'),
+  onExportProgress: (cb: (event: ExportProgressEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, payload: ExportProgressEvent) => cb(payload);
+    ipcRenderer.on('sdc:export-progress', handler);
+    return () => ipcRenderer.removeListener('sdc:export-progress', handler);
+  },
+  revealInFolder: (filePath: string) => ipcRenderer.invoke('sdc:reveal-file', filePath),
+  saveProjectFile: (json: string, defaultName: string) =>
+    ipcRenderer.invoke('sdc:save-project', json, defaultName),
+  openProjectFile: () => ipcRenderer.invoke('sdc:open-project'),
+  windowControl: (action) => ipcRenderer.invoke('sdc:window-control', action),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
+};
+
+contextBridge.exposeInMainWorld('shutdacut', api);

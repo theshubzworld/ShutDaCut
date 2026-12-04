@@ -1,0 +1,24 @@
+<svg viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Left half of sliced film frame (warm ivory + signal amber) -->
+  <g transform="translate(-4, -3) rotate(-4 44 64)">
+    <path d="M22 34H62L52 98H22C16.5 98 12 93.5 12 88V44C12 38.5 16.5 34 22 34Z" fill="#FAF5EA" stroke="#181920" stroke-width="6.5" stroke-linejoin="round"/>
+    <rect x="20" y="45" width="9" height="8" rx="2.5" fill="#181920"/>
+    <rect x="20" y="61" width="9" height="8" rx="2.5" fill="#181920"/>
+    <rect x="20" y="77" width="9" height="8" rx="2.5" fill="#181920"/>
+    <rect x="35" y="48" width="17" height="34" rx="4" fill="#F28C28" stroke="#181920" stroke-width="4.5"/>
+  </g>
+  <!-- Right half of sliced film frame (charcoal slate with crisp inner rim for dark taskbars) -->
+  <g transform="translate(5, 4) rotate(4 84 64)">
+    <path d="M76 34H106C111.5 34 116 38.5 116 44V88C116 93.5 111.5 98 106 98H66L76 34Z" fill="#2A2D3A" stroke="#181920" stroke-width="6.5" stroke-linejoin="round"/>
+    <path d="M78 39H105C108.3 39 111 41.7 111 45V87C111 90.3 108.3 93 105 93H71" stroke="#4A4F63" stroke-width="2" stroke-linecap="round"/>
+    <rect x="97" y="45" width="9" height="8" rx="2.5" fill="#FAF5EA"/>
+    <rect x="97" y="61" width="9" height="8" rx="2.5" fill="#FAF5EA"/>
+    <rect x="97" y="77" width="9" height="8" rx="2.5" fill="#FAF5EA"/>
+    <path d="M77 56L91 65L77 74Z" fill="#FF6B35" stroke="#FAF5EA" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+  <!-- Bold Coral Playhead Blade -->
+  <line x1="71" y1="22" x2="57" y2="112" stroke="#181920" stroke-width="13" stroke-linecap="round"/>
+  <line x1="71" y1="22" x2="57" y2="112" stroke="#FF6B35" stroke-width="6.5" stroke-linecap="round"/>
+  <!-- Signal Amber Playhead Cap -->
+  <path d="M58 14H84L80 28L71 34L62 28Z" fill="#F28C28" stroke="#181920" stroke-width="5.5" stroke-linejoin="round"/>
+</svg>

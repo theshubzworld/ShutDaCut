@@ -1,0 +1,279 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   SHUTDACUT PRO INTERFACE — 4 Cozy Studio Themes
+   Carbon Dark · Warm Paper · Matcha Cream · Midnight Espresso
+   Signal Amber (#F28C28) accent + Coral Playhead (#FF6B35)
+   ========================================================================== */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --c-950: 8 9 11;       /* #08090B Deep Viewport / Timeline Well */
+  --c-900: 12 13 15;     /* #0C0D0F Chassis / Chrome */
+  --c-850: 17 19 23;     /* #111317 Docked Panels */
+  --c-800: 23 26 32;     /* #171A20 Elevated Controls */
+  --c-750: 29 33 41;     /* #1D2129 Active / Hover Surface */
+  --c-700: 37 42 52;     /* #252A34 Slider Tracks */
+  --c-600: 50 56 70;     /* #323846 Strong Dividers */
+
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-strong: rgba(255, 255, 255, 0.15);
+  --ink: #f1f3f5;
+  --ink-2: #9aa0ac;
+  --ink-muted: #676e7c;
+  --signal: #f28c28;
+  --playhead: #ff6b35;
+  --scroll-thumb: rgba(255, 255, 255, 0.14);
+}
+
+[data-theme='espresso'] {
+  color-scheme: dark;
+  --c-950: 14 11 10;     /* #0E0B0A Deep Roasted Well */
+  --c-900: 20 17 15;     /* #14110F Warm Espresso Chrome */
+  --c-850: 27 23 20;     /* #1B1714 Cozy Docked Panels */
+  --c-800: 36 30 26;     /* #241E1A Elevated Controls */
+  --c-750: 46 38 33;     /* #2E2621 Active / Hover Surface */
+  --c-700: 58 49 42;     /* #3A312A Slider Tracks */
+  --c-600: 76 64 55;     /* #4C4037 Strong Dividers */
+
+  --hairline: rgba(255, 236, 214, 0.09);
+  --hairline-strong: rgba(255, 236, 214, 0.16);
+  --ink: #f6efe8;
+  --ink-2: #b8aa9d;
+  --ink-muted: #827468;
+  --signal: #f59e3d;
+  --playhead: #ff6b35;
+  --scroll-thumb: rgba(255, 236, 214, 0.16);
+}
+
+[data-theme='paper'],
+[data-theme='light'] {
+  color-scheme: light;
+  --c-950: 235 230 220;  /* #EBE6DC Warm Recessed Well */
+  --c-900: 245 241 233;  /* #F5F1E9 Warm Paper Chrome */
+  --c-850: 251 248 243;  /* #FBF8F3 Cozy Ivory Panels */
+  --c-800: 255 254 251;  /* #FFFEFB Crisp Paper Controls */
+  --c-750: 237 231 221;  /* #EDE7DD Active / Hover */
+  --c-700: 218 210 198;  /* #DAD2C6 Slider Tracks */
+  --c-600: 192 183 169;  /* #C0B7A9 Strong Dividers */
+
+  --hairline: rgba(24, 25, 32, 0.09);
+  --hairline-strong: rgba(24, 25, 32, 0.17);
+  --ink: #181920;
+  --ink-2: #4c4a46;
+  --ink-muted: #78736b;
+  --signal: #d97416;
+  --playhead: #e64a19;
+  --scroll-thumb: rgba(24, 25, 32, 0.18);
+}
+
+[data-theme='matcha'] {
+  color-scheme: light;
+  --c-950: 223 232 220;  /* #DFE8DC Soft Sage Well */
+  --c-900: 236 242 233;  /* #ECF2E9 Matcha Chrome */
+  --c-850: 245 249 243;  /* #F5F9F3 Matcha Cream Panels */
+  --c-800: 253 255 252;  /* #FDFFFC Crisp Controls */
+  --c-750: 226 236 222;  /* #E2ECDE Active / Hover */
+  --c-700: 201 214 196;  /* #C9D6C4 Slider Tracks */
+  --c-600: 173 189 167;  /* #ADBDA7 Strong Dividers */
+
+  --hairline: rgba(20, 36, 24, 0.09);
+  --hairline-strong: rgba(20, 36, 24, 0.17);
+  --ink: #152118;
+  --ink-2: #415546;
+  --ink-muted: #687c6d;
+  --signal: #d97416;
+  --playhead: #e64a19;
+  --scroll-thumb: rgba(20, 36, 24, 0.18);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    user-select: none;
+    background: rgb(var(--c-900));
+    color: var(--ink);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+/* Light & Espresso semantic ink overrides so utility classes stay razor-crisp in all 4 themes */
+[data-theme='light'] .text-\[\#F1F3F5\],
+[data-theme='paper'] .text-\[\#F1F3F5\],
+[data-theme='matcha'] .text-\[\#F1F3F5\],
+[data-theme='espresso'] .text-\[\#F1F3F5\] {
+  color: var(--ink) !important;
+}
+[data-theme='light'] .text-\[\#9AA0AC\],
+[data-theme='paper'] .text-\[\#9AA0AC\],
+[data-theme='matcha'] .text-\[\#9AA0AC\],
+[data-theme='espresso'] .text-\[\#9AA0AC\] {
+  color: var(--ink-2) !important;
+}
+[data-theme='light'] .text-\[\#636976\],
+[data-theme='paper'] .text-\[\#636976\],
+[data-theme='matcha'] .text-\[\#636976\],
+[data-theme='espresso'] .text-\[\#636976\] {
+  color: var(--ink-muted) !important;
+}
+[data-theme='light'] .placeholder-\[\#636976\]::placeholder,
+[data-theme='paper'] .placeholder-\[\#636976\]::placeholder,
+[data-theme='matcha'] .placeholder-\[\#636976\]::placeholder,
+[data-theme='espresso'] .placeholder-\[\#636976\]::placeholder {
+  color: var(--ink-muted) !important;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision straight-rail studio slider */
+input[type='range'].pro-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: rgb(var(--c-700));
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].pro-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #f28c28;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+input[type='range'].pro-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+  background: #ffbe76;
+}
+
+/* Crisp hardware-style micro switch */
+.pro-switch {
+  position: relative;
+  width: 30px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgb(var(--c-700));
+  border: 1px solid var(--hairline-strong);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pro-switch.is-on {
+  background: #f28c28;
+  border-color: #f28c28;
+}
+
+.pro-switch-thumb {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.14s ease;
+}
+
+.pro-switch.is-on .pro-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* Resizable splitters */
+.splitter-v {
+  width: 5px;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+.splitter-v::after {
+  content: '';
+  position: absolute;
+  inset: 0 2px;
+  background: var(--hairline);
+  transition: background-color 0.12s ease;
+}
+
+.splitter-v:hover::after,
+.splitter-v:active::after {
+  background: #f28c28;
+}
+
+.splitter-h {
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+  position: relative;
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+.splitter-h::after {
+  content: '';
+  position: absolute;
+  inset: 2px 0;
+  background: var(--hairline);
+  transition: background-color 0.12s ease;
+}
+
+.splitter-h:hover::after,
+.splitter-h:active::after {
+  background: #f28c28;
+}
+
+/* Clean uniform scrollbars (no jagged white blocks) */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border-radius: 99px;
+  border: 1px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(242, 140, 40, 0.65);
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}

@@ -1,0 +1,1171 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Camera,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  Frame,
+  Grid3x3,
+  Loader2,
+  Maximize,
+  Minimize,
+  MoveHorizontal,
+  Pause,
+  Play,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Trash2,
+  Type,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import {
+  ASPECT_RATIO_DIMENSIONS,
+  DEFAULT_AUDIO_FX,
+  type AspectRatioId,
+  type CaptionPresetId,
+} from '../../shared/types';
+import { renderCompositeFrame, type ClipOverlayRect } from '../engine/compositor';
+import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/playheadClock';
+import {
+  CAPTION_PRESETS,
+  useEditorStore,
+  type MonitorZoomMode,
+} from '../store/editorStore';
+
+function formatTimecode(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const h = Math.floor(clamped / 3600000);
+  const m = Math.floor((clamped % 3600000) / 60000);
+  const s = Math.floor((clamped % 60000) / 1000);
+  const msPart = clamped % 1000;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(msPart).padStart(3, '0')}`;
+}
+
+function computeFadeGain(clipPosMs: number, durationMs: number, fadeInMs: number, fadeOutMs: number): number {
+  let gain = 1;
+  if (fadeInMs > 10 && clipPosMs < fadeInMs) gain = Math.min(gain, Math.max(0, clipPosMs / fadeInMs));
+  const rem = durationMs - clipPosMs;
+  if (fadeOutMs > 10 && rem < fadeOutMs) gain = Math.min(gain, Math.max(0, rem / fadeOutMs));
+  return gain;
+}
+
+interface AudioChainNodes {
+  source: MediaElementAudioSourceNode;
+  bass: BiquadFilterNode;
+  mid: BiquadFilterNode;
+  treble: BiquadFilterNode;
+  compressor: DynamicsCompressorNode;
+  panner: StereoPannerNode;
+  gain: GainNode;
+}
+
+const CAPTION_CYCLE: CaptionPresetId[] = ['minimal', 'hormozi', 'karaoke', 'cinema', 'neon'];
+
+export const PreviewStage: React.FC = () => {
+  // Selective subscriptions (NO playheadMs here — zero 60fps React re-renders!)
+  const aspectRatio = useEditorStore((s) => s.aspectRatio);
+  const projectName = useEditorStore((s) => s.projectName);
+  const pushToast = useEditorStore((s) => s.pushToast);
+  const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
+  const assets = useEditorStore((s) => s.assets);
+  const clips = useEditorStore((s) => s.clips);
+  const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const inPointMs = useEditorStore((s) => s.inPointMs);
+  const outPointMs = useEditorStore((s) => s.outPointMs);
+  const loopInOut = useEditorStore((s) => s.loopInOut);
+  const setLoopInOut = useEditorStore((s) => s.setLoopInOut);
+  const isPlaying = useEditorStore((s) => s.isPlaying);
+  const playbackRate = useEditorStore((s) => s.playbackRate);
+  const monitorZoom = useEditorStore((s) => s.monitorZoom);
+  const setMonitorZoom = useEditorStore((s) => s.setMonitorZoom);
+  const showSafeZones = useEditorStore((s) => s.showSafeZones);
+  const setShowSafeZones = useEditorStore((s) => s.setShowSafeZones);
+  const showGrid = useEditorStore((s) => s.showGrid);
+  const setShowGrid = useEditorStore((s) => s.setShowGrid);
+  const beforeAfterEnabled = useEditorStore((s) => s.beforeAfterEnabled);
+  const setBeforeAfterEnabled = useEditorStore((s) => s.setBeforeAfterEnabled);
+  const beforeAfterPos = useEditorStore((s) => s.beforeAfterPos);
+  const setBeforeAfterPos = useEditorStore((s) => s.setBeforeAfterPos);
+  const setPlayheadMs = useEditorStore((s) => s.setPlayheadMs);
+  const setIsPlaying = useEditorStore((s) => s.setIsPlaying);
+  const togglePlay = useEditorStore((s) => s.togglePlay);
+  const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
+  const updateSelectedTransform = useEditorStore((s) => s.updateSelectedTransform);
+  const updateSelectedTextStyle = useEditorStore((s) => s.updateSelectedTextStyle);
+  const deleteSelectedClips = useEditorStore((s) => s.deleteSelectedClips);
+  const duplicateSelectedClip = useEditorStore((s) => s.duplicateSelectedClip);
+  const commitHistorySnapshot = useEditorStore((s) => s.commitHistorySnapshot);
+
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const viewportBoxRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const timecodeRef = useRef<HTMLSpanElement | null>(null);
+  const scrubFillRef = useRef<HTMLDivElement | null>(null);
+  const scrubThumbRef = useRef<HTMLDivElement | null>(null);
+
+  const videoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const frameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const beforeVideoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const beforeFrameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const audioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const imagePoolRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioNodesRef = useRef<Map<string, AudioChainNodes>>(new Map());
+  const proxyAttemptedRef = useRef<Set<string>>(new Set());
+  const snapCrossRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
+
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
+  const [decodeNotice, setDecodeNotice] = useState<{ kind: 'loading' | 'error'; text: string } | null>(null);
+  const [selectedRect, setSelectedRect] = useState<ClipOverlayRect | null>(null);
+  const [masterMuted, setMasterMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
+  const totalDurationMs = clips.reduce((m, c) => Math.max(m, c.timelineStartMs + c.durationMs), 0);
+  const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
+
+  // ResizeObserver so 16:9, 9:16, 1:1, and 4:5 ALWAYS fill ~95% of the monitor cleanly (fixes tiny box!)
+  useEffect(() => {
+    const el = viewportBoxRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      setViewportSize({
+        w: Math.max(120, Math.floor(r.width - 24)),
+        h: Math.max(120, Math.floor(r.height - 24)),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Zero-rerender timecode + scrubber DOM updates
+  useEffect(() => {
+    return subscribePlayhead((ms) => {
+      if (timecodeRef.current) timecodeRef.current.textContent = formatTimecode(ms);
+      const dur = useEditorStore.getState().getTimelineDurationMs();
+      const pct = dur > 0 ? Math.min(100, (ms / dur) * 100) : 0;
+      if (scrubFillRef.current) scrubFillRef.current.style.width = `${pct}%`;
+      if (scrubThumbRef.current) scrubThumbRef.current.style.left = `${pct}%`;
+    });
+  }, []);
+
+  // Helper to attach live WebAudio 3-Band EQ + Stereo Pan + Compressor + Gain to any video/audio element
+  const ensureWebAudioChain = (clipId: string, mediaEl: HTMLMediaElement): AudioChainNodes | null => {
+    const existing = audioNodesRef.current.get(clipId);
+    if (existing) return existing;
+    try {
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioContext();
+      }
+      const ctx = audioCtxRef.current;
+      const source = ctx.createMediaElementSource(mediaEl);
+      const bass = ctx.createBiquadFilter();
+      bass.type = 'lowshelf';
+      bass.frequency.value = 100;
+
+      const mid = ctx.createBiquadFilter();
+      mid.type = 'peaking';
+      mid.frequency.value = 1000;
+      mid.Q.value = 1.1;
+
+      const treble = ctx.createBiquadFilter();
+      treble.type = 'highshelf';
+      treble.frequency.value = 8000;
+
+      const compressor = ctx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.ratio.value = 1; // bypassed unless enabled
+
+      const panner = ctx.createStereoPanner();
+      const gain = ctx.createGain();
+
+      source.connect(bass);
+      bass.connect(mid);
+      mid.connect(treble);
+      treble.connect(compressor);
+      compressor.connect(panner);
+      panner.connect(gain);
+      gain.connect(ctx.destination);
+
+      const chain: AudioChainNodes = { source, bass, mid, treble, compressor, panner, gain };
+      audioNodesRef.current.set(clipId, chain);
+      return chain;
+    } catch {
+      return null;
+    }
+  };
+
+  // Sync media pool + automatic proxy fallback + Original-vs-AI Before video pool
+  useEffect(() => {
+    const assetMap = new Map(assets.map((a) => [a.id, a]));
+    const activeV = new Set<string>();
+    const activeBeforeV = new Set<string>();
+    const activeA = new Set<string>();
+
+    for (const clip of clips) {
+      if (!clip.assetId) continue;
+      const asset = assetMap.get(clip.assetId);
+      if (!asset) continue;
+
+      if (clip.kind === 'video') {
+        activeV.add(clip.id);
+        // When Before/After Compare is ON for an AI-enhanced MP4, use full-res source so 2x/4x detail is visible!
+        const useFullResForCompare =
+          beforeAfterEnabled &&
+          Boolean(clip.aiEnhancedTag) &&
+          asset.filePath.toLowerCase().endsWith('.mp4') &&
+          !proxyAttemptedRef.current.has(asset.id);
+        const playableUrl = useFullResForCompare ? asset.mediaUrl : asset.previewUrl || asset.mediaUrl;
+        let vid = videoPoolRef.current.get(clip.id);
+        if (!vid || vid.dataset.src !== playableUrl) {
+          if (vid) {
+            vid.pause();
+            vid.removeAttribute('src');
+            vid.load();
+          }
+          const prevChain = audioNodesRef.current.get(clip.id);
+          if (prevChain) {
+            try {
+              prevChain.source.disconnect();
+              prevChain.gain.disconnect();
+            } catch {
+              // ignore
+            }
+            audioNodesRef.current.delete(clip.id);
+          }
+          vid = document.createElement('video');
+          vid.crossOrigin = 'anonymous'; // safe because sdc-media:// has corsEnabled:true + ACAO:*
+          vid.dataset.src = playableUrl;
+          vid.preload = 'auto';
+          vid.playsInline = true;
+          vid.muted = true;
+
+          const cid = clip.id;
+          const aid = asset.id;
+          const fpath = asset.filePath;
+          const aname = asset.name;
+
+          vid.onloadedmetadata = () => {
+            const st = useEditorStore.getState();
+            const cur = st.clips.find((c) => c.id === cid);
+            if (!cur || !vid) return;
+            const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
+            const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
+            const maxDur = Number.isFinite(vid.duration) ? Math.max(0, vid.duration - 0.04) : srcSec;
+            try {
+              vid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
+            } catch {
+              // ignore
+            }
+          };
+          vid.onloadeddata = () => setDecodeNotice(null);
+          vid.onerror = async () => {
+            if (!window.shutdacut || proxyAttemptedRef.current.has(aid)) {
+              setDecodeNotice({ kind: 'error', text: `Preview decode error for ${aname}` });
+              return;
+            }
+            proxyAttemptedRef.current.add(aid);
+            setDecodeNotice({ kind: 'loading', text: `Building preview proxy for ${aname}…` });
+            try {
+              const res = await window.shutdacut.createPreviewProxy(fpath);
+              useEditorStore.getState().updateAssetPreviewUrl(aid, res.previewUrl);
+              setDecodeNotice(null);
+            } catch (err) {
+              setDecodeNotice({ kind: 'error', text: `Proxy failed: ${String(err)}` });
+            }
+          };
+
+          vid.src = playableUrl;
+          vid.load();
+          videoPoolRef.current.set(clip.id, vid);
+          if (asset.hasAudio) ensureWebAudioChain(clip.id, vid);
+        }
+
+        // Load synced Original (Before) video element when Before/After Compare is ON for AI-enhanced clips
+        if (beforeAfterEnabled && clip.originalAssetId) {
+          const origAsset = assetMap.get(clip.originalAssetId);
+          if (origAsset) {
+            activeBeforeV.add(clip.id);
+            const origUrl = origAsset.filePath.toLowerCase().endsWith('.mp4')
+              ? origAsset.mediaUrl
+              : origAsset.previewUrl || origAsset.mediaUrl;
+            let bvid = beforeVideoPoolRef.current.get(clip.id);
+            if (!bvid || bvid.dataset.src !== origUrl) {
+              if (bvid) {
+                bvid.pause();
+                bvid.removeAttribute('src');
+                bvid.load();
+              }
+              bvid = document.createElement('video');
+              bvid.crossOrigin = 'anonymous';
+              bvid.dataset.src = origUrl;
+              bvid.preload = 'auto';
+              bvid.playsInline = true;
+              bvid.muted = true;
+              const cid = clip.id;
+              bvid.onloadedmetadata = () => {
+                const st = useEditorStore.getState();
+                const cur = st.clips.find((c) => c.id === cid);
+                if (!cur || !bvid) return;
+                const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
+                const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
+                const maxDur = Number.isFinite(bvid.duration) ? Math.max(0, bvid.duration - 0.04) : srcSec;
+                try {
+                  bvid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
+                } catch {
+                  // ignore
+                }
+              };
+              bvid.src = origUrl;
+              bvid.load();
+              beforeVideoPoolRef.current.set(clip.id, bvid);
+            }
+          }
+        }
+      } else if (clip.kind === 'audio') {
+        activeA.add(clip.id);
+        const playableAudioUrl = asset.previewUrl || asset.mediaUrl;
+        let aud = audioPoolRef.current.get(clip.id);
+        if (!aud || aud.dataset.src !== playableAudioUrl) {
+          const prevChain = audioNodesRef.current.get(clip.id);
+          if (prevChain) {
+            try {
+              prevChain.source.disconnect();
+              prevChain.gain.disconnect();
+            } catch {
+              // ignore
+            }
+            audioNodesRef.current.delete(clip.id);
+          }
+          aud = document.createElement('audio');
+          aud.crossOrigin = 'anonymous';
+          aud.dataset.src = playableAudioUrl;
+          aud.preload = 'auto';
+          aud.src = playableAudioUrl;
+          aud.load();
+          audioPoolRef.current.set(clip.id, aud);
+          ensureWebAudioChain(clip.id, aud);
+        }
+      } else if (clip.kind === 'image') {
+        if (!imagePoolRef.current.has(asset.id)) {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.src = asset.mediaUrl;
+          imagePoolRef.current.set(asset.id, img);
+        }
+      }
+    }
+
+    for (const [id, el] of videoPoolRef.current.entries()) {
+      if (!activeV.has(id)) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        videoPoolRef.current.delete(id);
+        frameCacheRef.current.delete(id);
+        audioNodesRef.current.delete(id);
+      }
+    }
+    for (const [id, el] of beforeVideoPoolRef.current.entries()) {
+      if (!activeBeforeV.has(id)) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        beforeVideoPoolRef.current.delete(id);
+        beforeFrameCacheRef.current.delete(id);
+      }
+    }
+    for (const [id, el] of audioPoolRef.current.entries()) {
+      if (!activeA.has(id)) {
+        el.pause();
+        el.removeAttribute('src');
+        el.load();
+        audioPoolRef.current.delete(id);
+        audioNodesRef.current.delete(id);
+      }
+    }
+  }, [assets, clips, beforeAfterEnabled]);
+
+  // Master zero-lag 60fps compositor + hardware-locked playback loop
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = performance.now();
+    let lastCacheSnapshotTs = 0;
+    let lastOverlaySync = 0;
+
+    const applyAudioNodes = (
+      clipId: string,
+      clip: typeof clips[number],
+      muted: boolean,
+      fadeGain: number
+    ) => {
+      const chain = audioNodesRef.current.get(clipId);
+      if (!chain) return;
+      const fx = clip.audioFx || DEFAULT_AUDIO_FX;
+      chain.bass.gain.value = fx.eqBass || 0;
+      chain.mid.gain.value = fx.eqMid || 0;
+      chain.treble.gain.value = fx.eqTreble || 0;
+      chain.panner.pan.value = Math.max(-1, Math.min(1, fx.pan || 0));
+      chain.compressor.ratio.value = fx.compressor || clip.voiceEnhance ? 4 : 1;
+      chain.gain.gain.value = muted ? 0 : Math.max(0, Math.min(2, clip.volume * fadeGain));
+    };
+
+    const tick = (now: number) => {
+      const dt = Math.min(60, now - lastTs);
+      lastTs = now;
+      const st = useEditorStore.getState();
+      let tMs = getPlayheadMs();
+
+      if (st.isPlaying) {
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
+        const dur = st.getTimelineDurationMs();
+
+        // Hardware-clock assist: if a single active video clip is smoothly playing, sync gently to it
+        let masterClockApplied = false;
+        const primaryClip = st.clips.find(
+          (c) =>
+            c.kind === 'video' &&
+            tMs >= c.timelineStartMs &&
+            tMs < c.timelineStartMs + c.durationMs
+        );
+        if (primaryClip) {
+          const pv = videoPoolRef.current.get(primaryClip.id);
+          if (pv && !pv.paused && !pv.ended && !pv.seeking && pv.readyState >= 3) {
+            const vidTlMs =
+              primaryClip.timelineStartMs +
+              (pv.currentTime * 1000 - primaryClip.sourceStartMs) / primaryClip.speed;
+            if (Math.abs(vidTlMs - tMs) < 350 && vidTlMs >= primaryClip.timelineStartMs) {
+              tMs = vidTlMs;
+              masterClockApplied = true;
+            }
+          }
+        }
+        if (!masterClockApplied) {
+          tMs += dt * st.playbackRate;
+        }
+
+        if (st.loopInOut && st.inPointMs !== null && st.outPointMs !== null && st.outPointMs > st.inPointMs) {
+          if (tMs >= st.outPointMs) tMs = st.inPointMs;
+        } else if (dur > 0 && tMs >= dur) {
+          tMs = dur;
+          st.setIsPlaying(false);
+        } else if (tMs < 0) {
+          tMs = 0;
+          st.setIsPlaying(false);
+        }
+        setPlayheadClock(tMs);
+      }
+
+      const trackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
+      const anySoloAudio = st.tracks.some((tr) => tr.type !== 'text' && tr.solo);
+      for (const clip of st.clips) {
+        const track = trackMap.get(clip.trackId);
+        const inRange = !clip.disabled && tMs >= clip.timelineStartMs && tMs < clip.timelineStartMs + clip.durationMs;
+        const clipPosMs = Math.max(0, tMs - clip.timelineStartMs);
+        const expectedSrcSec = Math.max(0, (clip.sourceStartMs + clipPosMs * clip.speed) / 1000);
+        const fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
+        const soloBlocked = anySoloAudio && !track?.solo;
+
+        if (clip.kind === 'video') {
+          const vid = videoPoolRef.current.get(clip.id);
+          if (!vid) continue;
+          const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
+          const hasWebAudio = audioNodesRef.current.has(clip.id);
+          vid.muted = hasWebAudio ? false : !st.isPlaying || muted;
+          if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, clip.volume * fadeGain));
+          else applyAudioNodes(clip.id, clip, !st.isPlaying || muted, fadeGain);
+
+          const targetRate = Math.max(0.25, Math.min(4, clip.speed * Math.abs(st.playbackRate)));
+          if (Math.abs(vid.playbackRate - targetRate) > 0.01) vid.playbackRate = targetRate;
+
+          if (inRange && !track?.hidden) {
+            if (vid.readyState >= 1) {
+              const clampedSec = Number.isFinite(vid.duration)
+                ? Math.min(Math.max(0, vid.duration - 0.03), expectedSrcSec)
+                : expectedSrcSec;
+              const drift = Math.abs(vid.currentTime - clampedSec);
+              // Wider tolerance during playback (0.45s) prevents fighting hardware decoding!
+              if (drift > (st.isPlaying ? 0.45 : 0.035) && !vid.seeking) {
+                try {
+                  vid.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            if (st.isPlaying && vid.paused && vid.readyState >= 2) vid.play().catch(() => {});
+            else if (!st.isPlaying && !vid.paused) vid.pause();
+          } else if (!vid.paused) {
+            vid.pause();
+          }
+
+          // Keep synced Original (Before) video locked in time during Before/After Compare
+          const bvid = beforeVideoPoolRef.current.get(clip.id);
+          if (bvid) {
+            bvid.muted = true;
+            if (Math.abs(bvid.playbackRate - targetRate) > 0.01) bvid.playbackRate = targetRate;
+            if (st.beforeAfterEnabled && inRange && !track?.hidden) {
+              if (bvid.readyState >= 1) {
+                const bClamped = Number.isFinite(bvid.duration)
+                  ? Math.min(Math.max(0, bvid.duration - 0.03), expectedSrcSec)
+                  : expectedSrcSec;
+                const bDrift = Math.abs(bvid.currentTime - bClamped);
+                if (bDrift > (st.isPlaying ? 0.35 : 0.03) && !bvid.seeking) {
+                  try {
+                    bvid.currentTime = bClamped;
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+              if (st.isPlaying && bvid.paused && bvid.readyState >= 2) bvid.play().catch(() => {});
+              else if (!st.isPlaying && !bvid.paused) bvid.pause();
+            } else if (!bvid.paused) {
+              bvid.pause();
+            }
+          }
+        } else if (clip.kind === 'audio') {
+          const aud = audioPoolRef.current.get(clip.id);
+          if (!aud) continue;
+          const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
+          const hasWebAudio = audioNodesRef.current.has(clip.id);
+          aud.muted = hasWebAudio ? false : !st.isPlaying || muted;
+          if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, clip.volume * fadeGain));
+          else applyAudioNodes(clip.id, clip, !st.isPlaying || muted, fadeGain);
+
+          const targetRate = Math.max(0.25, Math.min(4, clip.speed * Math.abs(st.playbackRate)));
+          if (Math.abs(aud.playbackRate - targetRate) > 0.01) aud.playbackRate = targetRate;
+
+          if (inRange && st.isPlaying && !muted) {
+            if (aud.readyState >= 1) {
+              const clampedSec = Number.isFinite(aud.duration)
+                ? Math.min(Math.max(0, aud.duration - 0.03), expectedSrcSec)
+                : expectedSrcSec;
+              const drift = Math.abs(aud.currentTime - clampedSec);
+              if (drift > 0.4 && !aud.seeking) {
+                try {
+                  aud.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            if (aud.paused && aud.readyState >= 2) aud.play().catch(() => {});
+          } else if (!aud.paused) {
+            aud.pause();
+          }
+        }
+      }
+
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          // Only update anti-flicker frame cache while paused or every 300ms (eliminates 60fps double-draw!)
+          const shouldCache = !st.isPlaying || now - lastCacheSnapshotTs > 300;
+          if (shouldCache) lastCacheSnapshotTs = now;
+
+          const { selectedRect: rect } = renderCompositeFrame({
+            ctx,
+            width: canvas.width,
+            height: canvas.height,
+            bgColor: st.bgColor,
+            timeMs: tMs,
+            tracks: st.tracks,
+            clips: st.clips,
+            selectedClipId: st.selectedClipId,
+            showSafeZones: st.showSafeZones,
+            showGrid: st.showGrid,
+            beforeAfterEnabled: st.beforeAfterEnabled,
+            beforeAfterPos: st.beforeAfterPos,
+            aspectRatio: st.aspectRatio,
+            snapCrosshair: snapCrossRef.current,
+            videoElements: videoPoolRef.current,
+            frameCache: frameCacheRef.current,
+            beforeVideoElements: beforeVideoPoolRef.current,
+            beforeFrameCache: beforeFrameCacheRef.current,
+            imageElements: imagePoolRef.current,
+            allowCacheUpdate: shouldCache,
+          });
+
+          if (!st.isPlaying && now - lastOverlaySync > 80) {
+            lastOverlaySync = now;
+            setSelectedRect((prev) => {
+              if (!rect && !prev) return prev;
+              if (
+                rect &&
+                prev &&
+                Math.abs(rect.cx - prev.cx) < 0.002 &&
+                Math.abs(rect.cy - prev.cy) < 0.002 &&
+                Math.abs(rect.w - prev.w) < 0.002 &&
+                Math.abs(rect.h - prev.h) < 0.002
+              ) {
+                return prev;
+              }
+              return rect;
+            });
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      for (const v of videoPoolRef.current.values()) v.pause();
+      for (const bv of beforeVideoPoolRef.current.values()) bv.pause();
+      for (const a of audioPoolRef.current.values()) a.pause();
+    };
+  }, [masterMuted]);
+
+  const startMoveOverlay = (e: React.PointerEvent) => {
+    if (!selectedClip || selectedClip.kind === 'audio') return;
+    e.stopPropagation();
+    commitHistorySnapshot();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = selectedClip.transform.x;
+    const origY =
+      selectedClip.kind === 'text' && selectedClip.textStyle
+        ? selectedClip.textStyle.yPos
+        : selectedClip.transform.y;
+    const isText = selectedClip.kind === 'text';
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / (rect.width / 2);
+      const dy = (ev.clientY - startY) / (rect.height / 2);
+      let nx = Math.max(-1.4, Math.min(1.4, origX + dx));
+      let snapX = false;
+      if (Math.abs(nx) < 0.03) {
+        nx = 0;
+        snapX = true;
+      }
+
+      if (isText) {
+        let ny = Math.max(0.08, Math.min(0.92, origY + dy / 2));
+        let snapY = false;
+        if (Math.abs(ny - 0.5) < 0.02) {
+          ny = 0.5;
+          snapY = true;
+        }
+        snapCrossRef.current = { x: snapX, y: snapY };
+        updateSelectedTransform({ x: nx });
+        updateSelectedTextStyle({ yPos: ny });
+      } else {
+        let ny = Math.max(-1.4, Math.min(1.4, origY + dy));
+        let snapY = false;
+        if (Math.abs(ny) < 0.03) {
+          ny = 0;
+          snapY = true;
+        }
+        snapCrossRef.current = { x: snapX, y: snapY };
+        updateClipTransform(selectedClip.id, { x: nx, y: ny });
+      }
+    };
+
+    const onUp = () => {
+      snapCrossRef.current = { x: false, y: false };
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startScaleHandle = (e: React.PointerEvent) => {
+    if (!selectedClip || selectedClip.kind === 'audio') return;
+    e.stopPropagation();
+    commitHistorySnapshot();
+    const startX = e.clientX;
+    const origScale = selectedClip.transform.scale;
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = (ev.clientX - startX) / 220;
+      updateClipTransform(selectedClip.id, {
+        scale: Math.max(0.2, Math.min(2.5, Math.round((origScale + delta) * 100) / 100)),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startWipeDrag = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const onMove = (ev: PointerEvent) => {
+      setBeforeAfterPos((ev.clientX - rect.left) / rect.width);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const toggleFullscreen = () => {
+    if (!stageRef.current) return;
+    if (!document.fullscreenElement) {
+      stageRef.current.requestFullscreen?.().then(() => setIsFullscreen(true)).catch(() => {});
+    } else {
+      document.exitFullscreen?.().then(() => setIsFullscreen(false)).catch(() => {});
+    }
+  };
+
+  const handleSaveSnapshot = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas || clips.length === 0) {
+      pushToast('Add a clip to save a frame snapshot', 'info');
+      return;
+    }
+    try {
+      const dataUrl = canvas.toDataURL('image/png');
+      const stamp = formatTimecode(getPlayheadMs()).replace(/[:.]/g, '-');
+      const base = `${(projectName || 'ShutDaCut').replace(/[^a-zA-Z0-9-_]/g, '_')}_${stamp}`;
+      if (window.shutdacut) {
+        const saved = await window.shutdacut.saveSnapshotPng(dataUrl, base);
+        if (saved) pushToast('Saved PNG frame snapshot!', 'success');
+      } else {
+        const a = document.createElement('a');
+        a.href = dataUrl;
+        a.download = `${base}.png`;
+        a.click();
+        pushToast('Downloaded PNG snapshot', 'success');
+      }
+    } catch (err) {
+      pushToast(`Snapshot failed: ${String(err)}`, 'error');
+    }
+  };
+
+  // Compute exact fitted pixel box inside the Cinema Monitor so video ALWAYS fills cleanly!
+  const targetRatio = dims.width / dims.height;
+  let dispW = viewportSize.w;
+  let dispH = dispW / targetRatio;
+  if (dispH > viewportSize.h) {
+    dispH = viewportSize.h;
+    dispW = dispH * targetRatio;
+  }
+  const zoomMul =
+    monitorZoom === 'fit' ? 1 : monitorZoom === '50' ? 0.5 : monitorZoom === '100' ? 1 : 1.5;
+  const finalW = Math.max(120, Math.round(dispW * zoomMul));
+  const finalH = Math.max(120, Math.round(dispH * zoomMul));
+
+  // Bump canvas backing buffer up to 1920px during Before/After Compare or 150% zoom so 2x/4x AI sharpness is crisp!
+  const maxLongEdge = beforeAfterEnabled || monitorZoom === '150' ? 1920 : 960;
+  const previewScale = Math.min(1, maxLongEdge / Math.max(dims.width, dims.height));
+  const canvasW = Math.round((dims.width * previewScale) / 2) * 2;
+  const canvasH = Math.round((dims.height * previewScale) / 2) * 2;
+
+  // Dynamic Before/After compare metadata (Original vs AI Upscaled, Raw vs Graded, or No-Diff hint)
+  const compareTargetClip =
+    (selectedClip && (selectedClip.kind === 'video' || selectedClip.kind === 'image')
+      ? selectedClip
+      : clips.find((c) => !c.disabled && (c.kind === 'video' || c.kind === 'image'))) ?? null;
+  const compareEnhAsset = compareTargetClip?.assetId
+    ? assets.find((a) => a.id === compareTargetClip.assetId) ?? null
+    : null;
+  const compareOrigAsset = compareTargetClip?.originalAssetId
+    ? assets.find((a) => a.id === compareTargetClip.originalAssetId) ?? null
+    : null;
+  const compareHasAi = Boolean(compareTargetClip?.aiEnhancedTag && compareOrigAsset && compareEnhAsset);
+  const compareHasColor = Boolean(
+    compareTargetClip?.color.enabled &&
+      (compareTargetClip.color.look !== 'none' ||
+        Math.abs(compareTargetClip.color.brightness) > 0.005 ||
+        Math.abs(compareTargetClip.color.contrast) > 0.005 ||
+        Math.abs(compareTargetClip.color.saturation) > 0.005 ||
+        Math.abs(compareTargetClip.color.temperature) > 0.01 ||
+        Math.abs(compareTargetClip.color.tint || 0) > 0.01 ||
+        (compareTargetClip.color.vignette || 0) > 0.01 ||
+        (compareTargetClip.color.gradientOverlay && compareTargetClip.color.gradientOverlay !== 'none'))
+  );
+  const beforeBadge = compareHasAi
+    ? `Before · Original (${compareOrigAsset!.width}×${compareOrigAsset!.height})`
+    : 'Before · Raw';
+  const afterBadge = compareHasAi
+    ? `After · ${compareTargetClip!.aiEnhancedTag} (${compareEnhAsset!.width}×${compareEnhAsset!.height})`
+    : compareHasColor
+      ? 'After · Graded'
+      : 'After';
+
+  return (
+    <section
+      ref={stageRef}
+      className="flex-1 min-w-0 h-full bg-carbon-950 flex flex-col overflow-hidden relative"
+    >
+      {/* Slim Top Monitor Bezel — exact h-9 (36px) aligned with Media, Script & Inspector headers */}
+      <div className="h-9 px-3 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <select
+            value={monitorZoom}
+            onChange={(e) => setMonitorZoom(e.target.value as MonitorZoomMode)}
+            className="h-5 px-1.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] outline-none cursor-pointer"
+            title="Viewport zoom"
+          >
+            <option value="fit">Fit</option>
+            <option value="50">50%</option>
+            <option value="100">100%</option>
+            <option value="150">150%</option>
+          </select>
+          <span className="text-[10px] font-mono text-[#636976] hidden sm:inline">
+            {aspectRatio} · {dims.width}×{dims.height}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}
+            className={`h-5 px-2 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors ${
+              beforeAfterEnabled
+                ? 'bg-signal-500 text-[#0C0D0F] border-signal-500 font-bold'
+                : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+            }`}
+            title="Compare raw Before vs graded After"
+          >
+            <Columns2 className="w-3 h-3" />
+            <span>Compare</span>
+          </button>
+          <button
+            onClick={() => setShowGrid(!showGrid)}
+            className={`h-5 px-1.5 rounded text-[10px] border transition-colors ${
+              showGrid
+                ? 'bg-carbon-750 text-[#F1F3F5] border-[var(--hairline-strong)]'
+                : 'bg-carbon-850 text-[#636976] border-[var(--hairline)] hover:text-[#9AA0AC]'
+            }`}
+            title="Rule of thirds grid"
+          >
+            <Grid3x3 className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => setShowSafeZones(!showSafeZones)}
+            className={`h-5 px-2 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors ${
+              showSafeZones
+                ? 'bg-signal-500 text-[#0C0D0F] border-signal-500 font-bold'
+                : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+            }`}
+            title="Safe zone guide"
+          >
+            <Frame className="w-3 h-3" />
+            <span className="hidden md:inline">Safe</span>
+          </button>
+          <button
+            onClick={handleSaveSnapshot}
+            className="h-5 px-1.5 rounded text-[10px] border bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-signal-500 transition-colors"
+            title="Save current monitor frame as PNG snapshot"
+          >
+            <Camera className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+
+      {/* Cinema Viewport (Always Neutral Dark #08090B + Auto-Fitted via ResizeObserver) */}
+      <div
+        ref={viewportBoxRef}
+        className="flex-1 min-h-0 p-3 flex items-center justify-center overflow-hidden relative bg-[#08090B]"
+      >
+        <div
+          className="relative flex items-center justify-center ring-1 ring-white/12 shadow-2xl shrink-0"
+          style={{ width: finalW, height: finalH }}
+        >
+          <canvas
+            ref={canvasRef}
+            width={canvasW}
+            height={canvasH}
+            onPointerDown={startMoveOverlay}
+            className={`w-full h-full block ${
+              selectedClip && selectedClip.kind !== 'audio' ? 'cursor-move' : 'cursor-default'
+            }`}
+          />
+
+          {/* Before / After Wipe */}
+          {beforeAfterEnabled && (
+            <>
+              <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/80 border border-white/15 text-[10px] font-medium text-white pointer-events-none z-20">
+                {beforeBadge}
+              </span>
+              <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-signal-500 text-[10px] font-bold text-[#0C0D0F] pointer-events-none z-20 shadow">
+                {afterBadge}
+              </span>
+              {compareTargetClip && !compareHasAi && !compareHasColor && (
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded bg-black/85 border border-white/15 text-[10px] text-white/85 pointer-events-none whitespace-nowrap z-20">
+                  No Color Grade or AI Upscale on this clip yet — apply Color or AI Enhance to see differences
+                </div>
+              )}
+              <div
+                onPointerDown={startWipeDrag}
+                className="absolute top-0 bottom-0 w-5 -ml-2.5 cursor-ew-resize z-20 flex items-center justify-center"
+                style={{ left: `${beforeAfterPos * 100}%` }}
+                title="Drag to compare Before / After"
+              >
+                <div className="w-[1.5px] h-full bg-white/85 shadow" />
+                <div className="absolute w-6 h-6 rounded-full bg-white text-[#0C0D0F] shadow-lg grid place-items-center">
+                  <MoveHorizontal className="w-3.5 h-3.5" />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Direct On-Canvas Bounding Box + Corner Scale Handles + Inline Caption Toolbar */}
+          {selectedClip && selectedRect && selectedClip.kind !== 'audio' && !isPlaying && (
+            <div
+              onPointerDown={startMoveOverlay}
+              className="absolute border border-signal-400/90 pointer-events-auto cursor-move z-10"
+              style={{
+                left: `${(selectedRect.cx - selectedRect.w / 2) * 100}%`,
+                top: `${(selectedRect.cy - selectedRect.h / 2) * 100}%`,
+                width: `${selectedRect.w * 100}%`,
+                height: `${selectedRect.h * 100}%`,
+              }}
+            >
+              {['-top-1 -left-1', '-top-1 -right-1', '-bottom-1 -left-1', '-bottom-1 -right-1'].map(
+                (pos, i) => (
+                  <div
+                    key={i}
+                    onPointerDown={startScaleHandle}
+                    className={`absolute ${pos} w-2.5 h-2.5 rounded-full bg-white border-[1.5px] border-signal-500 cursor-nwse-resize shadow`}
+                    title="Drag to scale"
+                  />
+                )
+              )}
+
+              {selectedClip.kind === 'text' && selectedClip.textStyle && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute -top-9 left-1/2 -translate-x-1/2 flex items-center gap-0.5 px-1.5 py-1 rounded bg-[#111317]/95 border border-white/15 shadow-xl whitespace-nowrap"
+                >
+                  <button
+                    onClick={() =>
+                      updateSelectedTextStyle({
+                        uppercase: !selectedClip.textStyle!.uppercase,
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      selectedClip.textStyle.uppercase
+                        ? 'bg-signal-500 text-[#0C0D0F]'
+                        : 'text-white hover:bg-white/10'
+                    }`}
+                    title="Toggle Uppercase"
+                  >
+                    Aa
+                  </button>
+                  <button
+                    onClick={() => {
+                      const order: Array<'left' | 'center' | 'right'> = ['left', 'center', 'right'];
+                      const next = order[(order.indexOf(selectedClip.textStyle!.align || 'center') + 1) % 3];
+                      updateSelectedTextStyle({ align: next });
+                    }}
+                    className="p-1 rounded text-white/80 hover:text-white hover:bg-white/10"
+                    title="Cycle Alignment"
+                  >
+                    {selectedClip.textStyle.align === 'left' ? (
+                      <AlignLeft className="w-3 h-3" />
+                    ) : selectedClip.textStyle.align === 'right' ? (
+                      <AlignRight className="w-3 h-3" />
+                    ) : (
+                      <AlignCenter className="w-3 h-3" />
+                    )}
+                  </button>
+                  <button
+                    onClick={() => {
+                      const nextPreset =
+                        CAPTION_CYCLE[
+                          (CAPTION_CYCLE.indexOf(selectedClip.textStyle!.preset) + 1) % CAPTION_CYCLE.length
+                        ];
+                      updateSelectedTextStyle({ ...CAPTION_PRESETS[nextPreset] });
+                    }}
+                    className="p-1 rounded text-white/80 hover:text-signal-400 hover:bg-white/10"
+                    title="Cycle Caption Style"
+                  >
+                    <Type className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={duplicateSelectedClip}
+                    className="p-1 rounded text-white/80 hover:text-white hover:bg-white/10"
+                    title="Duplicate"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={() => deleteSelectedClips()}
+                    className="p-1 rounded text-white/80 hover:text-rose-400 hover:bg-white/10"
+                    title="Delete Caption(s)"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {decodeNotice && (
+            <div className="absolute inset-x-3 top-10 px-2.5 py-1.5 rounded bg-black/85 border border-white/15 text-[11px] text-white flex items-center gap-2 z-30">
+              {decodeNotice.kind === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span className="truncate">{decodeNotice.text}</span>
+            </div>
+          )}
+
+          {clips.length === 0 && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
+              <div className="text-[10px] font-mono uppercase tracking-widest text-signal-500 mb-1">
+                Program Monitor
+              </div>
+              <p className="text-xs font-medium text-white/60">Import media or press Ctrl+K</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Zero-Rerender Scrubber Bar */}
+      <div className="px-3 pt-1.5 bg-carbon-900 border-t border-[var(--hairline)]">
+        <div
+          onClick={(e) => {
+            if (totalDurationMs <= 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            setPlayheadMs(frac * totalDurationMs);
+          }}
+          className="h-2 flex items-center cursor-pointer group"
+        >
+          <div className="w-full h-[3px] rounded-full bg-carbon-700 relative">
+            <div ref={scrubFillRef} className="h-full bg-playhead rounded-full" style={{ width: '0%' }} />
+            <div
+              ref={scrubThumbRef}
+              className="w-2.5 h-2.5 rounded-full bg-playhead border border-white/80 absolute top-1/2 -translate-y-1/2 -ml-1.5 shadow transition-transform group-hover:scale-125"
+              style={{ left: '0%' }}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Precision Transport Bar */}
+      <div className="h-9 shrink-0 px-3 bg-carbon-900 flex items-center justify-between gap-2">
+        <div className="font-mono text-[11px] tabular-nums flex items-center gap-1 min-w-[160px]">
+          <span ref={timecodeRef} className="text-[#F1F3F5] font-medium">
+            00:00:00.000
+          </span>
+          <span className="text-[#636976]">/</span>
+          <span className="text-[#636976]">{formatTimecode(totalDurationMs)}</span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadMs(inPointMs ?? 0);
+            }}
+            className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
+            title="Start (Home)"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setPlayheadMs(Math.max(0, getPlayheadMs() - Math.round(1000 / 30)))}
+            className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
+            title="Previous frame (←)"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={togglePlay}
+            className="w-7 h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-playhead grid place-items-center transition-colors"
+            title="Play / Pause (Space)"
+          >
+            {isPlaying ? (
+              <Pause className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Play className="w-3.5 h-3.5 ml-0.5 fill-current" />
+            )}
+          </button>
+          <button
+            onClick={() => setPlayheadMs(getPlayheadMs() + Math.round(1000 / 30))}
+            className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
+            title="Next frame (→)"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => {
+              setIsPlaying(false);
+              setPlayheadMs(outPointMs ?? totalDurationMs);
+            }}
+            className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
+            title="End (End)"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+          </button>
+          {inPointMs !== null && outPointMs !== null && (
+            <button
+              onClick={() => setLoopInOut(!loopInOut)}
+              className={`p-1 rounded transition-colors ${
+                loopInOut ? 'text-signal-500 bg-signal-500/15' : 'text-[#636976] hover:text-[#9AA0AC]'
+              }`}
+              title="Loop In/Out Range"
+            >
+              <Repeat className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="min-w-[160px] flex items-center justify-end gap-1.5">
+          {playbackRate !== 1 && (
+            <span className="px-1.5 py-0.5 rounded bg-signal-500 text-[#0C0D0F] font-mono text-[10px] font-bold">
+              {playbackRate}×
+            </span>
+          )}
+          <select
+            value={aspectRatio}
+            onChange={(e) => setAspectRatio(e.target.value as AspectRatioId)}
+            className="h-6 px-1.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[11px] font-mono text-[#F1F3F5] outline-none cursor-pointer"
+            title="Canvas aspect ratio"
+          >
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+            <option value="1:1">1:1</option>
+            <option value="4:5">4:5</option>
+          </select>
+          <button
+            onClick={() => setMasterMuted((m) => !m)}
+            className={`p-1 rounded hover:bg-carbon-800 ${masterMuted ? 'text-rose-500' : 'text-[#9AA0AC]'}`}
+            title={masterMuted ? 'Unmute monitor' : 'Mute monitor'}
+          >
+            {masterMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            onClick={toggleFullscreen}
+            className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
+            title="Fullscreen monitor"
+          >
+            {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+};

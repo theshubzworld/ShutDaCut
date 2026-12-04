@@ -1,0 +1,2207 @@
+import { create } from 'zustand';
+import { getPlayheadMs, setPlayheadClock } from '../engine/playheadClock';
+import {
+  DEFAULT_AUDIO_FX,
+  DEFAULT_COLOR,
+  DEFAULT_TRANSFORM,
+  type AspectRatioId,
+  type CaptionPresetId,
+  type ClipAudioFx,
+  type ClipColor,
+  type ClipTextStyle,
+  type ClipTransform,
+  type GroqTranscribeWord,
+  type MediaAsset,
+  type ProjectPayload,
+  type SystemCapabilities,
+  type TimelineClip,
+  type TimelineMarker,
+  type TimelineTool,
+  type Track,
+  type TranscriptWord,
+  type WorkspaceMode,
+} from '../../shared/types';
+
+export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
+export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
+export type StudioThemeId = 'dark' | 'espresso' | 'paper' | 'matcha';
+
+function loadSavedTheme(): StudioThemeId {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('shutdacut-theme') : null;
+    if (raw === 'dark' || raw === 'espresso' || raw === 'paper' || raw === 'matcha') return raw;
+    if (raw === 'light') return 'paper';
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: 'info' | 'success' | 'error';
+}
+
+interface HistorySnapshot {
+  clips: TimelineClip[];
+  tracks: Track[];
+  markers: TimelineMarker[];
+  transcriptWords: TranscriptWord[];
+}
+
+export interface CopiedClipAttributes {
+  sourceName: string;
+  transform: ClipTransform;
+  color: ClipColor;
+  audioFx: ClipAudioFx;
+  volume: number;
+  fadeInMs: number;
+  fadeOutMs: number;
+  voiceEnhance: boolean;
+  textStyle?: Omit<ClipTextStyle, 'text' | 'words'>;
+}
+
+export const INITIAL_TRACKS: Track[] = [
+  { id: 'track-v2', name: 'Overlay', shortLabel: 'V2', type: 'video', muted: false, hidden: false, locked: false },
+  { id: 'track-v1', name: 'Video', shortLabel: 'V1', type: 'video', muted: false, hidden: false, locked: false },
+  { id: 'track-t1', name: 'Captions', shortLabel: 'T1', type: 'text', muted: false, hidden: false, locked: false },
+  { id: 'track-a1', name: 'Dialogue', shortLabel: 'A1', type: 'audio', muted: false, hidden: false, locked: false },
+  { id: 'track-a2', name: 'Music', shortLabel: 'A2', type: 'audio', muted: false, hidden: false, locked: false },
+];
+
+export const CAPTION_PRESETS: Record<CaptionPresetId, Omit<ClipTextStyle, 'text'>> = {
+  minimal: {
+    fontSize: 48,
+    color: '#F1F3F5',
+    bgColor: 'rgba(11,12,14,0.78)',
+    accentColor: '#F28C28',
+    preset: 'minimal',
+    yPos: 0.84,
+    uppercase: false,
+    bold: false,
+    align: 'center',
+  },
+  hormozi: {
+    fontSize: 72,
+    color: '#FFFFFF',
+    bgColor: 'transparent',
+    accentColor: '#F28C28',
+    preset: 'hormozi',
+    yPos: 0.76,
+    uppercase: true,
+    bold: true,
+    align: 'center',
+  },
+  karaoke: {
+    fontSize: 60,
+    color: '#0C0D0F',
+    bgColor: '#F28C28',
+    accentColor: '#F28C28',
+    preset: 'karaoke',
+    yPos: 0.78,
+    uppercase: false,
+    bold: true,
+    align: 'center',
+  },
+  cinema: {
+    fontSize: 44,
+    color: '#F8FAFC',
+    bgColor: 'transparent',
+    accentColor: '#FFBE76',
+    preset: 'cinema',
+    yPos: 0.87,
+    uppercase: true,
+    bold: false,
+    align: 'center',
+  },
+  neon: {
+    fontSize: 68,
+    color: '#FFFFFF',
+    bgColor: 'transparent',
+    accentColor: '#38BDF8',
+    preset: 'neon',
+    yPos: 0.74,
+    uppercase: true,
+    bold: true,
+    align: 'center',
+  },
+};
+
+function makeId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function cloneSnapshot(s: HistorySnapshot): HistorySnapshot {
+  return {
+    clips: structuredClone(s.clips),
+    tracks: structuredClone(s.tracks),
+    markers: structuredClone(s.markers),
+    transcriptWords: structuredClone(s.transcriptWords),
+  };
+}
+
+interface EditorState {
+  projectName: string;
+  aspectRatio: AspectRatioId;
+  nativeWidth: number;
+  nativeHeight: number;
+  fps: number;
+  bgColor: string;
+  lastSavedText: string;
+
+  // Workspace layout state
+  theme: StudioThemeId;
+  helpModalOpen: boolean;
+  workspaceMode: WorkspaceMode;
+  showMediaPool: boolean;
+  showScriptPanel: boolean;
+  showInspector: boolean;
+  showAudioMeter: boolean;
+  inspectorTab: InspectorTabId;
+  commandPaletteOpen: boolean;
+
+  // Monitor & Timeline tools
+  activeTool: TimelineTool;
+  monitorZoom: MonitorZoomMode;
+  showSafeZones: boolean;
+  showGrid: boolean;
+  beforeAfterEnabled: boolean;
+  beforeAfterPos: number; // 0.1..0.9
+  snapEnabled: boolean;
+  rippleMode: boolean;
+  pxPerSec: number;
+  exportModalOpen: boolean;
+  capabilities: SystemCapabilities;
+
+  // Media & Timeline data
+  assets: MediaAsset[];
+  tracks: Track[];
+  clips: TimelineClip[];
+  markers: TimelineMarker[];
+  transcriptWords: TranscriptWord[];
+  selectedClipId: string | null;
+  selectedClipIds: string[];
+
+  // Playback & Range
+  playheadMs: number;
+  inPointMs: number | null;
+  outPointMs: number | null;
+  loopInOut: boolean;
+  isPlaying: boolean;
+  playbackRate: number;
+
+  // History & feedback
+  clipboardClips: TimelineClip[];
+  copiedAttributes: CopiedClipAttributes | null;
+  undoStack: HistorySnapshot[];
+  redoStack: HistorySnapshot[];
+  toasts: ToastItem[];
+
+  // Actions
+  setProjectName: (name: string) => void;
+  setAspectRatio: (ar: AspectRatioId) => void;
+  setTheme: (theme: StudioThemeId) => void;
+  toggleTheme: () => void;
+  setHelpModalOpen: (v: boolean) => void;
+  setWorkspaceMode: (mode: WorkspaceMode) => void;
+  togglePanel: (panel: 'media' | 'script' | 'inspector' | 'meter') => void;
+  setInspectorTab: (tab: InspectorTabId) => void;
+  setCommandPaletteOpen: (v: boolean) => void;
+  setActiveTool: (tool: TimelineTool) => void;
+  setMonitorZoom: (zoom: MonitorZoomMode) => void;
+  setShowSafeZones: (v: boolean) => void;
+  setShowGrid: (v: boolean) => void;
+  setBeforeAfterEnabled: (v: boolean) => void;
+  setBeforeAfterPos: (pos: number) => void;
+  setSnapEnabled: (v: boolean) => void;
+  setRippleMode: (v: boolean) => void;
+  setPxPerSec: (v: number) => void;
+  setExportModalOpen: (v: boolean) => void;
+  setCapabilities: (caps: SystemCapabilities) => void;
+  setLastSavedText: (text: string) => void;
+  pushToast: (message: string, tone?: ToastItem['tone']) => void;
+  dismissToast: (id: string) => void;
+
+  setPlayheadMs: (ms: number) => void;
+  setInPoint: (ms?: number | null) => void;
+  setOutPoint: (ms?: number | null) => void;
+  clearInOut: () => void;
+  setLoopInOut: (v: boolean) => void;
+  setIsPlaying: (playing: boolean) => void;
+  setPlaybackRate: (rate: number) => void;
+  togglePlay: () => void;
+
+  addAssets: (assets: MediaAsset[]) => void;
+  updateAssetPreviewUrl: (assetId: string, previewUrl: string) => void;
+  removeAsset: (assetId: string) => void;
+  addAssetToTimeline: (assetId: string, preferredTrackId?: string, atMs?: number) => void;
+  addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number) => void;
+  selectClip: (clipId: string | null, mode?: 'replace' | 'toggle' | 'range') => void;
+  selectClipIds: (clipIds: string[], append?: boolean) => void;
+  selectTrackClips: (trackId: string, append?: boolean) => void;
+  selectAllClips: () => void;
+  clearSelection: () => void;
+
+  addTrack: (type: 'video' | 'audio') => void;
+  removeTrack: (trackId: string) => void;
+  removeLastTrackOfType: (type: 'video' | 'audio') => void;
+  toggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden' | 'locked' | 'solo') => void;
+  addMarker: (label?: string, atMs?: number) => void;
+  deleteMarker: (markerId: string) => void;
+
+  commitHistorySnapshot: () => void;
+  moveClip: (clipId: string, newStartMs: number, newTrackId?: string, pushHistory?: boolean) => void;
+  moveClipsBatch: (
+    moves: Array<{ clipId: string; newStartMs: number; newTrackId?: string }>
+  ) => void;
+  trimClipLeft: (clipId: string, newStartMs: number, pushHistory?: boolean) => void;
+  trimClipRight: (clipId: string, newDurationMs: number, pushHistory?: boolean) => void;
+  updateClip: (clipId: string, patch: Partial<TimelineClip>, pushHistory?: boolean) => void;
+  updateClipTransform: (clipId: string, patch: Partial<ClipTransform>) => void;
+  updateClipColor: (clipId: string, patch: Partial<ClipColor>) => void;
+  updateClipAudioFx: (clipId: string, patch: Partial<ClipAudioFx>) => void;
+  updateClipTextStyle: (clipId: string, patch: Partial<ClipTextStyle>) => void;
+  updateSelectedClips: (patch: Partial<TimelineClip>, pushHistory?: boolean) => void;
+  updateSelectedTransform: (patch: Partial<ClipTransform>) => void;
+  updateSelectedColor: (patch: Partial<ClipColor>) => void;
+  updateSelectedAudioFx: (patch: Partial<ClipAudioFx>) => void;
+  updateSelectedTextStyle: (patch: Partial<ClipTextStyle>) => void;
+
+  splitAtPlayhead: () => void;
+  splitClipAtTime: (clipId: string, timeMs: number) => void;
+  rippleTrimStartToPlayhead: () => void;
+  rippleTrimEndToPlayhead: () => void;
+  extractAudioFromClips: (clipIds?: string[]) => number;
+  swapClipAsset: (clipId: string, newAsset: MediaAsset, aiEnhancedTag: string) => void;
+  placeEnhancedClipOnCompareTrack: (
+    sourceClipId: string,
+    newAsset: MediaAsset,
+    aiEnhancedTag: string
+  ) => void;
+  revertClipToOriginalAsset: (clipId: string) => void;
+  insertFreezeFrameAsset: (clipId: string, freezeAsset: MediaAsset, freezeDurationMs?: number) => void;
+  toggleSelectedClipsDisabled: () => void;
+  copySelectedClips: () => void;
+  cutSelectedClips: () => void;
+  pasteClipsAtPlayhead: () => void;
+  copyClipAttributes: () => void;
+  pasteClipAttributes: () => void;
+  deleteClip: (clipId: string, ripple?: boolean) => void;
+  deleteSelectedClips: (ripple?: boolean) => void;
+  duplicateSelectedClip: () => void;
+  applySilenceCutsToClip: (clipId: string, silentRanges: Array<{ startMs: number; endMs: number }>) => number;
+
+  generateDemoTranscriptForClip: (clipId: string) => void;
+  setTranscriptWordsFromGroq: (
+    clipId: string,
+    words: GroqTranscribeWord[],
+    preset?: CaptionPresetId,
+    maxWordsPerCaption?: number
+  ) => void;
+  buildSrtContent: () => string;
+  toggleTranscriptWordDeleted: (wordId: string) => void;
+  markAllFillerWordsDeleted: () => number;
+  applyTranscriptCuts: () => number;
+  generateCaptionsFromTranscript: (preset?: CaptionPresetId, maxWordsPerCaption?: number) => void;
+
+  undo: () => void;
+  redo: () => void;
+  resetProject: () => void;
+  getTimelineDurationMs: () => number;
+  getProjectPayload: () => ProjectPayload;
+  loadProjectJson: (json: string) => boolean;
+}
+
+function pushUndoSnapshot(state: EditorState): Pick<EditorState, 'undoStack' | 'redoStack'> {
+  const snap = cloneSnapshot({
+    clips: state.clips,
+    tracks: state.tracks,
+    markers: state.markers,
+    transcriptWords: state.transcriptWords,
+  });
+  return {
+    undoStack: [...state.undoStack.slice(-49), snap],
+    redoStack: [],
+  };
+}
+
+export const useEditorStore = create<EditorState>((set, get) => ({
+  projectName: 'Untitled Cut',
+  aspectRatio: '16:9',
+  nativeWidth: 1920,
+  nativeHeight: 1080,
+  fps: 30,
+  bgColor: '#08090B',
+  lastSavedText: 'Local session',
+
+  theme: loadSavedTheme(),
+  helpModalOpen: false,
+  workspaceMode: 'edit',
+  showMediaPool: true,
+  showScriptPanel: false,
+  showInspector: true,
+  showAudioMeter: true,
+  inspectorTab: 'inspector',
+  commandPaletteOpen: false,
+
+  activeTool: 'select',
+  monitorZoom: 'fit',
+  showSafeZones: false,
+  showGrid: false,
+  beforeAfterEnabled: false,
+  beforeAfterPos: 0.5,
+  snapEnabled: true,
+  rippleMode: true,
+  pxPerSec: 72,
+  exportModalOpen: false,
+  capabilities: {
+    ffmpegAvailable: true,
+    ffprobeAvailable: true,
+    nvencAvailable: false,
+    encoderLabel: 'Detecting…',
+  },
+
+  assets: [],
+  tracks: INITIAL_TRACKS,
+  clips: [],
+  markers: [],
+  transcriptWords: [],
+  selectedClipId: null,
+  selectedClipIds: [],
+
+  playheadMs: 0,
+  inPointMs: null,
+  outPointMs: null,
+  loopInOut: false,
+  isPlaying: false,
+  playbackRate: 1,
+
+  clipboardClips: [],
+  copiedAttributes: null,
+  undoStack: [],
+  redoStack: [],
+  toasts: [],
+
+  setProjectName: (projectName) => set({ projectName }),
+  setAspectRatio: (aspectRatio) => set({ aspectRatio }),
+  setTheme: (theme) => {
+    try {
+      if (typeof document !== 'undefined') document.documentElement.setAttribute('data-theme', theme);
+      if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-theme', theme);
+    } catch {
+      // ignore
+    }
+    set({ theme });
+  },
+  toggleTheme: () => {
+    const order: StudioThemeId[] = ['dark', 'paper', 'matcha', 'espresso'];
+    const cur = get().theme;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    get().setTheme(next);
+  },
+  setHelpModalOpen: (helpModalOpen) => set({ helpModalOpen }),
+
+  setWorkspaceMode: (mode) => {
+    if (mode === 'script') {
+      set({
+        workspaceMode: 'script',
+        showMediaPool: false,
+        showScriptPanel: true,
+        showInspector: true,
+        inspectorTab: 'text',
+      });
+    } else {
+      set({
+        workspaceMode: 'edit',
+        showMediaPool: true,
+        showInspector: true,
+        inspectorTab: 'inspector',
+      });
+    }
+  },
+
+  togglePanel: (panel) =>
+    set((s) => {
+      if (panel === 'media') return { showMediaPool: !s.showMediaPool };
+      if (panel === 'script') return { showScriptPanel: !s.showScriptPanel };
+      if (panel === 'inspector') return { showInspector: !s.showInspector };
+      return { showAudioMeter: !s.showAudioMeter };
+    }),
+
+  setInspectorTab: (inspectorTab) => set({ inspectorTab }),
+  setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
+  setActiveTool: (activeTool) => set({ activeTool }),
+  setMonitorZoom: (monitorZoom) => set({ monitorZoom }),
+  setShowSafeZones: (showSafeZones) => set({ showSafeZones }),
+  setShowGrid: (showGrid) => set({ showGrid }),
+  setBeforeAfterEnabled: (beforeAfterEnabled) => set({ beforeAfterEnabled }),
+  setBeforeAfterPos: (pos) => set({ beforeAfterPos: Math.max(0.08, Math.min(0.92, pos)) }),
+  setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
+  setRippleMode: (rippleMode) => set({ rippleMode }),
+  setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(18, Math.min(260, pxPerSec)) }),
+  setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+  setCapabilities: (capabilities) => set({ capabilities }),
+  setLastSavedText: (lastSavedText) => set({ lastSavedText }),
+
+  pushToast: (message, tone = 'info') => {
+    const id = makeId('toast');
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, tone }] }));
+    setTimeout(() => get().dismissToast(id), 3200);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+
+  setPlayheadMs: (ms) => {
+    const clamped = Math.max(0, Math.round(ms));
+    setPlayheadClock(clamped);
+    set({ playheadMs: clamped });
+  },
+  setInPoint: (ms) =>
+    set((s) => {
+      const next = ms === undefined ? getPlayheadMs() : ms;
+      const out = s.outPointMs !== null && next !== null && s.outPointMs <= next ? null : s.outPointMs;
+      return { inPointMs: next, outPointMs: out };
+    }),
+  setOutPoint: (ms) =>
+    set((s) => {
+      const next = ms === undefined ? getPlayheadMs() : ms;
+      const inp = s.inPointMs !== null && next !== null && s.inPointMs >= next ? 0 : s.inPointMs;
+      return { inPointMs: inp, outPointMs: next };
+    }),
+  clearInOut: () => set({ inPointMs: null, outPointMs: null, loopInOut: false }),
+  setLoopInOut: (loopInOut) => set({ loopInOut }),
+  setIsPlaying: (isPlaying) => {
+    if (!isPlaying) {
+      set({ isPlaying: false, playheadMs: getPlayheadMs() });
+    } else {
+      set({ isPlaying: true });
+    }
+  },
+  setPlaybackRate: (playbackRate) => set({ playbackRate }),
+  togglePlay: () => {
+    const s = get();
+    const cur = getPlayheadMs();
+    const maxDur = s.getTimelineDurationMs();
+    if (!s.isPlaying && maxDur > 0 && cur >= maxDur - 40) {
+      const resetTo = s.loopInOut && s.inPointMs !== null ? s.inPointMs : 0;
+      setPlayheadClock(resetTo);
+      set({ playheadMs: resetTo, isPlaying: true, playbackRate: 1 });
+    } else {
+      set({ isPlaying: !s.isPlaying, playbackRate: 1, playheadMs: cur });
+    }
+  },
+
+  addAssets: (incoming) =>
+    set((s) => {
+      const existing = new Set(s.assets.map((a) => a.filePath));
+      const fresh = incoming.filter((a) => !existing.has(a.filePath));
+      return { assets: [...fresh, ...s.assets] };
+    }),
+
+  updateAssetPreviewUrl: (assetId, previewUrl) =>
+    set((s) => ({
+      assets: s.assets.map((a) => (a.id === assetId ? { ...a, previewUrl, isProxied: true } : a)),
+    })),
+
+  removeAsset: (assetId) =>
+    set((s) => {
+      const remaining = s.clips.filter((c) => c.assetId !== assetId);
+      const validIds = new Set(remaining.map((c) => c.id));
+      const nextIds = s.selectedClipIds.filter((id) => validIds.has(id));
+      return {
+        ...pushUndoSnapshot(s),
+        assets: s.assets.filter((a) => a.id !== assetId),
+        clips: remaining,
+        selectedClipIds: nextIds,
+        selectedClipId: nextIds[nextIds.length - 1] ?? null,
+      };
+    }),
+
+  addAssetToTimeline: (assetId, preferredTrackId, atMs) => {
+    const s = get();
+    const asset = s.assets.find((a) => a.id === assetId);
+    if (!asset) return;
+
+    const targetTrackId =
+      preferredTrackId ||
+      (asset.kind === 'audio' ? 'track-a2' : asset.kind === 'image' ? 'track-v2' : 'track-v1');
+
+    const trackClips = s.clips.filter((c) => c.trackId === targetTrackId);
+    const defaultStart =
+      atMs !== undefined
+        ? Math.max(0, Math.round(atMs))
+        : trackClips.reduce((acc, c) => Math.max(acc, c.timelineStartMs + c.durationMs), 0);
+
+    const newClip: TimelineClip = {
+      id: makeId('clip'),
+      trackId: targetTrackId,
+      assetId: asset.id,
+      kind: asset.kind,
+      name: asset.name.replace(/\.[^.]+$/, ''),
+      timelineStartMs: defaultStart,
+      durationMs: asset.durationMs,
+      sourceStartMs: 0,
+      sourceDurationMs: asset.durationMs,
+      speed: 1,
+      volume: asset.kind === 'audio' && targetTrackId === 'track-a2' ? 0.55 : 1,
+      muted: false,
+      fadeInMs: asset.kind === 'audio' ? 250 : 0,
+      fadeOutMs: asset.kind === 'audio' ? 400 : 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: {
+        ...DEFAULT_TRANSFORM,
+        scale: targetTrackId === 'track-v2' ? 0.55 : 1,
+        borderRadius: targetTrackId === 'track-v2' ? 18 : 0,
+      },
+      color: { ...DEFAULT_COLOR },
+    };
+
+    const isFirstVisual =
+      s.clips.filter((c) => c.kind === 'video' || c.kind === 'image').length === 0 &&
+      (asset.kind === 'video' || asset.kind === 'image') &&
+      asset.width > 0 &&
+      asset.height > 0;
+
+    let detectedAspect: AspectRatioId = s.aspectRatio;
+    if (isFirstVisual) {
+      const ratio = asset.width / asset.height;
+      if (ratio >= 1.32) detectedAspect = '16:9';
+      else if (ratio <= 0.72) detectedAspect = '9:16';
+      else if (ratio <= 0.9) detectedAspect = '4:5';
+      else detectedAspect = '1:1';
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      ...(isFirstVisual
+        ? {
+            aspectRatio: detectedAspect,
+            nativeWidth: asset.width,
+            nativeHeight: asset.height,
+            fps: Math.round(asset.fps) >= 50 ? 60 : 30,
+          }
+        : {}),
+      clips: [...s.clips, newClip],
+      selectedClipId: newClip.id,
+      selectedClipIds: [newClip.id],
+    });
+    if (isFirstVisual) {
+      get().pushToast(`Canvas matched to ${detectedAspect} (${asset.width}×${asset.height})`, 'info');
+    }
+  },
+
+  addTextClip: (text, preset = 'minimal', atMs, durationMs = 2800) => {
+    const s = get();
+    const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
+    const style = CAPTION_PRESETS[preset];
+    const newClip: TimelineClip = {
+      id: makeId('txt'),
+      trackId: 'track-t1',
+      assetId: null,
+      kind: 'text',
+      name: text.slice(0, 28) || 'Caption',
+      timelineStartMs: startMs,
+      durationMs,
+      sourceStartMs: 0,
+      sourceDurationMs: durationMs,
+      speed: 1,
+      volume: 1,
+      muted: true,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: { ...DEFAULT_TRANSFORM },
+      color: { ...DEFAULT_COLOR },
+      textStyle: { ...style, text },
+    };
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: [...s.clips, newClip],
+      selectedClipId: newClip.id,
+      selectedClipIds: [newClip.id],
+      inspectorTab: 'text',
+    });
+  },
+
+  selectClip: (clipId, mode = 'replace') =>
+    set((s) => {
+      if (!clipId) return { selectedClipId: null, selectedClipIds: [] };
+      const target = s.clips.find((c) => c.id === clipId);
+      if (!target) return s;
+      const targetTrack = s.tracks.find((t) => t.id === target.trackId);
+      if (targetTrack?.locked) return s;
+
+      const lockedTrackIds = new Set(s.tracks.filter((t) => t.locked).map((t) => t.id));
+      let nextIds: string[];
+      let nextPrimary: string | null = clipId;
+
+      if (mode === 'toggle') {
+        if (s.selectedClipIds.includes(clipId)) {
+          nextIds = s.selectedClipIds.filter((id) => id !== clipId);
+          nextPrimary = nextIds[nextIds.length - 1] ?? null;
+        } else {
+          nextIds = [...s.selectedClipIds, clipId];
+          nextPrimary = clipId;
+        }
+      } else if (mode === 'range' && s.selectedClipId) {
+        const anchor = s.clips.find((c) => c.id === s.selectedClipId);
+        if (!anchor) {
+          nextIds = [clipId];
+        } else {
+          const trackIndex = new Map(s.tracks.map((t, idx) => [t.id, idx]));
+          const aRow = trackIndex.get(anchor.trackId) ?? 0;
+          const bRow = trackIndex.get(target.trackId) ?? 0;
+          const minRow = Math.min(aRow, bRow);
+          const maxRow = Math.max(aRow, bRow);
+          const minTime = Math.min(anchor.timelineStartMs, target.timelineStartMs);
+          const maxTime = Math.max(
+            anchor.timelineStartMs + anchor.durationMs,
+            target.timelineStartMs + target.durationMs
+          );
+          const inRange = s.clips
+            .filter((c) => {
+              if (lockedTrackIds.has(c.trackId)) return false;
+              const r = trackIndex.get(c.trackId) ?? 0;
+              if (r < minRow || r > maxRow) return false;
+              return c.timelineStartMs < maxTime && c.timelineStartMs + c.durationMs > minTime;
+            })
+            .map((c) => c.id);
+          nextIds = Array.from(new Set([...s.selectedClipIds, ...inRange]));
+          nextPrimary = clipId;
+        }
+      } else {
+        nextIds = [clipId];
+        nextPrimary = clipId;
+      }
+
+      const primaryClip = nextPrimary ? s.clips.find((c) => c.id === nextPrimary) : null;
+      const nextTab: InspectorTabId = !primaryClip
+        ? s.inspectorTab
+        : primaryClip.kind === 'text'
+          ? 'text'
+          : primaryClip.kind === 'audio'
+            ? 'audio'
+            : s.inspectorTab === 'text'
+              ? 'inspector'
+              : s.inspectorTab;
+
+      return { selectedClipId: nextPrimary, selectedClipIds: nextIds, inspectorTab: nextTab };
+    }),
+
+  selectClipIds: (clipIds, append = false) =>
+    set((s) => {
+      const lockedTrackIds = new Set(s.tracks.filter((t) => t.locked).map((t) => t.id));
+      const allowed = clipIds.filter((id) => {
+        const c = s.clips.find((cl) => cl.id === id);
+        return Boolean(c && !lockedTrackIds.has(c.trackId));
+      });
+      const nextIds = append ? Array.from(new Set([...s.selectedClipIds, ...allowed])) : Array.from(new Set(allowed));
+      const nextPrimary = nextIds[nextIds.length - 1] ?? null;
+      const primaryClip = nextPrimary ? s.clips.find((c) => c.id === nextPrimary) : null;
+      const allText =
+        nextIds.length > 0 &&
+        nextIds.every((id) => s.clips.find((c) => c.id === id)?.kind === 'text');
+      const allAudio =
+        nextIds.length > 0 &&
+        nextIds.every((id) => s.clips.find((c) => c.id === id)?.kind === 'audio');
+      const nextTab: InspectorTabId = allText
+        ? 'text'
+        : allAudio
+          ? 'audio'
+          : primaryClip?.kind === 'video' || primaryClip?.kind === 'image'
+            ? s.inspectorTab === 'text'
+              ? 'inspector'
+              : s.inspectorTab
+            : s.inspectorTab;
+      return { selectedClipId: nextPrimary, selectedClipIds: nextIds, inspectorTab: nextTab };
+    }),
+
+  selectTrackClips: (trackId, append = false) => {
+    const s = get();
+    const tr = s.tracks.find((t) => t.id === trackId);
+    if (!tr || tr.locked) return;
+    const ids = s.clips.filter((c) => c.trackId === trackId).map((c) => c.id);
+    if (ids.length === 0) {
+      s.pushToast(`No clips on ${tr.shortLabel} ${tr.name}`, 'info');
+      return;
+    }
+    s.selectClipIds(ids, append);
+    s.pushToast(`Selected ${ids.length} clip${ids.length > 1 ? 's' : ''} on ${tr.shortLabel} ${tr.name}`, 'info');
+  },
+
+  selectAllClips: () => {
+    const s = get();
+    const lockedTrackIds = new Set(s.tracks.filter((t) => t.locked).map((t) => t.id));
+    const ids = s.clips.filter((c) => !lockedTrackIds.has(c.trackId)).map((c) => c.id);
+    s.selectClipIds(ids, false);
+    if (ids.length > 0) {
+      s.pushToast(`Selected all ${ids.length} clips`, 'info');
+    }
+  },
+
+  clearSelection: () => set({ selectedClipId: null, selectedClipIds: [] }),
+
+  addTrack: (type) =>
+    set((s) => {
+      const count = s.tracks.filter((t) => t.type === type).length + 1;
+      const newTrack: Track =
+        type === 'video'
+          ? {
+              id: makeId('track-v'),
+              name: `Video ${count}`,
+              shortLabel: `V${count}`,
+              type: 'video',
+              muted: false,
+              hidden: false,
+              locked: false,
+            }
+          : {
+              id: makeId('track-a'),
+              name: `Audio ${count}`,
+              shortLabel: `A${count}`,
+              type: 'audio',
+              muted: false,
+              hidden: false,
+              locked: false,
+            };
+      const nextTracks = type === 'video' ? [newTrack, ...s.tracks] : [...s.tracks, newTrack];
+      return { ...pushUndoSnapshot(s), tracks: nextTracks };
+    }),
+
+  removeTrack: (trackId) => {
+    const s = get();
+    const target = s.tracks.find((t) => t.id === trackId);
+    if (!target || target.type === 'text') return;
+    const sameType = s.tracks.filter((t) => t.type === target.type);
+    if (sameType.length <= 1) {
+      s.pushToast(`Keep at least one ${target.type} track`, 'info');
+      return;
+    }
+    const remainingClips = s.clips.filter((c) => c.trackId !== trackId);
+    const validIds = new Set(remainingClips.map((c) => c.id));
+    const nextSelIds = s.selectedClipIds.filter((id) => validIds.has(id));
+    set({
+      ...pushUndoSnapshot(s),
+      tracks: s.tracks.filter((t) => t.id !== trackId),
+      clips: remainingClips,
+      selectedClipIds: nextSelIds,
+      selectedClipId: nextSelIds[nextSelIds.length - 1] ?? null,
+    });
+  },
+
+  removeLastTrackOfType: (type) => {
+    const s = get();
+    const sameType = s.tracks.filter((t) => t.type === type);
+    if (sameType.length <= 1) {
+      s.pushToast(`Keep at least one ${type} track`, 'info');
+      return;
+    }
+    // Video tracks stack top-down (topmost is newest); audio tracks stack bottom-up (bottommost is newest)
+    const candidate = type === 'video' ? sameType[0] : sameType[sameType.length - 1];
+    get().removeTrack(candidate.id);
+    s.pushToast(`Removed track ${candidate.shortLabel}`, 'info');
+  },
+
+  toggleTrackFlag: (trackId, flag) =>
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, [flag]: !t[flag] } : t)),
+    })),
+
+  addMarker: (label, atMs) => {
+    const s = get();
+    const timeMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
+    const idx = s.markers.length + 1;
+    const marker: TimelineMarker = {
+      id: makeId('mk'),
+      timeMs,
+      label: label || `Chapter ${idx}`,
+      color: '#F28C28',
+    };
+    set({ ...pushUndoSnapshot(s), markers: [...s.markers, marker].sort((a, b) => a.timeMs - b.timeMs) });
+    s.pushToast(`Added marker "${marker.label}"`, 'info');
+  },
+
+  deleteMarker: (markerId) =>
+    set((s) => ({
+      ...pushUndoSnapshot(s),
+      markers: s.markers.filter((m) => m.id !== markerId),
+    })),
+
+  commitHistorySnapshot: () => set((s) => ({ ...pushUndoSnapshot(s) })),
+
+  moveClip: (clipId, newStartMs, newTrackId, pushHistory = false) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip) return s;
+      const targetTrack = s.tracks.find((t) => t.id === (newTrackId || clip.trackId));
+      if (!targetTrack || targetTrack.locked) return s;
+
+      const validTrack =
+        (clip.kind === 'text' && targetTrack.type === 'text') ||
+        (clip.kind === 'audio' && targetTrack.type === 'audio') ||
+        ((clip.kind === 'video' || clip.kind === 'image') && targetTrack.type === 'video');
+
+      const finalTrackId = validTrack ? targetTrack.id : clip.trackId;
+      let clampedStart = Math.max(0, Math.round(newStartMs));
+
+      // Prevent silent invisible overlap on the same track by snapping cleanly to neighbors
+      const siblings = s.clips.filter((c) => c.id !== clipId && c.trackId === finalTrackId);
+      for (const sib of siblings) {
+        const sibEnd = sib.timelineStartMs + sib.durationMs;
+        const myEnd = clampedStart + clip.durationMs;
+        const overlaps = clampedStart < sibEnd && myEnd > sib.timelineStartMs;
+        if (overlaps) {
+          const snapBefore = sib.timelineStartMs - clip.durationMs;
+          const snapAfter = sibEnd;
+          if (snapBefore >= 0 && Math.abs(clampedStart - snapBefore) < Math.abs(clampedStart - snapAfter)) {
+            clampedStart = snapBefore;
+          } else {
+            clampedStart = snapAfter;
+          }
+        }
+      }
+
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) =>
+          c.id === clipId ? { ...c, timelineStartMs: clampedStart, trackId: finalTrackId } : c
+        ),
+      };
+    }),
+
+  moveClipsBatch: (moves) =>
+    set((s) => {
+      if (moves.length === 0) return s;
+      const moveMap = new Map(moves.map((m) => [m.clipId, m]));
+      const trackMap = new Map(s.tracks.map((t) => [t.id, t]));
+      return {
+        clips: s.clips.map((c) => {
+          const mv = moveMap.get(c.id);
+          if (!mv) return c;
+          const targetTrack = trackMap.get(mv.newTrackId || c.trackId);
+          if (!targetTrack || targetTrack.locked) return c;
+          const validTrack =
+            (c.kind === 'text' && targetTrack.type === 'text') ||
+            (c.kind === 'audio' && targetTrack.type === 'audio') ||
+            ((c.kind === 'video' || c.kind === 'image') && targetTrack.type === 'video');
+          return {
+            ...c,
+            timelineStartMs: Math.max(0, Math.round(mv.newStartMs)),
+            trackId: validTrack ? targetTrack.id : c.trackId,
+          };
+        }),
+      };
+    }),
+
+  trimClipLeft: (clipId, newStartMs, pushHistory = false) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip) return s;
+      const endMs = clip.timelineStartMs + clip.durationMs;
+      const maxStart = endMs - 150;
+      let targetStart = Math.max(0, Math.min(maxStart, Math.round(newStartMs)));
+      let deltaMs = targetStart - clip.timelineStartMs;
+      let nextSourceStart = clip.sourceStartMs + deltaMs * clip.speed;
+      if (clip.kind !== 'image' && clip.kind !== 'text' && nextSourceStart < 0) {
+        const clampedDelta = -clip.sourceStartMs / clip.speed;
+        targetStart = Math.round(clip.timelineStartMs + clampedDelta);
+        nextSourceStart = 0;
+      }
+      const nextDuration = Math.max(150, endMs - targetStart);
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                timelineStartMs: targetStart,
+                durationMs: nextDuration,
+                sourceStartMs: Math.max(0, Math.round(nextSourceStart)),
+              }
+            : c
+        ),
+      };
+    }),
+
+  trimClipRight: (clipId, newDurationMs, pushHistory = false) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip) return s;
+      const maxMediaDur =
+        clip.kind === 'image' || clip.kind === 'text'
+          ? 600_000
+          : Math.max(150, Math.round((clip.sourceDurationMs - clip.sourceStartMs) / clip.speed));
+      const clampedDur = Math.max(150, Math.min(maxMediaDur, Math.round(newDurationMs)));
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: clampedDur } : c)),
+      };
+    }),
+
+  updateClip: (clipId, patch, pushHistory = true) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip) return s;
+      const next: TimelineClip = { ...clip, ...patch };
+      if (patch.speed !== undefined && patch.speed !== clip.speed) {
+        const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
+        const mediaSpan = clip.durationMs * clip.speed;
+        next.speed = clampedSpeed;
+        next.durationMs = Math.max(150, Math.round(mediaSpan / clampedSpeed));
+      }
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) => (c.id === clipId ? next : c)),
+      };
+    }),
+
+  updateClipTransform: (clipId, patch) =>
+    set((s) => ({
+      clips: s.clips.map((c) =>
+        c.id === clipId ? { ...c, transform: { ...c.transform, ...patch } } : c
+      ),
+    })),
+
+  updateClipColor: (clipId, patch) =>
+    set((s) => ({
+      clips: s.clips.map((c) =>
+        c.id === clipId ? { ...c, color: { ...c.color, ...patch } } : c
+      ),
+    })),
+
+  updateClipAudioFx: (clipId, patch) =>
+    set((s) => ({
+      clips: s.clips.map((c) =>
+        c.id === clipId ? { ...c, audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), ...patch } } : c
+      ),
+    })),
+
+  updateClipTextStyle: (clipId, patch) =>
+    set((s) => ({
+      clips: s.clips.map((c) =>
+        c.id === clipId && c.textStyle
+          ? {
+              ...c,
+              name: patch.text !== undefined ? patch.text.slice(0, 28) || 'Caption' : c.name,
+              textStyle: {
+                ...c.textStyle,
+                ...patch,
+                // If user manually edits caption text, drop stale word timings so preview/export show updated text immediately
+                ...(patch.text !== undefined && patch.words === undefined ? { words: undefined } : {}),
+              },
+            }
+          : c
+      ),
+    })),
+
+  updateSelectedClips: (patch, pushHistory = true) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((clip) => {
+          if (!targetIds.has(clip.id)) return clip;
+          const next: TimelineClip = { ...clip, ...patch };
+          if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
+            const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
+            const mediaSpan = clip.durationMs * clip.speed;
+            next.speed = clampedSpeed;
+            next.durationMs = Math.max(150, Math.round(mediaSpan / clampedSpeed));
+          }
+          return next;
+        }),
+      };
+    }),
+
+  updateSelectedTransform: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'text')
+            ? { ...c, transform: { ...c.transform, ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedColor: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+            ? { ...c, color: { ...c.color, ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedAudioFx: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'audio')
+            ? { ...c, audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedTextStyle: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      const isMulti = targetIds.size > 1;
+      const safePatch = isMulti ? { ...patch, text: undefined, words: undefined } : patch;
+      if (isMulti) {
+        delete safePatch.text;
+        delete safePatch.words;
+      }
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && c.kind === 'text' && c.textStyle
+            ? {
+                ...c,
+                name: !isMulti && patch.text !== undefined ? patch.text.slice(0, 28) || 'Caption' : c.name,
+                textStyle: {
+                  ...c.textStyle,
+                  ...safePatch,
+                  ...(!isMulti && patch.text !== undefined && patch.words === undefined ? { words: undefined } : {}),
+                },
+              }
+            : c
+        ),
+      };
+    }),
+
+  splitClipAtTime: (clipId, timeMs) => {
+    const s = get();
+    const c = s.clips.find((cl) => cl.id === clipId);
+    if (!c) return;
+    const track = s.tracks.find((tr) => tr.id === c.trackId);
+    if (track?.locked) return;
+    const t = Math.round(timeMs);
+    if (t <= c.timelineStartMs + 120 || t >= c.timelineStartMs + c.durationMs - 120) return;
+
+    const leftDur = t - c.timelineStartMs;
+    const rightDur = c.durationMs - leftDur;
+    const rightId = makeId('clip');
+    const leftClip: TimelineClip = { ...c, durationMs: leftDur };
+    const rightClip: TimelineClip = {
+      ...structuredClone(c),
+      id: rightId,
+      timelineStartMs: t,
+      durationMs: rightDur,
+      sourceStartMs:
+        c.kind === 'image' || c.kind === 'text'
+          ? 0
+          : Math.round(c.sourceStartMs + leftDur * c.speed),
+    };
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.flatMap((cl) => (cl.id === clipId ? [leftClip, rightClip] : [cl])),
+      selectedClipId: rightId,
+      selectedClipIds: [rightId],
+    });
+  },
+
+  splitAtPlayhead: () => {
+    const s = get();
+    const t = getPlayheadMs();
+    const selSet = new Set(s.selectedClipIds);
+    const candidates =
+      selSet.size > 0
+        ? s.clips.filter((c) => selSet.has(c.id) && !s.tracks.find((tr) => tr.id === c.trackId)?.locked)
+        : s.clips.filter((c) => !s.tracks.find((tr) => tr.id === c.trackId)?.locked);
+
+    const splittable = candidates.filter(
+      (c) => t > c.timelineStartMs + 120 && t < c.timelineStartMs + c.durationMs - 120
+    );
+    if (splittable.length === 0) {
+      s.pushToast('Position playhead inside a clip to split (C) or use Blade (B)', 'info');
+      return;
+    }
+
+    const nextClips: TimelineClip[] = [];
+    const newRightIds: string[] = [];
+
+    for (const c of s.clips) {
+      if (!splittable.some((sp) => sp.id === c.id)) {
+        nextClips.push(c);
+        continue;
+      }
+      const leftDur = t - c.timelineStartMs;
+      const rightDur = c.durationMs - leftDur;
+      const rightId = makeId('clip');
+      newRightIds.push(rightId);
+      nextClips.push(
+        { ...c, durationMs: leftDur },
+        {
+          ...structuredClone(c),
+          id: rightId,
+          timelineStartMs: t,
+          durationMs: rightDur,
+          sourceStartMs:
+            c.kind === 'image' || c.kind === 'text'
+              ? 0
+              : Math.round(c.sourceStartMs + leftDur * c.speed),
+        }
+      );
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: nextClips,
+      selectedClipIds: newRightIds.length > 0 ? newRightIds : s.selectedClipIds,
+      selectedClipId: newRightIds[newRightIds.length - 1] ?? s.selectedClipId,
+    });
+    s.pushToast(`Split ${splittable.length} clip${splittable.length > 1 ? 's' : ''}`, 'success');
+  },
+
+  rippleTrimStartToPlayhead: () => {
+    const s = get();
+    const t = getPlayheadMs();
+    const selSet = new Set(s.selectedClipIds);
+    const lockedIds = new Set(s.tracks.filter((tr) => tr.locked).map((tr) => tr.id));
+    const pool =
+      selSet.size > 0
+        ? s.clips.filter((c) => selSet.has(c.id) && !lockedIds.has(c.trackId))
+        : s.clips.filter((c) => !lockedIds.has(c.trackId));
+    const targets = pool.filter(
+      (c) => t > c.timelineStartMs + 80 && t < c.timelineStartMs + c.durationMs - 150
+    );
+    if (targets.length === 0) {
+      s.pushToast('Place playhead inside a clip to Ripple Trim Start (Q)', 'info');
+      return;
+    }
+
+    const shiftsByTrack = new Map<string, { pivotMs: number; shiftMs: number }>();
+    const targetIds = new Set(targets.map((c) => c.id));
+    for (const c of targets) {
+      const removed = t - c.timelineStartMs;
+      shiftsByTrack.set(c.trackId, { pivotMs: c.timelineStartMs, shiftMs: removed });
+    }
+
+    const nextClips = s.clips.map((c) => {
+      if (targetIds.has(c.id)) {
+        const removed = t - c.timelineStartMs;
+        return {
+          ...c,
+          durationMs: Math.max(150, c.durationMs - removed),
+          sourceStartMs:
+            c.kind === 'image' || c.kind === 'text'
+              ? 0
+              : Math.round(c.sourceStartMs + removed * c.speed),
+        };
+      }
+      const sh = shiftsByTrack.get(c.trackId);
+      if (sh && c.timelineStartMs > sh.pivotMs) {
+        return { ...c, timelineStartMs: Math.max(0, c.timelineStartMs - sh.shiftMs) };
+      }
+      return c;
+    });
+
+    const newPlayhead = Math.min(...targets.map((c) => c.timelineStartMs));
+    setPlayheadClock(newPlayhead);
+    set({
+      ...pushUndoSnapshot(s),
+      clips: nextClips,
+      playheadMs: newPlayhead,
+    });
+    s.pushToast(`Ripple trimmed start (${targets.length} clip${targets.length > 1 ? 's' : ''})`, 'success');
+  },
+
+  rippleTrimEndToPlayhead: () => {
+    const s = get();
+    const t = getPlayheadMs();
+    const selSet = new Set(s.selectedClipIds);
+    const lockedIds = new Set(s.tracks.filter((tr) => tr.locked).map((tr) => tr.id));
+    const pool =
+      selSet.size > 0
+        ? s.clips.filter((c) => selSet.has(c.id) && !lockedIds.has(c.trackId))
+        : s.clips.filter((c) => !lockedIds.has(c.trackId));
+    const targets = pool.filter(
+      (c) => t > c.timelineStartMs + 150 && t < c.timelineStartMs + c.durationMs - 80
+    );
+    if (targets.length === 0) {
+      s.pushToast('Place playhead inside a clip to Ripple Trim End (W)', 'info');
+      return;
+    }
+
+    const shiftsByTrack = new Map<string, { origEndMs: number; shiftMs: number }>();
+    const targetIds = new Set(targets.map((c) => c.id));
+    for (const c of targets) {
+      const origEnd = c.timelineStartMs + c.durationMs;
+      shiftsByTrack.set(c.trackId, { origEndMs: origEnd, shiftMs: origEnd - t });
+    }
+
+    const nextClips = s.clips.map((c) => {
+      if (targetIds.has(c.id)) {
+        return { ...c, durationMs: Math.max(150, t - c.timelineStartMs) };
+      }
+      const sh = shiftsByTrack.get(c.trackId);
+      if (sh && c.timelineStartMs >= sh.origEndMs - 10) {
+        return { ...c, timelineStartMs: Math.max(0, c.timelineStartMs - sh.shiftMs) };
+      }
+      return c;
+    });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: nextClips,
+    });
+    s.pushToast(`Ripple trimmed end (${targets.length} clip${targets.length > 1 ? 's' : ''})`, 'success');
+  },
+
+  extractAudioFromClips: (clipIds) => {
+    const s = get();
+    const ids = clipIds && clipIds.length > 0 ? clipIds : s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+    if (ids.length === 0) {
+      s.pushToast('Select a video clip to extract its audio', 'info');
+      return 0;
+    }
+    const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+    const videoTargets = s.clips.filter((c) => {
+      if (!ids.includes(c.id) || c.kind !== 'video' || !c.assetId) return false;
+      const asset = assetMap.get(c.assetId);
+      return Boolean(asset && asset.hasAudio);
+    });
+
+    if (videoTargets.length === 0) {
+      s.pushToast('Selected clip has no embedded audio stream to extract', 'info');
+      return 0;
+    }
+
+    let nextTracks = [...s.tracks];
+    const audioClipsCreated: TimelineClip[] = [];
+    const workingClips = [...s.clips];
+
+    const findFreeAudioTrack = (startMs: number, durMs: number): string => {
+      const endMs = startMs + durMs;
+      const audioTracks = nextTracks.filter((tr) => tr.type === 'audio' && !tr.locked);
+      for (const tr of audioTracks) {
+        const overlaps = workingClips
+          .concat(audioClipsCreated)
+          .some(
+            (c) =>
+              c.trackId === tr.id &&
+              c.timelineStartMs < endMs - 10 &&
+              c.timelineStartMs + c.durationMs > startMs + 10
+          );
+        if (!overlaps) return tr.id;
+      }
+      // All existing audio tracks overlap this time range — cleanly append a new Audio track!
+      const count = nextTracks.filter((tr) => tr.type === 'audio').length + 1;
+      const freshTrack: Track = {
+        id: makeId('track-a'),
+        name: `Audio ${count}`,
+        shortLabel: `A${count}`,
+        type: 'audio',
+        muted: false,
+        hidden: false,
+        locked: false,
+      };
+      nextTracks = [...nextTracks, freshTrack];
+      return freshTrack.id;
+    };
+
+    const detachedIds = new Set<string>();
+    for (const vClip of videoTargets) {
+      const targetTrackId = findFreeAudioTrack(vClip.timelineStartMs, vClip.durationMs);
+      const extracted: TimelineClip = {
+        id: makeId('aud'),
+        trackId: targetTrackId,
+        assetId: vClip.assetId,
+        kind: 'audio',
+        name: `${vClip.name} (Audio)`,
+        timelineStartMs: vClip.timelineStartMs,
+        durationMs: vClip.durationMs,
+        sourceStartMs: vClip.sourceStartMs,
+        sourceDurationMs: vClip.sourceDurationMs,
+        speed: vClip.speed,
+        volume: vClip.volume,
+        muted: false,
+        fadeInMs: vClip.fadeInMs,
+        fadeOutMs: vClip.fadeOutMs,
+        voiceEnhance: vClip.voiceEnhance,
+        audioFx: structuredClone(vClip.audioFx || DEFAULT_AUDIO_FX),
+        transform: { ...DEFAULT_TRANSFORM },
+        color: { ...DEFAULT_COLOR },
+      };
+      audioClipsCreated.push(extracted);
+      detachedIds.add(vClip.id);
+    }
+
+    const updatedClips = [
+      ...s.clips.map((c) =>
+        detachedIds.has(c.id) ? { ...c, muted: true, audioDetached: true } : c
+      ),
+      ...audioClipsCreated,
+    ];
+    const newIds = audioClipsCreated.map((c) => c.id);
+
+    set({
+      ...pushUndoSnapshot(s),
+      tracks: nextTracks,
+      clips: updatedClips,
+      selectedClipIds: newIds,
+      selectedClipId: newIds[newIds.length - 1] ?? null,
+      inspectorTab: 'audio',
+    });
+    s.pushToast(
+      `Extracted audio from ${audioClipsCreated.length} clip${audioClipsCreated.length > 1 ? 's' : ''} onto audio track`,
+      'success'
+    );
+    return audioClipsCreated.length;
+  },
+
+  swapClipAsset: (clipId, newAsset, aiEnhancedTag) => {
+    const s = get();
+    const target = s.clips.find((c) => c.id === clipId);
+    if (!target) return;
+    const hasAsset = s.assets.some((a) => a.filePath === newAsset.filePath);
+    const nextAssets = hasAsset ? s.assets : [newAsset, ...s.assets];
+    set({
+      ...pushUndoSnapshot(s),
+      assets: nextAssets,
+      clips: s.clips.map((c) =>
+        c.id === clipId
+          ? {
+              ...c,
+              originalAssetId: c.originalAssetId || c.assetId || undefined,
+              assetId: newAsset.id,
+              sourceDurationMs: newAsset.durationMs,
+              aiEnhancedTag,
+            }
+          : c
+      ),
+      beforeAfterEnabled: true,
+    });
+    s.pushToast(`Applied ${aiEnhancedTag} (${newAsset.width}×${newAsset.height}) — Compare Wipe enabled`, 'success');
+  },
+
+  placeEnhancedClipOnCompareTrack: (sourceClipId, newAsset, aiEnhancedTag) => {
+    const s = get();
+    const src = s.clips.find((c) => c.id === sourceClipId);
+    if (!src) return;
+
+    const hasAsset = s.assets.some((a) => a.filePath === newAsset.filePath);
+    const nextAssets = hasAsset ? s.assets : [newAsset, ...s.assets];
+
+    // Find a free video track above src (prefer V2; create V3+ if V2 overlaps at this time)
+    let nextTracks = [...s.tracks];
+    const srcEnd = src.timelineStartMs + src.durationMs;
+    const candidateVideoTracks = nextTracks.filter(
+      (t) => t.type === 'video' && t.id !== src.trackId && !t.locked
+    );
+    let targetTrackId: string | null = null;
+    for (const tr of candidateVideoTracks) {
+      const overlaps = s.clips.some(
+        (c) =>
+          c.trackId === tr.id &&
+          c.timelineStartMs < srcEnd - 10 &&
+          c.timelineStartMs + c.durationMs > src.timelineStartMs + 10
+      );
+      if (!overlaps) {
+        targetTrackId = tr.id;
+        break;
+      }
+    }
+    if (!targetTrackId) {
+      const vCount = nextTracks.filter((t) => t.type === 'video').length + 1;
+      const freshTrack: Track = {
+        id: makeId('track-v'),
+        name: `Compare V${vCount}`,
+        shortLabel: `V${vCount}`,
+        type: 'video',
+        muted: false,
+        hidden: false,
+        locked: false,
+      };
+      nextTracks = [freshTrack, ...nextTracks];
+      targetTrackId = freshTrack.id;
+    }
+
+    const compareClip: TimelineClip = {
+      ...structuredClone(src),
+      id: makeId('ai'),
+      trackId: targetTrackId,
+      assetId: newAsset.id,
+      originalAssetId: src.originalAssetId || src.assetId || undefined,
+      aiEnhancedTag,
+      name: `${src.name} (${aiEnhancedTag})`,
+      sourceDurationMs: newAsset.durationMs,
+      muted: true, // Avoid double audio with V1 original underneath
+    };
+
+    set({
+      ...pushUndoSnapshot(s),
+      assets: nextAssets,
+      tracks: nextTracks,
+      clips: [...s.clips, compareClip],
+      selectedClipId: compareClip.id,
+      selectedClipIds: [compareClip.id],
+      beforeAfterEnabled: true,
+    });
+    s.pushToast(
+      `Placed ${aiEnhancedTag} (${newAsset.width}×${newAsset.height}) on Compare track — drag wipe to compare`,
+      'success'
+    );
+  },
+
+  revertClipToOriginalAsset: (clipId) => {
+    const s = get();
+    const target = s.clips.find((c) => c.id === clipId);
+    if (!target || !target.originalAssetId) return;
+    const orig = s.assets.find((a) => a.id === target.originalAssetId);
+    if (!orig) {
+      s.pushToast('Original source asset is no longer in Media Pool', 'info');
+      return;
+    }
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) =>
+        c.id === clipId
+          ? {
+              ...c,
+              assetId: orig.id,
+              sourceDurationMs: orig.durationMs,
+              originalAssetId: undefined,
+              aiEnhancedTag: undefined,
+            }
+          : c
+      ),
+    });
+    s.pushToast(`Reverted "${target.name}" to original source`, 'info');
+  },
+
+  insertFreezeFrameAsset: (clipId, freezeAsset, freezeDurationMs = 2000) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const t = Math.max(clip.timelineStartMs, Math.min(clip.timelineStartMs + clip.durationMs, getPlayheadMs()));
+    const freezeDur = Math.max(400, Math.round(freezeDurationMs));
+
+    const freezeClip: TimelineClip = {
+      id: makeId('frz'),
+      trackId: clip.trackId,
+      assetId: freezeAsset.id,
+      kind: 'image',
+      name: `${clip.name} (Freeze)`,
+      timelineStartMs: t,
+      durationMs: freezeDur,
+      sourceStartMs: 0,
+      sourceDurationMs: freezeDur,
+      speed: 1,
+      volume: 1,
+      muted: true,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: structuredClone(clip.transform),
+      color: structuredClone(clip.color),
+    };
+
+    const nextClips: TimelineClip[] = [];
+    const insideClip = t > clip.timelineStartMs + 100 && t < clip.timelineStartMs + clip.durationMs - 100;
+
+    for (const c of s.clips) {
+      if (c.id === clip.id) {
+        if (insideClip) {
+          const leftDur = t - c.timelineStartMs;
+          const rightDur = c.durationMs - leftDur;
+          nextClips.push(
+            { ...c, durationMs: leftDur },
+            freezeClip,
+            {
+              ...structuredClone(c),
+              id: makeId('clip'),
+              timelineStartMs: t + freezeDur,
+              durationMs: rightDur,
+              sourceStartMs:
+                c.kind === 'image' || c.kind === 'text'
+                  ? 0
+                  : Math.round(c.sourceStartMs + leftDur * c.speed),
+            }
+          );
+        } else {
+          // Insert freeze right after the clip if playhead is near an edge
+          const insertAt = c.timelineStartMs + c.durationMs;
+          freezeClip.timelineStartMs = insertAt;
+          nextClips.push(c, freezeClip);
+        }
+      } else if (c.trackId === clip.trackId && c.timelineStartMs >= t - 10) {
+        nextClips.push({ ...c, timelineStartMs: c.timelineStartMs + freezeDur });
+      } else {
+        nextClips.push(c);
+      }
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      assets: [freezeAsset, ...s.assets],
+      clips: nextClips,
+      selectedClipId: freezeClip.id,
+      selectedClipIds: [freezeClip.id],
+    });
+    s.pushToast(`Inserted ${(freezeDur / 1000).toFixed(1)}s freeze frame`, 'success');
+  },
+
+  toggleSelectedClipsDisabled: () => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    if (ids.size === 0) return;
+    const selected = s.clips.filter((c) => ids.has(c.id));
+    if (selected.length === 0) return;
+    const shouldDisable = selected.some((c) => !c.disabled);
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => (ids.has(c.id) ? { ...c, disabled: shouldDisable } : c)),
+    });
+    s.pushToast(
+      `${shouldDisable ? 'Disabled' : 'Enabled'} ${selected.length} clip${selected.length > 1 ? 's' : ''}`,
+      'info'
+    );
+  },
+
+  copySelectedClips: () => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    const picked = s.clips.filter((c) => ids.has(c.id));
+    if (picked.length === 0) return;
+    set({ clipboardClips: structuredClone(picked) });
+    s.pushToast(`Copied ${picked.length} clip${picked.length > 1 ? 's' : ''}`, 'info');
+  },
+
+  cutSelectedClips: () => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    const picked = s.clips.filter((c) => ids.has(c.id));
+    if (picked.length === 0) return;
+    set({ clipboardClips: structuredClone(picked) });
+    get().deleteSelectedClips();
+    s.pushToast(`Cut ${picked.length} clip${picked.length > 1 ? 's' : ''}`, 'info');
+  },
+
+  pasteClipsAtPlayhead: () => {
+    const s = get();
+    if (s.clipboardClips.length === 0) {
+      s.pushToast('Clipboard is empty — copy a clip first (Ctrl+C)', 'info');
+      return;
+    }
+    const baseStart = Math.min(...s.clipboardClips.map((c) => c.timelineStartMs));
+    const pasteAt = getPlayheadMs();
+    const validTracks = new Set(s.tracks.map((t) => t.id));
+    const pasted: TimelineClip[] = s.clipboardClips.map((src) => ({
+      ...structuredClone(src),
+      id: makeId('clip'),
+      trackId: validTracks.has(src.trackId) ? src.trackId : s.tracks[0]?.id || 'track-v1',
+      timelineStartMs: Math.max(0, Math.round(pasteAt + (src.timelineStartMs - baseStart))),
+    }));
+    const pastedIds = pasted.map((c) => c.id);
+    set({
+      ...pushUndoSnapshot(s),
+      clips: [...s.clips, ...pasted],
+      selectedClipIds: pastedIds,
+      selectedClipId: pastedIds[pastedIds.length - 1] ?? null,
+    });
+    s.pushToast(`Pasted ${pasted.length} clip${pasted.length > 1 ? 's' : ''} at playhead`, 'success');
+  },
+
+  copyClipAttributes: () => {
+    const s = get();
+    const src = s.clips.find((c) => c.id === s.selectedClipId) ?? s.clips.find((c) => s.selectedClipIds.includes(c.id));
+    if (!src) {
+      s.pushToast('Select a clip to copy attributes from', 'info');
+      return;
+    }
+    let textStyleAttr: Omit<ClipTextStyle, 'text' | 'words'> | undefined;
+    if (src.textStyle) {
+      const { text: _t, words: _w, ...rest } = src.textStyle;
+      textStyleAttr = structuredClone(rest);
+    }
+    set({
+      copiedAttributes: {
+        sourceName: src.name,
+        transform: structuredClone(src.transform),
+        color: structuredClone(src.color),
+        audioFx: structuredClone(src.audioFx || DEFAULT_AUDIO_FX),
+        volume: src.volume,
+        fadeInMs: src.fadeInMs,
+        fadeOutMs: src.fadeOutMs,
+        voiceEnhance: src.voiceEnhance,
+        textStyle: textStyleAttr,
+      },
+    });
+    s.pushToast(`Copied attributes from "${src.name}"`, 'success');
+  },
+
+  pasteClipAttributes: () => {
+    const s = get();
+    const attrs = s.copiedAttributes;
+    if (!attrs) {
+      s.pushToast('Copy attributes from a clip first (Ctrl+Shift+C)', 'info');
+      return;
+    }
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    if (ids.size === 0) {
+      s.pushToast('Select one or more target clips to paste attributes', 'info');
+      return;
+    }
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (!ids.has(c.id)) return c;
+        const next: TimelineClip = { ...c };
+        if (c.kind === 'video' || c.kind === 'image') {
+          next.transform = structuredClone(attrs.transform);
+          next.color = structuredClone(attrs.color);
+        }
+        if (c.kind === 'video' || c.kind === 'audio') {
+          next.audioFx = structuredClone(attrs.audioFx);
+          next.volume = attrs.volume;
+          next.fadeInMs = attrs.fadeInMs;
+          next.fadeOutMs = attrs.fadeOutMs;
+          next.voiceEnhance = attrs.voiceEnhance;
+        }
+        if (c.kind === 'text' && c.textStyle && attrs.textStyle) {
+          next.textStyle = {
+            ...c.textStyle,
+            ...structuredClone(attrs.textStyle),
+          };
+        }
+        return next;
+      }),
+    });
+    s.pushToast(`Pasted attributes onto ${ids.size} clip${ids.size > 1 ? 's' : ''}`, 'success');
+  },
+
+  deleteClip: (clipId, ripple) => {
+    const s = get();
+    const target = s.clips.find((c) => c.id === clipId);
+    if (!target) return;
+    const useRipple = ripple ?? s.rippleMode;
+    const shift = target.durationMs;
+    const remaining = s.clips
+      .filter((c) => c.id !== clipId)
+      .map((c) => {
+        if (useRipple && c.trackId === target.trackId && c.timelineStartMs >= target.timelineStartMs + shift - 10) {
+          return { ...c, timelineStartMs: Math.max(0, c.timelineStartMs - shift) };
+        }
+        return c;
+      });
+    const nextIds = s.selectedClipIds.filter((id) => id !== clipId);
+    set({
+      ...pushUndoSnapshot(s),
+      clips: remaining,
+      selectedClipIds: nextIds,
+      selectedClipId: nextIds[nextIds.length - 1] ?? null,
+    });
+  },
+
+  deleteSelectedClips: (ripple) => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    if (ids.size === 0) return;
+    const lockedTrackIds = new Set(s.tracks.filter((t) => t.locked).map((t) => t.id));
+    const toDelete = s.clips.filter((c) => ids.has(c.id) && !lockedTrackIds.has(c.trackId));
+    if (toDelete.length === 0) return;
+
+    const delSet = new Set(toDelete.map((c) => c.id));
+    const useRipple = ripple ?? s.rippleMode;
+
+    // For each track, accumulate ripple shifts from deleted clips preceding each surviving clip
+    const remaining = s.clips
+      .filter((c) => !delSet.has(c.id))
+      .map((c) => {
+        if (!useRipple) return c;
+        let shift = 0;
+        for (const d of toDelete) {
+          if (d.trackId === c.trackId && d.timelineStartMs + d.durationMs <= c.timelineStartMs + 10) {
+            shift += d.durationMs;
+          }
+        }
+        return shift > 0 ? { ...c, timelineStartMs: Math.max(0, c.timelineStartMs - shift) } : c;
+      });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: remaining,
+      selectedClipIds: [],
+      selectedClipId: null,
+    });
+    s.pushToast(`Deleted ${toDelete.length} clip${toDelete.length > 1 ? 's' : ''}`, 'info');
+  },
+
+  duplicateSelectedClip: () => {
+    const s = get();
+    const ids = s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+    const sources = s.clips.filter((c) => ids.includes(c.id));
+    if (sources.length === 0) return;
+
+    const minStart = Math.min(...sources.map((c) => c.timelineStartMs));
+    const maxEnd = Math.max(...sources.map((c) => c.timelineStartMs + c.durationMs));
+    const offset = Math.max(200, maxEnd - minStart);
+
+    const clones: TimelineClip[] = sources.map((src) => ({
+      ...structuredClone(src),
+      id: makeId('clip'),
+      timelineStartMs: src.timelineStartMs + offset,
+    }));
+    const cloneIds = clones.map((c) => c.id);
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: [...s.clips, ...clones],
+      selectedClipIds: cloneIds,
+      selectedClipId: cloneIds[cloneIds.length - 1] ?? null,
+    });
+    s.pushToast(`Duplicated ${clones.length} clip${clones.length > 1 ? 's' : ''}`, 'success');
+  },
+
+  applySilenceCutsToClip: (clipId, silentRanges) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip || silentRanges.length === 0) return 0;
+
+    const clipSrcStart = clip.sourceStartMs;
+    const clipSrcEnd = clip.sourceStartMs + clip.durationMs * clip.speed;
+    const sorted = silentRanges
+      .map((r) => ({
+        startMs: Math.max(clipSrcStart, r.startMs),
+        endMs: Math.min(clipSrcEnd, r.endMs),
+      }))
+      .filter((r) => r.endMs - r.startMs >= 180)
+      .sort((a, b) => a.startMs - b.startMs);
+
+    if (sorted.length === 0) return 0;
+
+    const kept: Array<{ srcStart: number; srcEnd: number }> = [];
+    let cursor = clipSrcStart;
+    for (const sil of sorted) {
+      if (sil.startMs > cursor + 140) kept.push({ srcStart: cursor, srcEnd: sil.startMs });
+      cursor = Math.max(cursor, sil.endMs);
+    }
+    if (clipSrcEnd > cursor + 140) kept.push({ srcStart: cursor, srcEnd: clipSrcEnd });
+    if (kept.length === 0) return 0;
+
+    let tlCursor = clip.timelineStartMs;
+    const replacements: TimelineClip[] = kept.map((seg, i) => {
+      const segDur = Math.round((seg.srcEnd - seg.srcStart) / clip.speed);
+      const out: TimelineClip = {
+        ...structuredClone(clip),
+        id: i === 0 ? clip.id : makeId('clip'),
+        timelineStartMs: tlCursor,
+        durationMs: segDur,
+        sourceStartMs: Math.round(seg.srcStart),
+      };
+      tlCursor += segDur;
+      return out;
+    });
+
+    const removedMs = Math.max(0, clip.durationMs - (tlCursor - clip.timelineStartMs));
+    const originalEnd = clip.timelineStartMs + clip.durationMs;
+
+    const updatedClips: TimelineClip[] = [];
+    for (const c of s.clips) {
+      if (c.id === clip.id) {
+        updatedClips.push(...replacements);
+      } else if (c.trackId === clip.trackId && c.timelineStartMs >= originalEnd - 10) {
+        updatedClips.push({ ...c, timelineStartMs: Math.max(0, c.timelineStartMs - removedMs) });
+      } else {
+        updatedClips.push(c);
+      }
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: updatedClips,
+      selectedClipId: replacements[0].id,
+      selectedClipIds: [replacements[0].id],
+    });
+    return removedMs;
+  },
+
+  generateDemoTranscriptForClip: (clipId) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const sampleScript = [
+      'Every', 'frame', 'feels', 'sharper', 'when', 'you', 'cut', 'the', 'noise.',
+      'Um', 'this', 'blend', 'of', 'fast', 'timeline', 'control', 'and', 'local', 'NVENC', 'speed', 'is', 'unreal.',
+      'Uh', 'slice', 'dead', 'air', 'instantly,', 'grade', 'clean,', 'and', 'export', 'without', 'a', 'watermark.',
+    ];
+    const fillers = new Set(['um', 'uh', 'like']);
+    const wordDur = Math.max(160, Math.floor(clip.durationMs / sampleScript.length));
+    const words: TranscriptWord[] = sampleScript.map((word, idx) => {
+      const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+      return {
+        id: makeId('w'),
+        clipId: clip.id,
+        word,
+        startMs: clip.timelineStartMs + idx * wordDur,
+        endMs: clip.timelineStartMs + Math.min(clip.durationMs, (idx + 1) * wordDur),
+        isFiller: fillers.has(clean),
+        deleted: false,
+      };
+    });
+    set({ ...pushUndoSnapshot(s), transcriptWords: words, showScriptPanel: true });
+    s.pushToast('Script synced — click lines to seek or remove words', 'success');
+  },
+
+  setTranscriptWordsFromGroq: (clipId, rawWords, preset = 'minimal', maxWordsPerCaption = 4) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const fillers = new Set(['um', 'uh', 'umm', 'uhh', 'hmm', 'er']);
+    const mapped: TranscriptWord[] = rawWords
+      .map((w): TranscriptWord | null => {
+        const relStart = (w.startMs - clip.sourceStartMs) / clip.speed;
+        const relEnd = (w.endMs - clip.sourceStartMs) / clip.speed;
+        if (relEnd < 0 || relStart > clip.durationMs) return null;
+        const clean = w.word.toLowerCase().replace(/[^a-z]/g, '');
+        return {
+          id: makeId('gw'),
+          clipId: clip.id,
+          word: w.word,
+          startMs: Math.max(clip.timelineStartMs, Math.round(clip.timelineStartMs + relStart)),
+          endMs: Math.min(
+            clip.timelineStartMs + clip.durationMs,
+            Math.max(
+              Math.round(clip.timelineStartMs + relStart) + 80,
+              Math.round(clip.timelineStartMs + relEnd)
+            )
+          ),
+          isFiller: fillers.has(clean),
+          deleted: false,
+        };
+      })
+      .filter((x): x is TranscriptWord => x !== null);
+
+    set({
+      ...pushUndoSnapshot(s),
+      transcriptWords: mapped,
+      showScriptPanel: true,
+    });
+    // Auto-place synced captions directly onto T1 in 1 click!
+    get().generateCaptionsFromTranscript(preset, maxWordsPerCaption);
+  },
+
+  buildSrtContent: () => {
+    const s = get();
+    const fmt = (ms: number) => {
+      const c = Math.max(0, Math.round(ms));
+      const h = Math.floor(c / 3600000);
+      const m = Math.floor((c % 3600000) / 60000);
+      const sec = Math.floor((c % 60000) / 1000);
+      const rem = c % 1000;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(rem).padStart(3, '0')}`;
+    };
+    const textClips = s.clips
+      .filter((c) => c.kind === 'text' && c.textStyle?.text.trim())
+      .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+    if (textClips.length > 0) {
+      return textClips
+        .map(
+          (c, i) =>
+            `${i + 1}\n${fmt(c.timelineStartMs)} --> ${fmt(c.timelineStartMs + c.durationMs)}\n${c.textStyle!.text.trim()}\n`
+        )
+        .join('\n');
+    }
+    const activeWords = s.transcriptWords.filter((w) => !w.deleted);
+    const lines: string[] = [];
+    for (let i = 0; i < activeWords.length; i += 4) {
+      const chunk = activeWords.slice(i, i + 4);
+      const start = chunk[0].startMs;
+      const end = chunk[chunk.length - 1].endMs;
+      lines.push(
+        `${lines.length + 1}\n${fmt(start)} --> ${fmt(end)}\n${chunk.map((w) => w.word).join(' ')}\n`
+      );
+    }
+    return lines.join('\n');
+  },
+
+  toggleTranscriptWordDeleted: (wordId) =>
+    set((s) => ({
+      transcriptWords: s.transcriptWords.map((w) =>
+        w.id === wordId ? { ...w, deleted: !w.deleted } : w
+      ),
+    })),
+
+  markAllFillerWordsDeleted: () => {
+    const s = get();
+    let count = 0;
+    const next = s.transcriptWords.map((w) => {
+      if (w.isFiller && !w.deleted) {
+        count++;
+        return { ...w, deleted: true };
+      }
+      return w;
+    });
+    set({ transcriptWords: next });
+    return count;
+  },
+
+  applyTranscriptCuts: () => {
+    const s = get();
+    const deleted = s.transcriptWords.filter((w) => w.deleted);
+    if (deleted.length === 0) return 0;
+
+    const byClip = new Map<string, Array<{ startMs: number; endMs: number }>>();
+    for (const w of deleted) {
+      const clip = s.clips.find((c) => c.id === w.clipId);
+      if (!clip) continue;
+      const srcStart = clip.sourceStartMs + (w.startMs - clip.timelineStartMs) * clip.speed;
+      const srcEnd = clip.sourceStartMs + (w.endMs - clip.timelineStartMs) * clip.speed;
+      const arr = byClip.get(clip.id) ?? [];
+      arr.push({ startMs: srcStart, endMs: srcEnd });
+      byClip.set(clip.id, arr);
+    }
+
+    let totalRemoved = 0;
+    for (const [cid, ranges] of byClip.entries()) {
+      totalRemoved += get().applySilenceCutsToClip(cid, ranges);
+    }
+
+    set((st) => ({ transcriptWords: st.transcriptWords.filter((w) => !w.deleted) }));
+    return totalRemoved;
+  },
+
+  generateCaptionsFromTranscript: (preset = 'minimal', maxWordsPerCaption = 4) => {
+    const s = get();
+    const active = s.transcriptWords.filter((w) => !w.deleted);
+    if (active.length === 0) {
+      s.pushToast('Run Groq Subtitles first to generate captions.', 'info');
+      return;
+    }
+
+    // Recordme-grade smart phrase/pause/punctuation grouping (supports English, Hindi '।', Hinglish, Lyrics)
+    const maxW = Math.max(2, Math.min(8, Math.round(maxWordsPerCaption)));
+    const style = CAPTION_PRESETS[preset];
+    const rawCues: Array<{
+      startMs: number;
+      endMs: number;
+      text: string;
+      words: Array<{ word: string; startMs: number; endMs: number }>;
+    }> = [];
+    let bucket: TranscriptWord[] = [];
+
+    const flush = () => {
+      if (bucket.length === 0) return;
+      const startMs = bucket[0].startMs;
+      const last = bucket[bucket.length - 1];
+      const endMs = Math.max(startMs + 280, last.endMs);
+      const text = bucket
+        .map((w) => w.word)
+        .join(' ')
+        .replace(/\s+([,.;!?।])/g, '$1')
+        .trim();
+      if (text) {
+        rawCues.push({
+          startMs,
+          endMs,
+          text,
+          words: bucket.map((w) => ({
+            word: w.word,
+            startMs: w.startMs,
+            endMs: Math.max(w.startMs + 80, w.endMs),
+          })),
+        });
+      }
+      bucket = [];
+    };
+
+    for (let i = 0; i < active.length; i++) {
+      const cur = active[i];
+      const prev = bucket[bucket.length - 1];
+      const gapMs = prev ? cur.startMs - prev.endMs : 0;
+      const spanMs = bucket.length > 0 ? cur.endMs - bucket[0].startMs : 0;
+      const prevEndsSentence = prev ? /[.!?।|]$/.test(prev.word) : false;
+      const prevHasClauseBreak = prev ? /[,;:]$/.test(prev.word) && bucket.length >= 3 : false;
+
+      if (
+        bucket.length > 0 &&
+        (bucket.length >= maxW ||
+          gapMs > 480 ||
+          spanMs > 3400 ||
+          prevEndsSentence ||
+          prevHasClauseBreak)
+      ) {
+        flush();
+      }
+      bucket.push(cur);
+    }
+    flush();
+
+    // Prevent consecutive cue overlap on T1 while preserving exact spoken start times
+    const captionClips: TimelineClip[] = rawCues.map((cue, idx) => {
+      const nextCue = rawCues[idx + 1];
+      const clampedEnd =
+        nextCue && nextCue.startMs > cue.startMs + 160
+          ? Math.min(cue.endMs, nextCue.startMs - 20)
+          : cue.endMs;
+      const durationMs = Math.max(240, clampedEnd - cue.startMs);
+      return {
+        id: makeId('cap'),
+        trackId: 'track-t1',
+        assetId: null,
+        kind: 'text',
+        name: cue.text.slice(0, 26),
+        timelineStartMs: cue.startMs,
+        durationMs,
+        sourceStartMs: 0,
+        sourceDurationMs: durationMs,
+        speed: 1,
+        volume: 1,
+        muted: true,
+        fadeInMs: 0,
+        fadeOutMs: 0,
+        voiceEnhance: false,
+        audioFx: { ...DEFAULT_AUDIO_FX },
+        transform: { ...DEFAULT_TRANSFORM },
+        color: { ...DEFAULT_COLOR },
+        textStyle: { ...style, text: cue.text, words: cue.words },
+      };
+    });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: [...s.clips.filter((c) => c.trackId !== 'track-t1'), ...captionClips],
+      selectedClipId: captionClips[0]?.id ?? null,
+      selectedClipIds: captionClips.map((c) => c.id),
+    });
+    s.pushToast(`Placed ${captionClips.length} word-synced captions on T1 (all selected for instant styling!)`, 'success');
+  },
+
+  undo: () =>
+    set((s) => {
+      if (s.undoStack.length === 0) return s;
+      const prev = s.undoStack[s.undoStack.length - 1];
+      const current = cloneSnapshot({
+        clips: s.clips,
+        tracks: s.tracks,
+        markers: s.markers,
+        transcriptWords: s.transcriptWords,
+      });
+      return {
+        clips: prev.clips,
+        tracks: prev.tracks,
+        markers: prev.markers,
+        transcriptWords: prev.transcriptWords,
+        undoStack: s.undoStack.slice(0, -1),
+        redoStack: [...s.redoStack.slice(-49), current],
+      };
+    }),
+
+  redo: () =>
+    set((s) => {
+      if (s.redoStack.length === 0) return s;
+      const next = s.redoStack[s.redoStack.length - 1];
+      const current = cloneSnapshot({
+        clips: s.clips,
+        tracks: s.tracks,
+        markers: s.markers,
+        transcriptWords: s.transcriptWords,
+      });
+      return {
+        clips: next.clips,
+        tracks: next.tracks,
+        markers: next.markers,
+        transcriptWords: next.transcriptWords,
+        redoStack: s.redoStack.slice(0, -1),
+        undoStack: [...s.undoStack.slice(-49), current],
+      };
+    }),
+
+  resetProject: () => {
+    setPlayheadClock(0);
+    set({
+      projectName: 'Untitled Cut',
+      assets: [],
+      tracks: INITIAL_TRACKS,
+      clips: [],
+      markers: [],
+      transcriptWords: [],
+      selectedClipId: null,
+      selectedClipIds: [],
+      playheadMs: 0,
+      inPointMs: null,
+      outPointMs: null,
+      isPlaying: false,
+      undoStack: [],
+      redoStack: [],
+      lastSavedText: 'New project',
+    });
+  },
+
+  getTimelineDurationMs: () => {
+    const clips = get().clips;
+    if (clips.length === 0) return 0;
+    return clips.reduce((max, c) => Math.max(max, c.timelineStartMs + c.durationMs), 0);
+  },
+
+  getProjectPayload: () => {
+    const s = get();
+    return {
+      name: s.projectName,
+      aspectRatio: s.aspectRatio,
+      fps: s.fps,
+      bgColor: s.bgColor,
+      assets: s.assets,
+      tracks: s.tracks,
+      clips: s.clips,
+      markers: s.markers,
+      inPointMs: s.inPointMs,
+      outPointMs: s.outPointMs,
+    };
+  },
+
+  loadProjectJson: (json) => {
+    try {
+      const parsed = JSON.parse(json) as Partial<ProjectPayload>;
+      if (!parsed || !Array.isArray(parsed.clips) || !Array.isArray(parsed.tracks)) return false;
+      setPlayheadClock(0);
+      set({
+        projectName: parsed.name || 'Imported Project',
+        aspectRatio: parsed.aspectRatio || '9:16',
+        fps: parsed.fps || 30,
+        bgColor: parsed.bgColor || '#08090B',
+        assets: (parsed.assets || []).map((a) => ({
+          ...a,
+          filmstripDataUrls: a.filmstripDataUrls || (a.thumbnailDataUrl ? [a.thumbnailDataUrl] : []),
+        })),
+        tracks: parsed.tracks.length > 0 ? parsed.tracks : INITIAL_TRACKS,
+        clips: parsed.clips.map((c) => ({
+          ...c,
+          audioFx: { ...DEFAULT_AUDIO_FX, ...(c.audioFx || {}) },
+          transform: { ...DEFAULT_TRANSFORM, ...c.transform },
+          color: { ...DEFAULT_COLOR, ...c.color },
+        })),
+        markers: parsed.markers || [],
+        inPointMs: parsed.inPointMs ?? null,
+        outPointMs: parsed.outPointMs ?? null,
+        selectedClipId: parsed.clips[0]?.id ?? null,
+        selectedClipIds: parsed.clips[0]?.id ? [parsed.clips[0].id] : [],
+        playheadMs: 0,
+        isPlaying: false,
+        undoStack: [],
+        redoStack: [],
+        lastSavedText: 'Loaded',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
+}));

@@ -1,0 +1,355 @@
+export type AspectRatioId = '9:16' | '16:9' | '1:1' | '4:5';
+export type MediaKind = 'video' | 'audio' | 'image';
+export type TrackType = 'video' | 'text' | 'audio';
+export type WorkspaceMode = 'edit' | 'script';
+export type TimelineTool = 'select' | 'blade';
+export type CaptionPresetId = 'hormozi' | 'karaoke' | 'minimal' | 'neon' | 'cinema';
+export type ColorLookId =
+  | 'none'
+  | 'cinema'
+  | 'vivid'
+  | 'moody'
+  | 'warm'
+  | 'teal_orange'
+  | 'film_fade'
+  | 'bw';
+export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom' | 'amber_glow';
+export type ExportPresetId = 'source' | 'reels' | 'youtube_1080' | 'youtube_4k' | 'square' | 'compact';
+export type GroqWhisperModel = 'whisper-large-v3-turbo' | 'whisper-large-v3';
+export type AiUpscaleTask = 'ngx_vsr' | 'dlssg' | 'nr' | 'combined_vsr_fps';
+export type ExportAiEnhanceId = 'none' | 'vsr_2x' | 'vsr_4x' | 'dlssg_60' | 'dlss5_natural' | 'dlss5_cinematic';
+
+export interface MediaAsset {
+  id: string;
+  name: string;
+  filePath: string;
+  mediaUrl: string;
+  previewUrl?: string;
+  isProxied?: boolean;
+  kind: MediaKind;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  codec: string;
+  pixFmt?: string;
+  sizeBytes: number;
+  thumbnailDataUrl: string | null;
+  filmstripDataUrls: string[];
+  waveformPeaks: number[];
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  shortLabel: string;
+  type: TrackType;
+  muted: boolean;
+  solo?: boolean;
+  hidden: boolean;
+  locked: boolean;
+}
+
+export interface ClipTransform {
+  x: number; // -1..1 relative to canvas width
+  y: number; // -1..1 relative to canvas height
+  scale: number; // 0.1..4
+  rotation: number; // degrees
+  fit: 'cover' | 'contain';
+  flipH: boolean;
+  flipV: boolean;
+  cropTop: number; // 0..0.45
+  cropBottom: number; // 0..0.45
+  cropLeft: number; // 0..0.45
+  cropRight: number; // 0..0.45
+  borderRadius: number; // px at 1080 reference
+  opacity: number; // 0..1
+}
+
+export interface ClipColor {
+  enabled: boolean;
+  brightness: number; // Exposure: -0.5..0.5
+  contrast: number; // -0.5..0.5
+  highlights: number; // -0.5..0.5
+  shadows: number; // -0.5..0.5
+  saturation: number; // -1..1
+  vibrance: number; // -0.5..0.5
+  temperature: number; // -1..1 (cool..warm)
+  tint: number; // -1..1 (green..magenta)
+  fadedFilm: number; // 0..1
+  sharpen: number; // 0..1
+  vignette: number; // 0..1
+  look: ColorLookId;
+  intensity: number; // 0..1
+  gradientOverlay: GradientOverlayId;
+  gradientOpacity: number; // 0..1
+}
+
+export interface ClipAudioFx {
+  pan: number; // -1 (L) .. 0 (C) .. 1 (R)
+  eqBass: number; // -12..12 dB (100Hz)
+  eqMid: number; // -12..12 dB (1kHz)
+  eqTreble: number; // -12..12 dB (8kHz)
+  denoiseStrength: number; // 0..1
+  compressor: boolean;
+}
+
+export interface CaptionWord {
+  word: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface ClipTextStyle {
+  text: string;
+  words?: CaptionWord[]; // Exact per-word Groq timestamps (timeline ms) for true karaoke sync
+  fontSize: number; // px at 1080 width ref
+  color: string;
+  bgColor: string;
+  accentColor: string;
+  preset: CaptionPresetId;
+  yPos: number; // 0.08..0.92
+  uppercase: boolean;
+  bold: boolean;
+  align: 'left' | 'center' | 'right';
+}
+
+export interface TimelineClip {
+  id: string;
+  trackId: string;
+  assetId: string | null;
+  kind: 'video' | 'audio' | 'image' | 'text';
+  name: string;
+  timelineStartMs: number;
+  durationMs: number;
+  sourceStartMs: number;
+  sourceDurationMs: number;
+  speed: number;
+  volume: number; // 0..2
+  muted: boolean;
+  disabled?: boolean; // Premiere-style Enable/Disable clip (E)
+  audioDetached?: boolean; // Set when audio was extracted to an audio track
+  originalAssetId?: string; // Saved before AI Upscale so user can 1-click Revert to Original
+  aiEnhancedTag?: string; // e.g. 'VSR 2×', 'DLSS-FG 60fps', 'DLSS 5'
+  fadeInMs: number;
+  fadeOutMs: number;
+  voiceEnhance: boolean;
+  audioFx: ClipAudioFx;
+  transform: ClipTransform;
+  color: ClipColor;
+  textStyle?: ClipTextStyle;
+}
+
+export interface TimelineMarker {
+  id: string;
+  timeMs: number;
+  label: string;
+  color: string;
+}
+
+export interface TranscriptWord {
+  id: string;
+  clipId: string;
+  word: string;
+  startMs: number;
+  endMs: number;
+  isFiller?: boolean;
+  deleted?: boolean;
+}
+
+export interface GroqTranscribeRequest {
+  filePath: string;
+  apiKey?: string;
+  model: GroqWhisperModel;
+  mode: 'speech' | 'lyrics';
+  language?: string;
+  promptHint?: string;
+}
+
+export interface GroqTranscribeWord {
+  word: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface GroqTranscribeResult {
+  ok: boolean;
+  words: GroqTranscribeWord[];
+  fullText?: string;
+  language?: string;
+  elapsedMs?: number;
+  error?: string;
+}
+
+export interface ProjectPayload {
+  name: string;
+  aspectRatio: AspectRatioId;
+  fps: number;
+  bgColor: string;
+  assets: MediaAsset[];
+  tracks: Track[];
+  clips: TimelineClip[];
+  markers: TimelineMarker[];
+  inPointMs: number | null;
+  outPointMs: number | null;
+}
+
+export interface ExportConfig {
+  outputPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  preset: ExportPresetId;
+  encoder: 'auto' | 'nvenc' | 'x264';
+  quality: 'fast' | 'balanced' | 'high';
+  audioVoicePolish: boolean;
+  audioDuckMusic: boolean;
+  useInOutRange?: boolean;
+  aiEnhance?: ExportAiEnhanceId;
+}
+
+export interface UpscaleCapabilities {
+  available: boolean;
+  vsrAvailable: boolean;
+  dlssgAvailable: boolean;
+  nrAvailable: boolean;
+  engineDir: string | null;
+}
+
+export interface AiUpscaleRequest {
+  filePath: string;
+  outputPath?: string; // Optional explicit destination; defaults to Videos/ShutDaCut Upscaled
+  task: AiUpscaleTask;
+  vsrScale?: number; // 1 | 1.5 | 2 | 3 | 4
+  vsrQuality?: number; // 1..4
+  vsrHdr?: boolean;
+  targetFps?: number; // 60 | 90 | 120
+  nrStyle?: 'Natural' | 'Cinematic';
+  nrIntensity?: number; // 0.2..1.0
+}
+
+export interface AiUpscaleProgressEvent {
+  stage: 'preparing' | 'processing' | 'muxing' | 'probing' | 'done' | 'error' | 'cancelled';
+  percent: number;
+  message: string;
+  outputPath?: string;
+  error?: string;
+}
+
+export interface AiUpscaleResult {
+  ok: boolean;
+  outputPath?: string;
+  asset?: MediaAsset;
+  tag?: string;
+  error?: string;
+}
+
+export interface ExportProgressEvent {
+  stage: 'preparing' | 'encoding' | 'done' | 'error' | 'cancelled';
+  percent: number;
+  message: string;
+  speed?: string;
+  outputPath?: string;
+  error?: string;
+}
+
+export interface SystemCapabilities {
+  ffmpegAvailable: boolean;
+  ffprobeAvailable: boolean;
+  nvencAvailable: boolean;
+  encoderLabel: string;
+}
+
+export interface SilenceRange {
+  startMs: number;
+  endMs: number;
+}
+
+export const ASPECT_RATIO_DIMENSIONS: Record<AspectRatioId, { width: number; height: number; label: string; tag: string }> = {
+  '9:16': { width: 1080, height: 1920, label: '9:16 Vertical', tag: 'Reels / Shorts' },
+  '16:9': { width: 1920, height: 1080, label: '16:9 Landscape', tag: 'YouTube' },
+  '1:1': { width: 1080, height: 1080, label: '1:1 Square', tag: 'Feed' },
+  '4:5': { width: 1080, height: 1350, label: '4:5 Portrait', tag: 'Instagram' },
+};
+
+export const DEFAULT_TRANSFORM: ClipTransform = {
+  x: 0,
+  y: 0,
+  scale: 1,
+  rotation: 0,
+  fit: 'cover',
+  flipH: false,
+  flipV: false,
+  cropTop: 0,
+  cropBottom: 0,
+  cropLeft: 0,
+  cropRight: 0,
+  borderRadius: 0,
+  opacity: 1,
+};
+
+export const DEFAULT_COLOR: ClipColor = {
+  enabled: true,
+  brightness: 0,
+  contrast: 0,
+  highlights: 0,
+  shadows: 0,
+  saturation: 0,
+  vibrance: 0,
+  temperature: 0,
+  tint: 0,
+  fadedFilm: 0,
+  sharpen: 0,
+  vignette: 0,
+  look: 'none',
+  intensity: 1,
+  gradientOverlay: 'none',
+  gradientOpacity: 0.35,
+};
+
+export const DEFAULT_AUDIO_FX: ClipAudioFx = {
+  pan: 0,
+  eqBass: 0,
+  eqMid: 0,
+  eqTreble: 0,
+  denoiseStrength: 0,
+  compressor: false,
+};
+
+export interface ShutDaCutBridge {
+  getCapabilities: () => Promise<SystemCapabilities>;
+  pickMediaFiles: () => Promise<string[]>;
+  probeMediaFile: (filePath: string) => Promise<MediaAsset>;
+  createPreviewProxy: (filePath: string) => Promise<{ previewUrl: string; proxyPath: string }>;
+  detectSilence: (
+    filePath: string,
+    options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }
+  ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
+  transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
+  getGroqKey: () => Promise<string>;
+  saveGroqKey: (key: string) => Promise<void>;
+  exportSrtFile: (srtContent: string, defaultName: string) => Promise<string | null>;
+  saveSnapshotPng: (dataUrl: string, defaultName: string) => Promise<string | null>;
+  extractFreezeFrame: (filePath: string, timeSec: number) => Promise<MediaAsset>;
+  getUpscaleCapabilities: () => Promise<UpscaleCapabilities>;
+  runAiUpscale: (req: AiUpscaleRequest) => Promise<AiUpscaleResult>;
+  cancelAiUpscale: () => Promise<void>;
+  onUpscaleProgress: (cb: (event: AiUpscaleProgressEvent) => void) => () => void;
+  generateSampleMedia: () => Promise<MediaAsset[]>;
+  pickExportPath: (defaultFileName: string) => Promise<string | null>;
+  startExport: (project: ProjectPayload, config: ExportConfig) => Promise<{ ok: boolean; outputPath?: string; error?: string }>;
+  cancelExport: () => Promise<void>;
+  onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
+  revealInFolder: (filePath: string) => Promise<void>;
+  saveProjectFile: (json: string, defaultName: string) => Promise<string | null>;
+  openProjectFile: () => Promise<{ filePath: string; json: string } | null>;
+  windowControl: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
+  getPathForFile: (file: File) => string;
+}
+
+declare global {
+  interface Window {
+    shutdacut?: ShutDaCutBridge;
+  }
+}

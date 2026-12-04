@@ -1,0 +1,1408 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AudioWaveform,
+  ChevronDown,
+  ChevronRight,
+  Columns2,
+  Copy,
+  FlipHorizontal,
+  FlipVertical,
+  FolderOpen,
+  Layers,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Scissors,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import {
+  DEFAULT_AUDIO_FX,
+  DEFAULT_COLOR,
+  DEFAULT_TRANSFORM,
+  type AiUpscaleProgressEvent,
+  type AiUpscaleTask,
+  type CaptionPresetId,
+  type ColorLookId,
+  type GradientOverlayId,
+  type MediaAsset,
+  type UpscaleCapabilities,
+} from '../../shared/types';
+import { detectSilenceRanges } from '../engine/silenceCut';
+import {
+  CAPTION_PRESETS,
+  useEditorStore,
+  type InspectorTabId,
+} from '../store/editorStore';
+
+function fmtSecRange(startMs: number, endMs: number): string {
+  const fmt = (ms: number) => {
+    const s = Math.max(0, ms / 1000);
+    const m = Math.floor(s / 60);
+    return `${String(m).padStart(2, '0')}:${(s % 60).toFixed(2).padStart(5, '0')}`;
+  };
+  return `${fmt(startMs)} – ${fmt(endMs)}`;
+}
+
+const Accordion: React.FC<{
+  title: string;
+  defaultOpen?: boolean;
+  forceOpenSignal?: number;
+  containerRef?: React.RefObject<HTMLDivElement | null>;
+  rightSlot?: React.ReactNode;
+  children: React.ReactNode;
+}> = ({ title, defaultOpen = true, forceOpenSignal, containerRef, rightSlot, children }) => {
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => {
+    if (forceOpenSignal && forceOpenSignal > 0) setOpen(true);
+  }, [forceOpenSignal]);
+  return (
+    <div ref={containerRef} className="border-b border-[var(--hairline)]">
+      <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-carbon-800/60 transition-colors">
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F1F3F5] flex-1 text-left"
+        >
+          {open ? (
+            <ChevronDown className="w-3.5 h-3.5 text-[#636976] shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-[#636976] shrink-0" />
+          )}
+          <span>{title}</span>
+        </button>
+        {rightSlot}
+      </div>
+      {open && <div className="px-3 pb-3 pt-1 space-y-2.5">{children}</div>}
+    </div>
+  );
+};
+
+const ProSliderRow: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  display?: string;
+  onStart?: () => void;
+  onChange: (v: number) => void;
+}> = ({ label, value, min, max, step = 0.01, display, onStart, onChange }) => (
+  <div className="grid grid-cols-[88px_1fr_52px] items-center gap-2">
+    <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap">{label}</span>
+    <input
+      type="range"
+      min={min}
+      max={max}
+      step={step}
+      value={value}
+      onPointerDown={onStart}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="pro-slider"
+    />
+    <span className="text-[10px] font-mono text-right text-[#F1F3F5] bg-carbon-900 border border-[var(--hairline)] rounded px-1.5 py-0.5 tabular-nums">
+      {display ?? (Number.isInteger(step) ? Math.round(value) : value.toFixed(2))}
+    </span>
+  </div>
+);
+
+const LOOK_OPTIONS: Array<{ id: ColorLookId; label: string }> = [
+  { id: 'none', label: 'None (Neutral)' },
+  { id: 'cinema', label: 'Cinema' },
+  { id: 'vivid', label: 'Vivid Creator' },
+  { id: 'moody', label: 'Moody Film' },
+  { id: 'warm', label: 'Warm Tungsten' },
+  { id: 'teal_orange', label: 'Teal & Orange' },
+  { id: 'film_fade', label: 'Faded Vintage' },
+  { id: 'bw', label: 'Monochrome B&W' },
+];
+
+const GRADIENT_OPTIONS: Array<{ id: GradientOverlayId; label: string }> = [
+  { id: 'none', label: 'None' },
+  { id: 'noir_bottom', label: 'Noir Bottom (Subtitle Safe)' },
+  { id: 'teal_cinema', label: 'Teal & Amber Cinema' },
+  { id: 'sunset', label: 'Warm Sunset Wash' },
+  { id: 'amber_glow', label: 'Corner Light Leak' },
+];
+
+const TEXT_SWATCHES = ['#FFFFFF', '#F28C28', '#FACC15', '#38BDF8', '#22C55E', '#FF6B35', '#0C0D0F'];
+
+export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
+  const {
+    assets,
+    clips,
+    selectedClipId,
+    selectedClipIds,
+    inspectorTab,
+    setInspectorTab,
+    beforeAfterEnabled,
+    setBeforeAfterEnabled,
+    updateSelectedClips,
+    updateSelectedTransform,
+    updateSelectedColor,
+    updateSelectedAudioFx,
+    updateClipTextStyle,
+    updateSelectedTextStyle,
+    extractAudioFromClips,
+    swapClipAsset,
+    placeEnhancedClipOnCompareTrack,
+    revertClipToOriginalAsset,
+    addTextClip,
+    commitHistorySnapshot,
+    deleteSelectedClips,
+    duplicateSelectedClip,
+    applySilenceCutsToClip,
+    pushToast,
+  } = useEditorStore();
+
+  const [scanningSilence, setScanningSilence] = useState(false);
+  const [silenceDb, setSilenceDb] = useState(-35);
+  const [minPauseMs, setMinPauseMs] = useState(550);
+  const [quickCaptionText, setQuickCaptionText] = useState('New Caption');
+
+  // Standalone NVIDIA NGX AI Upscale & Remaster state
+  const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
+  const [aiTask, setAiTask] = useState<AiUpscaleTask>('ngx_vsr');
+  const [aiPlacement, setAiPlacement] = useState<'compare_track' | 'replace'>('compare_track');
+  const [vsrScale, setVsrScale] = useState<number>(2);
+  const [vsrQuality, setVsrQuality] = useState<number>(4);
+  const [vsrHdr, setVsrHdr] = useState<boolean>(false);
+  const [targetFps, setTargetFps] = useState<number>(60);
+  const [nrStyle, setNrStyle] = useState<'Natural' | 'Cinematic'>('Natural');
+  const [nrIntensity, setNrIntensity] = useState<number>(0.65);
+  const [upscaling, setUpscaling] = useState(false);
+  const [upscaleProgress, setUpscaleProgress] = useState<AiUpscaleProgressEvent | null>(null);
+  const [lastUpscaled, setLastUpscaled] = useState<{ asset: MediaAsset; tag: string } | null>(null);
+  const [openUpscaleSignal, setOpenUpscaleSignal] = useState(0);
+  const aiUpscaleSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOpenAi = () => {
+      setOpenUpscaleSignal((n) => n + 1);
+      setTimeout(() => {
+        aiUpscaleSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }, 60);
+    };
+    window.addEventListener('shutdacut:open-ai-upscale', onOpenAi);
+    return () => window.removeEventListener('shutdacut:open-ai-upscale', onOpenAi);
+  }, []);
+
+  useEffect(() => {
+    if (!window.shutdacut) return;
+    window.shutdacut.getUpscaleCapabilities().then(setNgxCaps).catch(() => {});
+    return window.shutdacut.onUpscaleProgress((ev) => {
+      setUpscaleProgress(ev);
+      if (ev.stage === 'done' || ev.stage === 'error' || ev.stage === 'cancelled') {
+        setUpscaling(false);
+      }
+    });
+  }, []);
+
+  const selectedClips = clips.filter((c) => selectedClipIds.includes(c.id));
+  const isMulti = selectedClips.length > 1;
+  const primaryClip = clips.find((c) => c.id === selectedClipId) ?? selectedClips[0] ?? null;
+  const visualClip =
+    primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'image')
+      ? primaryClip
+      : selectedClips.find((c) => c.kind === 'video' || c.kind === 'image') ?? null;
+  const audioClip =
+    primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'audio')
+      ? primaryClip
+      : selectedClips.find((c) => c.kind === 'video' || c.kind === 'audio') ?? null;
+  const textClip =
+    primaryClip && primaryClip.kind === 'text' && primaryClip.textStyle
+      ? primaryClip
+      : selectedClips.find((c) => c.kind === 'text' && c.textStyle) ?? null;
+
+  const selectedVisualCount = selectedClips.filter((c) => c.kind === 'video' || c.kind === 'image').length;
+  const selectedAudioCount = selectedClips.filter((c) => c.kind === 'video' || c.kind === 'audio').length;
+  const selectedTextCount = selectedClips.filter((c) => c.kind === 'text').length;
+
+  const clip = primaryClip;
+  const asset = clip?.assetId ? assets.find((a) => a.id === clip.assetId) ?? null : null;
+  const audioFx = audioClip?.audioFx ?? DEFAULT_AUDIO_FX;
+
+  const multiLabel =
+    selectedTextCount === selectedClips.length
+      ? `${selectedTextCount} Captions Selected`
+      : selectedVisualCount === selectedClips.length
+        ? `${selectedVisualCount} Video Clips Selected`
+        : selectedAudioCount === selectedClips.length && selectedVisualCount === 0
+          ? `${selectedAudioCount} Audio Clips Selected`
+          : `${selectedClips.length} Clips Selected`;
+
+  const handleCutSilence = async () => {
+    const target =
+      (clip && (clip.kind === 'video' || clip.kind === 'audio') ? clip : null) ||
+      clips.find((c) => c.kind === 'video' || c.kind === 'audio');
+    if (!target || !target.assetId) {
+      pushToast('Select a video or audio clip first', 'info');
+      return;
+    }
+    const a = assets.find((m) => m.id === target.assetId);
+    if (!a || !a.hasAudio) {
+      pushToast('Clip has no audio track to analyze', 'info');
+      return;
+    }
+    setScanningSilence(true);
+    try {
+      const res = window.shutdacut
+        ? await window.shutdacut.detectSilence(a.filePath, {
+            thresholdDb: silenceDb,
+            minSilenceMs: minPauseMs,
+            paddingMs: 110,
+          })
+        : await detectSilenceRanges(a.previewUrl || a.mediaUrl, {
+            thresholdDb: silenceDb,
+            minSilenceMs: minPauseMs,
+            paddingMs: 110,
+          });
+      if (res.ranges.length === 0) {
+        pushToast('No silent stretches found at this threshold', 'info');
+      } else {
+        const removed = applySilenceCutsToClip(target.id, res.ranges);
+        pushToast(`Cut ${(removed / 1000).toFixed(2)}s across ${res.ranges.length} pauses`, 'success');
+      }
+    } catch (err) {
+      pushToast(`Silence scan failed: ${String(err)}`, 'error');
+    } finally {
+      setScanningSilence(false);
+    }
+  };
+
+  const tabs: Array<{ id: InspectorTabId; label: string }> = [
+    { id: 'inspector', label: 'Inspector' },
+    { id: 'color', label: 'Color' },
+    { id: 'audio', label: 'Audio' },
+    { id: 'text', label: 'Text' },
+  ];
+
+  return (
+    <aside
+      style={{ width }}
+      className="h-full shrink-0 bg-carbon-850 flex flex-col overflow-hidden"
+    >
+      {/* Top Tabs */}
+      <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center gap-0.5 shrink-0">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => setInspectorTab(t.id)}
+            className={`relative h-full px-2.5 text-[11px] font-medium transition-colors ${
+              inspectorTab === t.id ? 'text-[#F1F3F5]' : 'text-[#636976] hover:text-[#9AA0AC]'
+            }`}
+          >
+            {t.label}
+            {inspectorTab === t.id && (
+              <span className="absolute bottom-0 inset-x-1.5 h-[2px] bg-signal-500" />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {/* Clip Header Summary */}
+      {clip ? (
+        <div className="px-3 py-2 border-b border-[var(--hairline)] bg-carbon-900/50 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {isMulti ? (
+              <div className="w-9 h-6 rounded-sm bg-signal-500 text-[#0C0D0F] grid place-items-center text-[10px] font-mono font-bold shrink-0">
+                {selectedClips.length}×
+              </div>
+            ) : asset?.thumbnailDataUrl ? (
+              <img
+                src={asset.thumbnailDataUrl}
+                alt=""
+                className="w-9 h-6 rounded-sm object-cover border border-[var(--hairline-strong)] shrink-0"
+              />
+            ) : (
+              <div className="w-9 h-6 rounded-sm bg-carbon-800 border border-[var(--hairline)] grid place-items-center text-[9px] font-mono uppercase text-signal-500 shrink-0">
+                {clip.kind.slice(0, 3)}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#F1F3F5] truncate">
+                {isMulti ? multiLabel : clip.name}
+              </div>
+              <div className="text-[10px] font-mono text-[#636976] tabular-nums">
+                {isMulti
+                  ? 'Batch edit applies to all selected'
+                  : fmtSecRange(clip.timelineStartMs, clip.timelineStartMs + clip.durationMs)}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              onClick={duplicateSelectedClip}
+              className="p-1 rounded hover:bg-carbon-750 text-[#9AA0AC] hover:text-[#F1F3F5]"
+              title={isMulti ? `Duplicate ${selectedClips.length} clips (Ctrl+D)` : 'Duplicate (Ctrl+D)'}
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => deleteSelectedClips()}
+              className="p-1 rounded hover:bg-rose-500/20 text-[#9AA0AC] hover:text-rose-500"
+              title={isMulti ? `Delete ${selectedClips.length} clips (Del)` : 'Delete (Del)'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="px-3 py-2.5 border-b border-[var(--hairline)] text-[11px] text-[#636976]">
+          Select one or more clips (Ctrl/Shift+Click or drag box) to inspect &amp; batch edit.
+        </div>
+      )}
+
+      {/* Inspector Body */}
+      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+        {inspectorTab === 'inspector' && clip && (
+          <>
+            {visualClip && (
+              <>
+                <Accordion
+                  title="Transform"
+                  rightSlot={
+                    <button
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedTransform(DEFAULT_TRANSFORM);
+                      }}
+                      className="text-[10px] text-[#636976] hover:text-signal-500 flex items-center gap-1"
+                      title="Reset transform"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  }
+                >
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['cover', 'contain'] as const).map((m) => (
+                      <button
+                        key={m}
+                        onClick={() => {
+                          commitHistorySnapshot();
+                          updateSelectedTransform({ fit: m });
+                        }}
+                        className={`h-6 rounded text-[10px] font-medium border ${
+                          visualClip.transform.fit === m
+                            ? 'bg-carbon-750 text-[#F1F3F5] border-signal-500/70'
+                            : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                        }`}
+                      >
+                        {m === 'cover' ? 'Fill' : 'Fit'}
+                      </button>
+                    ))}
+                    <button
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedTransform({ flipH: !visualClip.transform.flipH });
+                      }}
+                      className={`h-6 rounded border grid place-items-center ${
+                        visualClip.transform.flipH
+                          ? 'bg-carbon-750 text-signal-500 border-signal-500/70'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                      }`}
+                      title="Flip horizontal"
+                    >
+                      <FlipHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedTransform({ flipV: !visualClip.transform.flipV });
+                      }}
+                      className={`h-6 rounded border grid place-items-center ${
+                        visualClip.transform.flipV
+                          ? 'bg-carbon-750 text-signal-500 border-signal-500/70'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                      }`}
+                      title="Flip vertical"
+                    >
+                      <FlipVertical className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <ProSliderRow
+                    label="Scale"
+                    value={visualClip.transform.scale}
+                    min={0.2}
+                    max={2.5}
+                    step={0.02}
+                    display={`${Math.round(visualClip.transform.scale * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(scale) => updateSelectedTransform({ scale })}
+                  />
+                  <ProSliderRow
+                    label="Position X"
+                    value={visualClip.transform.x}
+                    min={-1}
+                    max={1}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.x * 100)}`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(x) => updateSelectedTransform({ x })}
+                  />
+                  <ProSliderRow
+                    label="Position Y"
+                    value={visualClip.transform.y}
+                    min={-1}
+                    max={1}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.y * 100)}`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(y) => updateSelectedTransform({ y })}
+                  />
+                  <ProSliderRow
+                    label="Rotation"
+                    value={visualClip.transform.rotation}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    display={`${Math.round(visualClip.transform.rotation)}°`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(rotation) => updateSelectedTransform({ rotation })}
+                  />
+                  <ProSliderRow
+                    label="Opacity"
+                    value={visualClip.transform.opacity}
+                    min={0.05}
+                    max={1}
+                    step={0.02}
+                    display={`${Math.round(visualClip.transform.opacity * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(opacity) => updateSelectedTransform({ opacity })}
+                  />
+                  <ProSliderRow
+                    label="Corner Radius"
+                    value={visualClip.transform.borderRadius}
+                    min={0}
+                    max={64}
+                    step={1}
+                    display={`${Math.round(visualClip.transform.borderRadius)}px`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(borderRadius) => updateSelectedTransform({ borderRadius })}
+                  />
+                </Accordion>
+
+                <Accordion title="Crop" defaultOpen={false}>
+                  <ProSliderRow
+                    label="Top"
+                    value={visualClip.transform.cropTop}
+                    min={0}
+                    max={0.42}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.cropTop * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(cropTop) => updateSelectedTransform({ cropTop })}
+                  />
+                  <ProSliderRow
+                    label="Bottom"
+                    value={visualClip.transform.cropBottom}
+                    min={0}
+                    max={0.42}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.cropBottom * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(cropBottom) => updateSelectedTransform({ cropBottom })}
+                  />
+                  <ProSliderRow
+                    label="Left"
+                    value={visualClip.transform.cropLeft}
+                    min={0}
+                    max={0.42}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.cropLeft * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(cropLeft) => updateSelectedTransform({ cropLeft })}
+                  />
+                  <ProSliderRow
+                    label="Right"
+                    value={visualClip.transform.cropRight}
+                    min={0}
+                    max={0.42}
+                    step={0.01}
+                    display={`${Math.round(visualClip.transform.cropRight * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(cropRight) => updateSelectedTransform({ cropRight })}
+                  />
+                </Accordion>
+              </>
+            )}
+
+            {audioClip && (
+              <Accordion title="Speed & Fades">
+                <div className="grid grid-cols-5 gap-1">
+                  {[0.5, 1, 1.25, 1.5, 2].map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => updateSelectedClips({ speed: r })}
+                      className={`h-6 rounded text-[10px] font-mono border ${
+                        Math.abs(audioClip.speed - r) < 0.02
+                          ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                      }`}
+                    >
+                      {r}×
+                    </button>
+                  ))}
+                </div>
+                <ProSliderRow
+                  label="Playback Rate"
+                  value={audioClip.speed}
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  display={`${audioClip.speed.toFixed(2)}×`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(speed) => updateSelectedClips({ speed }, false)}
+                />
+                <ProSliderRow
+                  label="Fade In"
+                  value={audioClip.fadeInMs}
+                  min={0}
+                  max={2500}
+                  step={50}
+                  display={`${audioClip.fadeInMs}ms`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(fadeInMs) => updateSelectedClips({ fadeInMs }, false)}
+                />
+                <ProSliderRow
+                  label="Fade Out"
+                  value={audioClip.fadeOutMs}
+                  min={0}
+                  max={2500}
+                  step={50}
+                  display={`${audioClip.fadeOutMs}ms`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(fadeOutMs) => updateSelectedClips({ fadeOutMs }, false)}
+                />
+              </Accordion>
+            )}
+
+            {/* Standalone NVIDIA NGX AI Upscale & Remaster (RTX VSR / DLSS-FG / DLSS 5 NR) */}
+            {visualClip && visualClip.kind === 'video' && (
+              <Accordion
+                title="AI Upscale & Remaster (GPU)"
+                defaultOpen={Boolean(visualClip.aiEnhancedTag)}
+                forceOpenSignal={openUpscaleSignal}
+                containerRef={aiUpscaleSectionRef}
+                rightSlot={
+                  visualClip.aiEnhancedTag ? (
+                    <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold">
+                      {visualClip.aiEnhancedTag}
+                    </span>
+                  ) : null
+                }
+              >
+                {!ngxCaps?.available ? (
+                  <p className="text-[10px] text-[#636976] leading-relaxed">
+                    NVIDIA NGX engine runs inside the Electron desktop app with <code>engine/ngx</code>.
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                      <span className="text-[11px] text-[#9AA0AC]">Engine</span>
+                      <select
+                        disabled={upscaling}
+                        value={aiTask}
+                        onChange={(e) => setAiTask(e.target.value as AiUpscaleTask)}
+                        className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                      >
+                        {ngxCaps.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale</option>}
+                        {ngxCaps.dlssgAvailable && <option value="dlssg">DLSS Frame Gen (FPS)</option>}
+                        {ngxCaps.nrAvailable && <option value="nr">DLSS 5 Neural Remaster</option>}
+                        {ngxCaps.vsrAvailable && ngxCaps.dlssgAvailable && (
+                          <option value="combined_vsr_fps">RTX VSR + DLSS Frame Gen</option>
+                        )}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                      <span className="text-[11px] text-[#9AA0AC]">Placement</span>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={upscaling}
+                          onClick={() => setAiPlacement('compare_track')}
+                          className={`h-6 rounded text-[10px] font-medium border ${
+                            aiPlacement === 'compare_track'
+                              ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                              : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                          }`}
+                          title="Keep original on V1 & add upscaled clip on V2 above it for comparison"
+                        >
+                          Compare Track
+                        </button>
+                        <button
+                          type="button"
+                          disabled={upscaling}
+                          onClick={() => setAiPlacement('replace')}
+                          className={`h-6 rounded text-[10px] font-medium border ${
+                            aiPlacement === 'replace'
+                              ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                              : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                          }`}
+                          title="Replace clip in-place (with 1-click Revert & Compare Wipe)"
+                        >
+                          Replace Clip
+                        </button>
+                      </div>
+                    </div>
+
+                    {(aiTask === 'ngx_vsr' || aiTask === 'combined_vsr_fps') && (
+                      <>
+                        <div className="grid grid-cols-5 gap-1">
+                          {[1, 1.5, 2, 3, 4].map((sc) => (
+                            <button
+                              key={sc}
+                              disabled={upscaling}
+                              onClick={() => setVsrScale(sc)}
+                              className={`h-6 rounded text-[10px] font-mono border ${
+                                vsrScale === sc
+                                  ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                  : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                              }`}
+                              title={sc === 1 ? '1× Clean / De-Artifact' : `${sc}× Super Resolution`}
+                            >
+                              {sc}×
+                            </button>
+                          ))}
+                        </div>
+                        <ProSliderRow
+                          label="VSR Quality"
+                          value={vsrQuality}
+                          min={1}
+                          max={4}
+                          step={1}
+                          display={vsrQuality === 4 ? 'Ultra' : `Lvl ${vsrQuality}`}
+                          onChange={setVsrQuality}
+                        />
+                        <label className="flex items-center justify-between cursor-pointer">
+                          <div>
+                            <div className="text-[11px] font-medium text-[#F1F3F5]">RTX TrueHDR (10-bit)</div>
+                            <div className="text-[10px] text-[#636976]">SDR → HDR10 H.265 MKV</div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={upscaling}
+                            onClick={() => setVsrHdr(!vsrHdr)}
+                            className={`pro-switch ${vsrHdr ? 'is-on' : ''}`}
+                          >
+                            <span className="pro-switch-thumb" />
+                          </button>
+                        </label>
+                      </>
+                    )}
+
+                    {(aiTask === 'dlssg' || aiTask === 'combined_vsr_fps') && (
+                      <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                        <span className="text-[11px] text-[#9AA0AC]">Target FPS</span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {[60, 90, 120].map((f) => (
+                            <button
+                              key={f}
+                              disabled={upscaling}
+                              onClick={() => setTargetFps(f)}
+                              className={`h-6 rounded text-[10px] font-mono border ${
+                                targetFps === f
+                                  ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                  : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                              }`}
+                            >
+                              {f}fps
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {aiTask === 'nr' && (
+                      <>
+                        <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                          <span className="text-[11px] text-[#9AA0AC]">Remaster</span>
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['Natural', 'Cinematic'] as const).map((st) => (
+                              <button
+                                key={st}
+                                disabled={upscaling}
+                                onClick={() => setNrStyle(st)}
+                                className={`h-6 rounded text-[10px] font-medium border ${
+                                  nrStyle === st
+                                    ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                    : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                                }`}
+                              >
+                                {st}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <ProSliderRow
+                          label="Intensity"
+                          value={nrIntensity}
+                          min={0.2}
+                          max={1}
+                          step={0.05}
+                          display={`${Math.round(nrIntensity * 100)}%`}
+                          onChange={setNrIntensity}
+                        />
+                      </>
+                    )}
+
+                    {upscaleProgress && (upscaling || upscaleProgress.stage === 'error') && (
+                      <div className="p-2 rounded bg-carbon-900 border border-[var(--hairline)] space-y-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="truncate text-[#F1F3F5]">{upscaleProgress.message}</span>
+                          <span className="font-mono text-signal-500 tabular-nums shrink-0">
+                            {upscaleProgress.percent}%
+                          </span>
+                        </div>
+                        <div className="h-1 rounded bg-carbon-700 overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              upscaleProgress.stage === 'error' ? 'bg-rose-500' : 'bg-signal-500'
+                            }`}
+                            style={{ width: `${upscaleProgress.percent}%` }}
+                          />
+                        </div>
+                        {upscaleProgress.error && (
+                          <p className="text-[9px] font-mono text-rose-400 break-all">{upscaleProgress.error}</p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={async () => {
+                          if (!window.shutdacut) return;
+                          if (upscaling) {
+                            await window.shutdacut.cancelAiUpscale();
+                            setUpscaling(false);
+                            return;
+                          }
+                          const srcAsset = visualClip.assetId
+                            ? assets.find((a) => a.id === visualClip.assetId)
+                            : null;
+                          if (!srcAsset) return;
+                          setUpscaling(true);
+                          setUpscaleProgress({
+                            stage: 'preparing',
+                            percent: 3,
+                            message: 'Initializing NVIDIA NGX…',
+                          });
+                          const res = await window.shutdacut.runAiUpscale({
+                            filePath: srcAsset.filePath,
+                            task: aiTask,
+                            vsrScale,
+                            vsrQuality,
+                            vsrHdr,
+                            targetFps,
+                            nrStyle,
+                            nrIntensity,
+                          });
+                          setUpscaling(false);
+                          if (res.ok && res.asset) {
+                            const tag = res.tag || 'AI Enhanced';
+                            setLastUpscaled({ asset: res.asset, tag });
+                            if (aiPlacement === 'compare_track') {
+                              placeEnhancedClipOnCompareTrack(visualClip.id, res.asset, tag);
+                            } else {
+                              swapClipAsset(visualClip.id, res.asset, tag);
+                            }
+                          } else if (res.error && res.error !== 'Upscale cancelled') {
+                            pushToast(`AI Enhance failed: ${res.error}`, 'error');
+                          }
+                        }}
+                        className={`flex-1 h-7 rounded text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                          upscaling
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                            : 'bg-signal-500 hover:bg-signal-400 text-[#0C0D0F]'
+                        }`}
+                      >
+                        {upscaling ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5" />
+                        )}
+                        <span>{upscaling ? 'Cancel GPU Job' : 'Enhance Clip on GPU'}</span>
+                      </button>
+
+                      {visualClip.originalAssetId && !upscaling && (
+                        <button
+                          onClick={() => revertClipToOriginalAsset(visualClip.id)}
+                          className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] text-[#9AA0AC] hover:text-[#F1F3F5]"
+                          title="Revert clip back to original un-upscaled source"
+                        >
+                          Revert
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Post-Upscale Quick Comparison & Timeline Controls */}
+                    {(visualClip.aiEnhancedTag || lastUpscaled) && !upscaling && (
+                      <div className="grid grid-cols-3 gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}
+                          className={`h-6 px-1.5 rounded border text-[10px] font-medium flex items-center justify-center gap-1 transition-colors ${
+                            beforeAfterEnabled
+                              ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                              : 'bg-carbon-900 border-[var(--hairline-strong)] text-[#9AA0AC] hover:text-[#F1F3F5]'
+                          }`}
+                          title="Toggle Original vs AI Before/After split wipe on monitor"
+                        >
+                          <Columns2 className="w-3 h-3" />
+                          <span>Compare</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const enhancedAsset =
+                              lastUpscaled?.asset ||
+                              (visualClip.assetId ? assets.find((a) => a.id === visualClip.assetId) : null);
+                            if (!enhancedAsset) return;
+                            placeEnhancedClipOnCompareTrack(
+                              visualClip.id,
+                              enhancedAsset,
+                              lastUpscaled?.tag || visualClip.aiEnhancedTag || 'AI Enhanced'
+                            );
+                          }}
+                          className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
+                          title="Add upscaled clip onto a Compare track (V2) above this clip"
+                        >
+                          <Layers className="w-3 h-3 text-signal-500" />
+                          <span>+ Track</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fp =
+                              lastUpscaled?.asset.filePath ||
+                              assets.find((a) => a.id === visualClip.assetId)?.filePath;
+                            if (fp) window.shutdacut?.revealInFolder(fp);
+                          }}
+                          className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center gap-1"
+                          title="Open upscaled file in Explorer"
+                        >
+                          <FolderOpen className="w-3 h-3" />
+                          <span>File</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </Accordion>
+            )}
+          </>
+        )}
+
+        {/* 1:1 COLOR & GRADIENTS TAB (supports multi-clip batch grading!) */}
+        {inspectorTab === 'color' && (
+          visualClip ? (
+            <>
+              <Accordion
+                title={selectedVisualCount > 1 ? `Creative Look (${selectedVisualCount} clips)` : 'Creative Look'}
+                rightSlot={
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedColor(DEFAULT_COLOR);
+                      }}
+                      className="text-[10px] text-[#636976] hover:text-signal-500"
+                      title="Reset all color controls"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedColor({ enabled: !visualClip.color.enabled })}
+                      className={`pro-switch ${visualClip.color.enabled ? 'is-on' : ''}`}
+                      title="Enable / bypass color grade"
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </div>
+                }
+              >
+                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                  <span className="text-[11px] text-[#9AA0AC]">Look Preset</span>
+                  <select
+                    value={visualClip.color.look}
+                    onChange={(e) => {
+                      commitHistorySnapshot();
+                      updateSelectedColor({ look: e.target.value as ColorLookId, enabled: true });
+                    }}
+                    className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                  >
+                    {LOOK_OPTIONS.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <ProSliderRow
+                  label="Intensity"
+                  value={visualClip.color.intensity}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  display={`${Math.round(visualClip.color.intensity * 100)}%`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(intensity) => updateSelectedColor({ intensity, enabled: true })}
+                />
+
+                <button
+                  onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}
+                  className={`w-full h-7 rounded border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                    beforeAfterEnabled
+                      ? 'bg-signal-500/18 border-signal-500/50 text-signal-500'
+                      : 'bg-carbon-900 border-[var(--hairline-strong)] text-[#9AA0AC] hover:text-[#F1F3F5]'
+                  }`}
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span>{beforeAfterEnabled ? 'Hide Before / After Wipe' : 'Compare Before / After'}</span>
+                </button>
+              </Accordion>
+
+              <Accordion title="Basic Correction">
+                <ProSliderRow
+                  label="Exposure"
+                  value={visualClip.color.brightness}
+                  min={-0.4}
+                  max={0.4}
+                  step={0.02}
+                  display={`${visualClip.color.brightness >= 0 ? '+' : ''}${Math.round(visualClip.color.brightness * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(brightness) => updateSelectedColor({ brightness, enabled: true })}
+                />
+                <ProSliderRow
+                  label="Contrast"
+                  value={visualClip.color.contrast}
+                  min={-0.4}
+                  max={0.5}
+                  step={0.02}
+                  display={`${visualClip.color.contrast >= 0 ? '+' : ''}${Math.round(visualClip.color.contrast * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(contrast) => updateSelectedColor({ contrast, enabled: true })}
+                />
+                <ProSliderRow
+                  label="Temperature"
+                  value={visualClip.color.temperature}
+                  min={-1}
+                  max={1}
+                  step={0.04}
+                  display={`${visualClip.color.temperature >= 0 ? '+' : ''}${Math.round(visualClip.color.temperature * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(temperature) => updateSelectedColor({ temperature, enabled: true })}
+                />
+                <ProSliderRow
+                  label="Tint"
+                  value={visualClip.color.tint || 0}
+                  min={-1}
+                  max={1}
+                  step={0.04}
+                  display={`${(visualClip.color.tint || 0) >= 0 ? '+' : ''}${Math.round((visualClip.color.tint || 0) * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(tint) => updateSelectedColor({ tint, enabled: true })}
+                />
+                <ProSliderRow
+                  label="Saturation"
+                  value={visualClip.color.saturation}
+                  min={-1}
+                  max={1}
+                  step={0.04}
+                  display={`${visualClip.color.saturation >= 0 ? '+' : ''}${Math.round(visualClip.color.saturation * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(saturation) => updateSelectedColor({ saturation, enabled: true })}
+                />
+              </Accordion>
+
+              <Accordion title="Gradients & Vignette">
+                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
+                  <span className="text-[11px] text-[#9AA0AC]">Gradient</span>
+                  <select
+                    value={visualClip.color.gradientOverlay || 'none'}
+                    onChange={(e) => {
+                      commitHistorySnapshot();
+                      updateSelectedColor({
+                        gradientOverlay: e.target.value as GradientOverlayId,
+                        enabled: true,
+                      });
+                    }}
+                    className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                  >
+                    {GRADIENT_OPTIONS.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {visualClip.color.gradientOverlay && visualClip.color.gradientOverlay !== 'none' && (
+                  <ProSliderRow
+                    label="Grad Opacity"
+                    value={visualClip.color.gradientOpacity ?? 0.35}
+                    min={0.05}
+                    max={0.9}
+                    step={0.02}
+                    display={`${Math.round((visualClip.color.gradientOpacity ?? 0.35) * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(gradientOpacity) =>
+                      updateSelectedColor({ gradientOpacity, enabled: true })
+                    }
+                  />
+                )}
+                <ProSliderRow
+                  label="Vignette"
+                  value={visualClip.color.vignette}
+                  min={0}
+                  max={1}
+                  step={0.04}
+                  display={`${Math.round(visualClip.color.vignette * 100)}%`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(vignette) => updateSelectedColor({ vignette, enabled: true })}
+                />
+              </Accordion>
+            </>
+          ) : (
+            <div className="p-4 text-center text-[11px] text-[#9AA0AC]">
+              Select one or more video/image clips on the timeline to grade color &amp; gradients.
+            </div>
+          )
+        )}
+
+        {/* PREMIERE-GRADE AUDIO TAB (supports batch audio editing!) */}
+        {inspectorTab === 'audio' && (
+          <>
+            {audioClip && (
+              <>
+                <Accordion
+                  title={selectedAudioCount > 1 ? `Gain, Pan & Fades (${selectedAudioCount} clips)` : 'Gain, Pan & Fades'}
+                  rightSlot={
+                    <button
+                      onClick={() => updateSelectedClips({ muted: !audioClip.muted })}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                        audioClip.muted
+                          ? 'bg-rose-500/20 text-rose-500 border-rose-500/40'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                      }`}
+                    >
+                      {audioClip.muted ? 'MUTED' : 'ACTIVE'}
+                    </button>
+                  }
+                >
+                  <ProSliderRow
+                    label="Volume"
+                    value={audioClip.volume}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    display={`${Math.round(audioClip.volume * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(volume) => updateSelectedClips({ volume }, false)}
+                  />
+                  <ProSliderRow
+                    label="Stereo Pan"
+                    value={audioFx.pan}
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    display={
+                      Math.abs(audioFx.pan) < 0.03
+                        ? 'Center'
+                        : audioFx.pan < 0
+                          ? `L ${Math.round(-audioFx.pan * 100)}`
+                          : `R ${Math.round(audioFx.pan * 100)}`
+                    }
+                    onStart={commitHistorySnapshot}
+                    onChange={(pan) => updateSelectedAudioFx({ pan })}
+                  />
+                  <ProSliderRow
+                    label="Fade In"
+                    value={audioClip.fadeInMs}
+                    min={0}
+                    max={2500}
+                    step={50}
+                    display={`${audioClip.fadeInMs}ms`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(fadeInMs) => updateSelectedClips({ fadeInMs }, false)}
+                  />
+                  <ProSliderRow
+                    label="Fade Out"
+                    value={audioClip.fadeOutMs}
+                    min={0}
+                    max={2500}
+                    step={50}
+                    display={`${audioClip.fadeOutMs}ms`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(fadeOutMs) => updateSelectedClips({ fadeOutMs }, false)}
+                  />
+                  {audioClip.kind === 'video' && (
+                    <button
+                      onClick={() => extractAudioFromClips()}
+                      className="w-full h-7 mt-1 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-medium text-signal-500 flex items-center justify-center gap-1.5 transition-colors"
+                      title="Separate embedded video audio onto an audio track below (Ctrl+Shift+A)"
+                    >
+                      <AudioWaveform className="w-3.5 h-3.5" />
+                      <span>Extract Audio to Track</span>
+                    </button>
+                  )}
+                </Accordion>
+
+                <Accordion
+                  title="3-Band EQ & Dynamics"
+                  rightSlot={
+                    <button
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedAudioFx(DEFAULT_AUDIO_FX);
+                      }}
+                      className="text-[10px] text-[#636976] hover:text-signal-500"
+                      title="Reset Audio FX"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                    </button>
+                  }
+                >
+                  <ProSliderRow
+                    label="Bass (100Hz)"
+                    value={audioFx.eqBass}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    display={`${audioFx.eqBass >= 0 ? '+' : ''}${audioFx.eqBass.toFixed(1)}dB`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(eqBass) => updateSelectedAudioFx({ eqBass })}
+                  />
+                  <ProSliderRow
+                    label="Mid (1kHz)"
+                    value={audioFx.eqMid}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    display={`${audioFx.eqMid >= 0 ? '+' : ''}${audioFx.eqMid.toFixed(1)}dB`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(eqMid) => updateSelectedAudioFx({ eqMid })}
+                  />
+                  <ProSliderRow
+                    label="Treble (8kHz)"
+                    value={audioFx.eqTreble}
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    display={`${audioFx.eqTreble >= 0 ? '+' : ''}${audioFx.eqTreble.toFixed(1)}dB`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(eqTreble) => updateSelectedAudioFx({ eqTreble })}
+                  />
+                  <ProSliderRow
+                    label="De-Noise"
+                    value={audioFx.denoiseStrength}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    display={`${Math.round(audioFx.denoiseStrength * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(denoiseStrength) => updateSelectedAudioFx({ denoiseStrength })}
+                  />
+
+                  <label className="flex items-center justify-between pt-1 cursor-pointer">
+                    <div>
+                      <div className="text-[11px] font-medium text-[#F1F3F5]">Vocal Compressor</div>
+                      <div className="text-[10px] text-[#636976]">Evens loud &amp; quiet speech peaks</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedAudioFx({ compressor: !audioFx.compressor })}
+                      className={`pro-switch ${audioFx.compressor ? 'is-on' : ''}`}
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </label>
+
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div>
+                      <div className="text-[11px] font-medium text-[#F1F3F5]">Studio Voice Polish</div>
+                      <div className="text-[10px] text-[#636976]">80Hz rumble cut + FFT denoise + normalize</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedClips({ voiceEnhance: !audioClip.voiceEnhance })}
+                      className={`pro-switch ${audioClip.voiceEnhance ? 'is-on' : ''}`}
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </label>
+                </Accordion>
+              </>
+            )}
+
+            <Accordion title="Cut Da Silence (FFmpeg)" defaultOpen={false}>
+              <ProSliderRow
+                label="Threshold"
+                value={silenceDb}
+                min={-55}
+                max={-18}
+                step={1}
+                display={`${silenceDb}dB`}
+                onChange={setSilenceDb}
+              />
+              <ProSliderRow
+                label="Min Pause"
+                value={minPauseMs}
+                min={250}
+                max={1800}
+                step={50}
+                display={`${minPauseMs}ms`}
+                onChange={setMinPauseMs}
+              />
+              <button
+                onClick={handleCutSilence}
+                disabled={scanningSilence}
+                className="w-full h-7 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-[11px] font-bold flex items-center justify-center gap-1.5"
+              >
+                {scanningSilence ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Scissors className="w-3.5 h-3.5" />
+                )}
+                <span>{scanningSilence ? 'Scanning Audio…' : 'Remove Dead Air'}</span>
+              </button>
+            </Accordion>
+          </>
+        )}
+
+        {/* TEXT & CAPTIONS TAB (supports batch styling for all selected T1 subtitles!) */}
+        {inspectorTab === 'text' && (
+          textClip && textClip.textStyle ? (
+            <Accordion
+              title={
+                selectedTextCount > 1
+                  ? `Caption Style (${selectedTextCount} selected)`
+                  : 'Caption & Typography'
+              }
+            >
+              {selectedTextCount > 1 ? (
+                <div className="px-2.5 py-2 rounded bg-signal-500/12 border border-signal-500/40 text-[10px] text-[#F1F3F5] leading-relaxed">
+                  Batch-styling <strong>{selectedTextCount} captions</strong> — Preset, Font Size, Y Position, Color, Bold &amp; Uppercase apply to all at once.
+                </div>
+              ) : (
+                <textarea
+                  rows={2}
+                  value={textClip.textStyle.text}
+                  onChange={(e) => updateClipTextStyle(textClip.id, { text: e.target.value })}
+                  className="w-full rounded bg-carbon-900 border border-[var(--hairline-strong)] focus:border-signal-500/60 px-2 py-1.5 text-xs text-[#F1F3F5] outline-none resize-none"
+                />
+              )}
+
+              <div className="grid grid-cols-5 gap-1">
+                {(Object.keys(CAPTION_PRESETS) as CaptionPresetId[]).map((pid) => (
+                  <button
+                    key={pid}
+                    onClick={() => {
+                      commitHistorySnapshot();
+                      updateSelectedTextStyle({ ...CAPTION_PRESETS[pid] });
+                    }}
+                    className={`h-6 rounded text-[9px] font-semibold uppercase border ${
+                      textClip.textStyle?.preset === pid
+                        ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
+                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                    }`}
+                  >
+                    {pid.slice(0, 4)}
+                  </button>
+                ))}
+              </div>
+
+              <ProSliderRow
+                label="Font Size"
+                value={textClip.textStyle.fontSize}
+                min={22}
+                max={130}
+                step={1}
+                display={`${Math.round(textClip.textStyle.fontSize)}px`}
+                onStart={commitHistorySnapshot}
+                onChange={(fontSize) => updateSelectedTextStyle({ fontSize })}
+              />
+              <ProSliderRow
+                label="Y Position"
+                value={textClip.textStyle.yPos}
+                min={0.08}
+                max={0.92}
+                step={0.01}
+                display={`${Math.round(textClip.textStyle.yPos * 100)}%`}
+                onStart={commitHistorySnapshot}
+                onChange={(yPos) => updateSelectedTextStyle({ yPos })}
+              />
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#9AA0AC]">Color</span>
+                <div className="flex items-center gap-1">
+                  {TEXT_SWATCHES.map((hex) => (
+                    <button
+                      key={hex}
+                      onClick={() => updateSelectedTextStyle({ color: hex })}
+                      className={`w-4 h-4 rounded-sm border ${
+                        textClip.textStyle?.color === hex ? 'border-signal-400 scale-110' : 'border-white/25'
+                      }`}
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-[#9AA0AC]">Uppercase</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateSelectedTextStyle({ uppercase: !textClip.textStyle!.uppercase })
+                  }
+                  className={`pro-switch ${textClip.textStyle.uppercase ? 'is-on' : ''}`}
+                >
+                  <span className="pro-switch-thumb" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#9AA0AC]">Bold</span>
+                <button
+                  type="button"
+                  onClick={() => updateSelectedTextStyle({ bold: !textClip.textStyle!.bold })}
+                  className={`pro-switch ${textClip.textStyle.bold ? 'is-on' : ''}`}
+                >
+                  <span className="pro-switch-thumb" />
+                </button>
+              </div>
+            </Accordion>
+          ) : (
+            <div className="p-3 space-y-2.5">
+              <div className="text-[11px] font-semibold text-[#F1F3F5]">Add Title or Caption</div>
+              <p className="text-[10px] text-[#636976] leading-relaxed">
+                Drop a caption at the current playhead on track <strong>T1</strong>, or switch to the <strong>Script</strong> tab for automatic Groq Whisper subtitles &amp; lyrics.
+              </p>
+              <textarea
+                rows={2}
+                value={quickCaptionText}
+                onChange={(e) => setQuickCaptionText(e.target.value)}
+                className="w-full rounded bg-carbon-900 border border-[var(--hairline-strong)] focus:border-signal-500/60 px-2 py-1.5 text-xs text-[#F1F3F5] outline-none resize-none"
+                placeholder="Enter caption text…"
+              />
+              <button
+                onClick={() => {
+                  addTextClip(quickCaptionText.trim() || 'New Caption', 'minimal');
+                  pushToast('Added caption on T1', 'success');
+                }}
+                className="w-full h-7 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Caption at Playhead
+              </button>
+            </div>
+          )
+        )}
+      </div>
+    </aside>
+  );
+};

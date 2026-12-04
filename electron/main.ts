@@ -1,0 +1,366 @@
+import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import type { AiUpscaleRequest, ExportConfig, GroqTranscribeRequest, ProjectPayload } from '../shared/types';
+import { cancelActiveExport, runProjectExport } from './exporter';
+import { loadSavedGroqKey, saveGroqKey, transcribeWithGroq } from './groqWhisper';
+import { cancelActiveUpscale, getUpscaleCapabilities, runAiUpscale } from './upscaler';
+import {
+  createPreviewProxy,
+  detectCapabilities,
+  detectSilenceWithFfmpeg,
+  extractFreezeFrame,
+  generateSampleMediaFiles,
+  probeMediaFile,
+} from './mediaProbe';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'sdc-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+      bypassCSP: true,
+    },
+  },
+]);
+
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('log-level', '3');
+}
+
+let mainWindow: BrowserWindow | null = null;
+
+function mimeForExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  const map: Record<string, string> = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.m4a': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.ogg': 'audio/ogg',
+    '.flac': 'audio/flac',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Range, Content-Type',
+  'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+};
+
+function registerMediaProtocol(): void {
+  protocol.handle('sdc-media', async (request) => {
+    try {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
+      }
+
+      const url = new URL(request.url);
+      // Support both query (?path=...) and legacy pathname formats
+      const queryPath = url.searchParams.get('path');
+      const rawPath = queryPath || decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+      if (!rawPath) {
+        return new Response('Missing path', { status: 400, headers: CORS_HEADERS });
+      }
+      const filePath = path.resolve(rawPath);
+      if (!fs.existsSync(filePath)) {
+        return new Response('Not found', { status: 404, headers: CORS_HEADERS });
+      }
+
+      const stat = fs.statSync(filePath);
+      const total = stat.size;
+      const contentType = mimeForExt(filePath);
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader) {
+        const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+        if (match) {
+          let start = match[1] ? parseInt(match[1], 10) : 0;
+          let end = match[2] ? Math.min(total - 1, parseInt(match[2], 10)) : total - 1;
+          if (!match[1] && match[2]) {
+            // Suffix range: bytes=-500
+            const suffix = parseInt(match[2], 10);
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          }
+          if (Number.isNaN(start) || Number.isNaN(end) || start >= total || start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: {
+                ...CORS_HEADERS,
+                'Content-Range': `bytes */${total}`,
+              },
+            });
+          }
+          const chunkSize = end - start + 1;
+          if (request.method === 'HEAD') {
+            return new Response(null, {
+              status: 206,
+              headers: {
+                ...CORS_HEADERS,
+                'Content-Type': contentType,
+                'Content-Length': String(chunkSize),
+                'Content-Range': `bytes ${start}-${end}/${total}`,
+                'Accept-Ranges': 'bytes',
+              },
+            });
+          }
+          const nodeStream = fs.createReadStream(filePath, { start, end });
+          const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+          return new Response(webStream, {
+            status: 206,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': contentType,
+              'Content-Length': String(chunkSize),
+              'Content-Range': `bytes ${start}-${end}/${total}`,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+      }
+
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': contentType,
+            'Content-Length': String(total),
+            'Accept-Ranges': 'bytes',
+          },
+        });
+      }
+
+      const nodeStream = fs.createReadStream(filePath);
+      const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': contentType,
+          'Content-Length': String(total),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
+        },
+      });
+    } catch (err) {
+      return new Response(`Media error: ${String(err)}`, { status: 500, headers: CORS_HEADERS });
+    }
+  });
+}
+
+function createWindow(): void {
+  const iconCandidates = [
+    path.join(__dirname, '../public/icons/shutdacut.ico'),
+    path.join(__dirname, '../dist/icons/shutdacut.ico'),
+  ];
+  const windowIcon = iconCandidates.find((p) => fs.existsSync(p));
+
+  mainWindow = new BrowserWindow({
+    width: 1480,
+    height: 920,
+    minWidth: 1120,
+    minHeight: 700,
+    frame: false,
+    backgroundColor: '#09090d',
+    title: 'ShutDaCut',
+    ...(windowIcon ? { icon: windowIcon } : {}),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+    },
+  });
+
+  const isDev = process.argv.includes('--dev') || Boolean(process.env.VITE_DEV_SERVER_URL);
+  const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5178';
+  if (isDev && !app.isPackaged) {
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow?.loadFile(path.join(__dirname, '../dist/index.html'));
+    });
+  } else {
+    mainWindow.loadFile(path.join(__dirname, '../dist/index.html'));
+  }
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+}
+
+function registerIpc(): void {
+  ipcMain.handle('sdc:capabilities', () => detectCapabilities());
+
+  ipcMain.handle('sdc:pick-media', async () => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Media into ShutDaCut',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        {
+          name: 'All Media (Video, Audio, Image)',
+          extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'png', 'jpg', 'jpeg', 'webp'],
+        },
+        { name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'] },
+        { name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg'] },
+        { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] },
+      ],
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
+  ipcMain.handle('sdc:probe-media', (_ev, filePath: string) => probeMediaFile(filePath));
+
+  ipcMain.handle('sdc:create-proxy', (_ev, filePath: string) => createPreviewProxy(filePath));
+
+  ipcMain.handle(
+    'sdc:detect-silence',
+    (_ev, filePath: string, options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }) =>
+      detectSilenceWithFfmpeg(filePath, options)
+  );
+
+  ipcMain.handle('sdc:transcribe-groq', (_ev, req: GroqTranscribeRequest) => transcribeWithGroq(req));
+  ipcMain.handle('sdc:get-groq-key', () => loadSavedGroqKey());
+  ipcMain.handle('sdc:save-groq-key', (_ev, key: string) => saveGroqKey(key));
+  ipcMain.handle('sdc:export-srt', async (_ev, srtContent: string, defaultName: string) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export Subtitles (.SRT)',
+      defaultPath: path.join(app.getPath('videos'), `${defaultName || 'subtitles'}.srt`),
+      filters: [{ name: 'SubRip Subtitles', extensions: ['srt'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, srtContent, 'utf8');
+    return res.filePath;
+  });
+
+  ipcMain.handle('sdc:save-snapshot-png', async (_ev, dataUrl: string, defaultName: string) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save Monitor Frame Snapshot (PNG)',
+      defaultPath: path.join(app.getPath('pictures'), `${defaultName || 'ShutDaCut-Frame'}.png`),
+      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    fs.writeFileSync(res.filePath, Buffer.from(base64, 'base64'));
+    return res.filePath;
+  });
+
+  ipcMain.handle('sdc:extract-freeze-frame', (_ev, filePath: string, timeSec: number) =>
+    extractFreezeFrame(filePath, timeSec)
+  );
+
+  ipcMain.handle('sdc:upscale-capabilities', () => getUpscaleCapabilities());
+  ipcMain.handle('sdc:run-ai-upscale', async (_ev, req: AiUpscaleRequest) =>
+    runAiUpscale(req, (event) => {
+      mainWindow?.webContents.send('sdc:upscale-progress', event);
+    })
+  );
+  ipcMain.handle('sdc:cancel-ai-upscale', () => {
+    cancelActiveUpscale();
+  });
+
+  ipcMain.handle('sdc:generate-samples', () => generateSampleMediaFiles());
+
+  ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string) => {
+    if (!mainWindow) return null;
+    const videosDir = app.getPath('videos');
+    const defaultDir = path.join(videosDir, 'ShutDaCut Exports');
+    fs.mkdirSync(defaultDir, { recursive: true });
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Export MP4 Video',
+      defaultPath: path.join(defaultDir, defaultFileName),
+      filters: [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
+    });
+    return res.canceled ? null : res.filePath || null;
+  });
+
+  ipcMain.handle('sdc:start-export', async (ev, project: ProjectPayload, config: ExportConfig) => {
+    return await runProjectExport(project, config, (progress) => {
+      if (!ev.sender.isDestroyed()) {
+        ev.sender.send('sdc:export-progress', progress);
+      }
+    });
+  });
+
+  ipcMain.handle('sdc:cancel-export', () => {
+    cancelActiveExport();
+  });
+
+  ipcMain.handle('sdc:reveal-file', (_ev, filePath: string) => {
+    if (filePath && fs.existsSync(filePath)) {
+      shell.showItemInFolder(filePath);
+    }
+  });
+
+  ipcMain.handle('sdc:save-project', async (_ev, json: string, defaultName: string) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: 'Save ShutDaCut Project',
+      defaultPath: path.join(app.getPath('documents'), `${defaultName || 'Untitled'}.sdcproj`),
+      filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, json, 'utf8');
+    return res.filePath;
+  });
+
+  ipcMain.handle('sdc:open-project', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Open ShutDaCut Project',
+      properties: ['openFile'],
+      filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    return { filePath, json: fs.readFileSync(filePath, 'utf8') };
+  });
+
+  ipcMain.handle('sdc:window-control', (_ev, action: 'minimize' | 'maximize' | 'close') => {
+    if (!mainWindow) return;
+    if (action === 'minimize') mainWindow.minimize();
+    else if (action === 'maximize') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      else mainWindow.maximize();
+    } else if (action === 'close') {
+      mainWindow.close();
+    }
+  });
+}
+
+app.whenReady().then(() => {
+  registerMediaProtocol();
+  registerIpc();
+  createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  cancelActiveExport();
+  if (process.platform !== 'darwin') app.quit();
+});
