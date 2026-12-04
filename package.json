@@ -65,7 +65,8 @@
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
-      "node_modules/ffprobe-static/**/*"
+      "node_modules/ffprobe-static/**/*",
+      "dist/icons/**/*"
     ],
     "win": {
       "icon": "public/icons/shutdacut.ico",

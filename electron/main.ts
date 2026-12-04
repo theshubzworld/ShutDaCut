@@ -31,6 +31,7 @@ protocol.registerSchemesAsPrivileged([
 
 if (process.platform === 'win32') {
   app.commandLine.appendSwitch('log-level', '3');
+  app.setAppUserModelId('com.shutdacut.studio');
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -171,6 +172,7 @@ function registerMediaProtocol(): void {
 
 function createWindow(): void {
   const iconCandidates = [
+    path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'icons', 'shutdacut.ico'),
     path.join(__dirname, '../public/icons/shutdacut.ico'),
     path.join(__dirname, '../dist/icons/shutdacut.ico'),
   ];
