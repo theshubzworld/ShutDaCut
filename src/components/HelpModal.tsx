@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AudioWaveform,
+  Coffee,
   FileText,
   HelpCircle,
   Palette,
@@ -121,7 +122,17 @@ export const HelpModal: React.FC = () => {
           </div>
         </div>
 
-        <div className="px-4 py-2.5 border-t border-[var(--hairline)] bg-carbon-900 flex justify-end">
+        <div className="px-4 py-2.5 border-t border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2">
+          <a
+            href="https://buymeacoffee.com/shubzworld"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-7 px-3 rounded bg-[#FFDD00] hover:bg-[#FFD000] text-[#181920] text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
+            title="Support ShutDaCut development on Buy Me a Coffee"
+          >
+            <Coffee className="w-3.5 h-3.5" />
+            Buy Me a Coffee
+          </a>
           <button
             onClick={() => setHelpModalOpen(false)}
             className="h-7 px-4 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-xs font-bold"

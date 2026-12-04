@@ -10,7 +10,8 @@
 <br>
 
 <a href="https://github.com/theshubzworld/ShutDaCut/releases/latest"><img src="https://img.shields.io/badge/%E2%AC%87%20Download-Windows%2010%20%2F%2011-f97316?style=for-the-badge" alt="Download for Windows"></a>&nbsp;
-<a href="https://theshubzworld.github.io/ShutDaCut/"><img src="https://img.shields.io/badge/%F0%9F%8C%90%20Website-theshubzworld.github.io%2FShutDaCut-181920?style=for-the-badge" alt="ShutDaCut Website"></a>
+<a href="https://theshubzworld.github.io/ShutDaCut/"><img src="https://img.shields.io/badge/%F0%9F%8C%90%20Website-theshubzworld.github.io%2FShutDaCut-181920?style=for-the-badge" alt="ShutDaCut Website"></a>&nbsp;
+<a href="https://buymeacoffee.com/shubzworld"><img src="https://img.shields.io/badge/%E2%98%95%20Buy%20Me%20a%20Coffee-Support%20ShutDaCut-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=181920" alt="Buy Me a Coffee"></a>
 
 <br>
 
@@ -207,7 +208,7 @@ npm run icons
 
 <div align="center">
 
-Built by **Shubz World** · [theinstadna.com](https://theinstadna.com) · [@theshubzworld](https://github.com/theshubzworld) · [@theinstadna](https://instagram.com/theinstadna) · [@shubz.ai.labs](https://instagram.com/shubz.ai.labs)
+Built by **Shubz World** · [theinstadna.com](https://theinstadna.com) · [@theshubzworld](https://github.com/theshubzworld) · [@theinstadna](https://instagram.com/theinstadna) · [@shubz.ai.labs](https://instagram.com/shubz.ai.labs) · [☕ Buy Me a Coffee](https://buymeacoffee.com/shubzworld)
 
 Licensed under the [Apache License 2.0](LICENSE).
 

@@ -16,6 +16,7 @@
   "bugs": {
     "url": "https://github.com/theshubzworld/ShutDaCut/issues"
   },
+  "funding": "https://buymeacoffee.com/shubzworld",
   "main": "dist-electron/main.cjs",
   "type": "module",
   "scripts": {

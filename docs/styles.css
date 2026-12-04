@@ -1554,6 +1554,19 @@ table.compare-table {
   border-color: var(--accent);
 }
 
+.social-pill-coffee {
+  background: #ffdd00;
+  color: #181920;
+  border-color: #181920;
+  box-shadow: 2px 2px 0 #181920;
+}
+
+.social-pill-coffee:hover {
+  background: #ffd000;
+  border-color: #181920;
+  box-shadow: 3px 3px 0 #181920;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .hero-grid,
