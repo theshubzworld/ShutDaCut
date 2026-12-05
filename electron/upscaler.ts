@@ -465,6 +465,10 @@ function buildEnhanceTag(req: AiUpscaleRequest): string {
   }
   if (req.task === 'dlssg') return `DLSS-FG ${req.targetFps ?? 60}fps`;
   if (req.task === 'nr') return `DLSS 5 ${req.nrStyle || 'Natural'}`;
+  if (req.task === 'combined_nr_vsr') {
+    const sc = req.vsrScale ?? 2;
+    return `DLSS 5 + VSR ${sc}×${req.vsrHdr ? ' HDR' : ''}`;
+  }
   return `VSR ${req.vsrScale ?? 2}× + ${req.targetFps ?? 60}fps`;
 }
 
@@ -781,9 +785,87 @@ export async function runAiUpscale(
         `DLSS Frame Gen ${targetFps}fps`,
         onProgress
       );
+    } else if (req.task === 'combined_nr_vsr') {
+      // OmniScale optimal order: DLSS 5 Neural Remaster at native resolution on pure GPU first, then RTX VSR upscale!
+      const dims = await probeVideoDimensions(req.filePath);
+      const needsHostUpfront = Math.max(dims.width, dims.height) > 3840 || dims.width * dims.height > 8_300_000;
+      const stage1Out = path.join(tmpDir, 'stage1_dlss5_nr.mp4');
+      let stage1File = '';
+      const runNrStage1 = (codecName: string, labelSuffix: string) =>
+        runSingleNgxStage(
+          ngxEng,
+          [
+            '--task',
+            'nr',
+            '--input',
+            req.filePath,
+            '--output',
+            stage1Out,
+            '--style',
+            nrStyle,
+            '--intensity',
+            nrIntensity.toFixed(2),
+            '--passes',
+            '1',
+            '--codec',
+            codecName,
+          ],
+          stage1Out,
+          6,
+          44,
+          `DLSS 5 ${nrStyle}${labelSuffix}`,
+          onProgress
+        );
+
+      if (needsHostUpfront) {
+        stage1File = await runNrStage1('H.264', ' (VRAM-Safe)');
+      } else {
+        try {
+          stage1File = await runNrStage1('H.264 (NVIDIA NVENC)', '');
+        } catch (nrErr) {
+          const nrMsg = (nrErr instanceof Error ? nrErr.message : String(nrErr)).toLowerCase();
+          const shouldRetryHost =
+            !upscaleCancelled &&
+            (nrMsg.includes('bridge reinitialization') ||
+              nrMsg.includes('d3d12') ||
+              nrMsg.includes('switch gpu off') ||
+              nrMsg.includes('out of memory') ||
+              nrMsg.includes('cannot encode'));
+          if (!shouldRetryHost) throw nrErr;
+          onProgress({ stage: 'preparing', percent: 7, message: 'Switching DLSS 5 to VRAM-safe host staging…' });
+          stage1File = await runNrStage1('H.264', ' (VRAM-Safe)');
+        }
+      }
+
+      const stage2Out = path.join(tmpDir, `stage2_vsr${outExt}`);
+      producedPath = await runSingleNgxStage(
+        ngxEng,
+        [
+          '--task',
+          'ngx_vsr',
+          '--input',
+          stage1File,
+          '--output',
+          stage2Out,
+          '--vsr-scale',
+          String(scale),
+          '--vsr-quality',
+          String(quality),
+          '--vsr-hdr',
+          hdr ? 'true' : 'false',
+          '--codec',
+          hdr ? 'H.265 (NVIDIA NVENC)' : 'H.264 (NVIDIA NVENC)',
+        ],
+        stage2Out,
+        51,
+        40,
+        `RTX VSR ${scale}×`,
+        onProgress
+      );
     } else {
       const dims = await probeVideoDimensions(req.filePath);
-      const isHighRes = Math.max(dims.width, dims.height) > 2560 || dims.width * dims.height > 4_000_000;
+      // Only skip GPU CUDA transport upfront for >4K (e.g., 5.5K 3072x5504); 1080p/1440p/4K use fast pure-GPU NVENC first
+      const isHighRes = Math.max(dims.width, dims.height) > 3840 || dims.width * dims.height > 8_300_000;
       const runNr = async (codecName: string, labelSuffix: string) => {
         const stageOut = path.join(tmpDir, `dlss5_nr_${codecName.includes('NVENC') ? 'gpu' : 'host'}.mp4`);
         return runSingleNgxStage(

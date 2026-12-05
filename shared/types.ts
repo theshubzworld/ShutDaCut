@@ -16,7 +16,13 @@ export type ColorLookId =
 export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom' | 'amber_glow';
 export type ExportPresetId = 'source' | 'reels' | 'youtube_1080' | 'youtube_4k' | 'square' | 'compact';
 export type GroqWhisperModel = 'whisper-large-v3-turbo' | 'whisper-large-v3';
-export type AiUpscaleTask = 'studio_sharp' | 'ngx_vsr' | 'dlssg' | 'nr' | 'combined_vsr_fps';
+export type AiUpscaleTask =
+  | 'studio_sharp'
+  | 'ngx_vsr'
+  | 'dlssg'
+  | 'nr'
+  | 'combined_vsr_fps'
+  | 'combined_nr_vsr';
 export type ExportAiEnhanceId = 'none' | 'vsr_2x' | 'vsr_4x' | 'dlssg_60' | 'dlss5_natural' | 'dlss5_cinematic';
 
 export interface MediaAsset {

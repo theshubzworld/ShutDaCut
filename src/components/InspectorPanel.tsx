@@ -167,6 +167,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
   const [aiTask, setAiTask] = useState<AiUpscaleTask>('studio_sharp');
   const [aiPlacement, setAiPlacement] = useState<'compare_track' | 'replace'>('compare_track');
+  const [useOriginalForAi, setUseOriginalForAi] = useState<boolean>(true);
   const [vsrScale, setVsrScale] = useState<number>(2);
   const [vsrQuality, setVsrQuality] = useState<number>(4);
   const [vsrHdr, setVsrHdr] = useState<boolean>(false);
@@ -636,14 +637,57 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                       >
                         {ngxCaps?.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale</option>}
-                        {ngxCaps?.dlssgAvailable && <option value="dlssg">DLSS Frame Gen</option>}
                         {ngxCaps?.nrAvailable && <option value="nr">DLSS 5 Remaster</option>}
+                        {ngxCaps?.nrAvailable && ngxCaps?.vsrAvailable && (
+                          <option value="combined_nr_vsr">DLSS 5 + RTX VSR</option>
+                        )}
+                        {ngxCaps?.dlssgAvailable && <option value="dlssg">DLSS Frame Gen</option>}
                         {ngxCaps?.vsrAvailable && ngxCaps?.dlssgAvailable && (
                           <option value="combined_vsr_fps">VSR + Frame Gen</option>
                         )}
                         <option value="studio_sharp">Studio Sharp (FFmpeg)</option>
                       </select>
                     </div>
+
+                    {(() => {
+                      const curAsset = visualClip.assetId
+                        ? assets.find((a) => a.id === visualClip.assetId) ?? null
+                        : null;
+                      const origAsset = visualClip.originalAssetId
+                        ? assets.find((a) => a.id === visualClip.originalAssetId) ?? null
+                        : null;
+                      const effAsset = useOriginalForAi && origAsset ? origAsset : curAsset;
+                      if (!curAsset) return null;
+                      return (
+                        <div className="px-2 py-1.5 rounded bg-carbon-900/80 border border-[var(--hairline)] space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-[#9AA0AC]">Input Source</span>
+                            <span className="font-mono text-[#F1F3F5] tabular-nums">
+                              {effAsset ? `${effAsset.width}×${effAsset.height}` : '—'}
+                              {useOriginalForAi && origAsset ? ' (Orig)' : ''}
+                            </span>
+                          </div>
+                          {origAsset && (
+                            <label className="flex items-center justify-between gap-2 cursor-pointer">
+                              <span
+                                className="text-[10px] text-[#9AA0AC] truncate"
+                                title="Run from original un-upscaled clip at full GPU speed instead of re-processing a 4K/5K clip"
+                              >
+                                Use Original (Fast GPU)
+                              </span>
+                              <button
+                                type="button"
+                                disabled={upscaling}
+                                onClick={() => setUseOriginalForAi(!useOriginalForAi)}
+                                className={`pro-switch shrink-0 ${useOriginalForAi ? 'is-on' : ''}`}
+                              >
+                                <span className="pro-switch-thumb" />
+                              </button>
+                            </label>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                       <span className="text-[11px] text-[#9AA0AC] truncate">Placement</span>
@@ -677,7 +721,10 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       </div>
                     </div>
 
-                    {(aiTask === 'studio_sharp' || aiTask === 'ngx_vsr' || aiTask === 'combined_vsr_fps') && (
+                    {(aiTask === 'studio_sharp' ||
+                      aiTask === 'ngx_vsr' ||
+                      aiTask === 'combined_vsr_fps' ||
+                      aiTask === 'combined_nr_vsr') && (
                       <>
                         <div className="grid grid-cols-5 gap-1">
                           {[1, 1.5, 2, 3, 4].map((sc) => (
@@ -746,7 +793,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       </div>
                     )}
 
-                    {aiTask === 'nr' && (
+                    {(aiTask === 'nr' || aiTask === 'combined_nr_vsr') && (
                       <>
                         <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                           <span className="text-[11px] text-[#9AA0AC] truncate">Remaster</span>
@@ -810,9 +857,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             setUpscaling(false);
                             return;
                           }
-                          const srcAsset = visualClip.assetId
+                          const curAsset = visualClip.assetId
                             ? assets.find((a) => a.id === visualClip.assetId)
                             : null;
+                          const origAsset = visualClip.originalAssetId
+                            ? assets.find((a) => a.id === visualClip.originalAssetId)
+                            : null;
+                          const srcAsset = useOriginalForAi && origAsset ? origAsset : curAsset;
                           if (!srcAsset) return;
                           setUpscaling(true);
                           setUpscaleProgress({
