@@ -171,6 +171,8 @@ button {
   font-weight: 800;
   font-size: 1.32rem;
   letter-spacing: -0.032em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -186,10 +188,14 @@ button {
 .nav-links {
   display: flex;
   align-items: center;
-  gap: 24px;
-  font-size: 0.91rem;
+  gap: 20px;
+  font-size: 0.9rem;
   font-weight: 600;
   color: var(--ink-muted);
+}
+
+.nav-links a {
+  white-space: nowrap;
 }
 
 .nav-links a:hover {
@@ -200,6 +206,7 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 /* 4-Theme Swatch Pill in Nav */
@@ -1568,6 +1575,12 @@ table.compare-table {
 }
 
 /* Responsive */
+@media (max-width: 1060px) {
+  .nav-links {
+    display: none;
+  }
+}
+
 @media (max-width: 980px) {
   .hero-grid,
   .showcase-panel,
@@ -1579,9 +1592,6 @@ table.compare-table {
   }
   .metrics-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .nav-links {
-    display: none;
   }
 }
 
