@@ -148,12 +148,15 @@ ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API k
 
 ## ✨ Optional NVIDIA NGX AI Upscaler
 
-To keep the repository lightweight (and comply with NVIDIA redistributable licensing), the ~1 GB NGX runtime binaries are excluded from git (`/engine/` is in `.gitignore`).
+ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on every Windows PC (AMD, Intel, or NVIDIA).
 
-If you have an NVIDIA RTX GPU and want local **RTX VSR (`1×–4×`, TrueHDR) / DLSS Frame Gen (`60–120fps`) / DLSS 5 Neural Remaster** inside ShutDaCut:
+If you have an **NVIDIA RTX GPU** and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–120fps`)**, and **DLSS 5 Neural Remaster**:
 
-1. Place the standalone NGX runtime folder at `engine/ngx/` inside the project root (or next to the installed app).
-2. ShutDaCut automatically detects `engine/ngx/` on startup and unlocks **AI Upscale** in the Inspector (with `Compare Track (V2)` vs `Replace Clip`) and Stage-2 Export AI post-pass.
+1. Select any video clip and open **Inspector → AI Upscale & Remaster**.
+2. Click **`Download & Install RTX NGX Pack`** — ShutDaCut downloads the standalone [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1) pack once into `%APPDATA%\shutdacut\engine\ngx` (survives all future app updates!) and unlocks RTX GPU upscaling immediately with zero restart.
+3. Prefer offline install? Download `ShutDaCut-NGX-Engine.zip` manually from [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1) and click **Import `.zip`** (or **Locate Folder** if you already have `engine/ngx` on disk).
+
+<sub>The optional NGX pack contains third-party NVIDIA NGX runtime binaries kept separate from the Apache-2.0 source repository and lightweight base installer.</sub>
 
 ---
 

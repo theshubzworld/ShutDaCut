@@ -16,7 +16,7 @@ export type ColorLookId =
 export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom' | 'amber_glow';
 export type ExportPresetId = 'source' | 'reels' | 'youtube_1080' | 'youtube_4k' | 'square' | 'compact';
 export type GroqWhisperModel = 'whisper-large-v3-turbo' | 'whisper-large-v3';
-export type AiUpscaleTask = 'ngx_vsr' | 'dlssg' | 'nr' | 'combined_vsr_fps';
+export type AiUpscaleTask = 'studio_sharp' | 'ngx_vsr' | 'dlssg' | 'nr' | 'combined_vsr_fps';
 export type ExportAiEnhanceId = 'none' | 'vsr_2x' | 'vsr_4x' | 'dlssg_60' | 'dlss5_natural' | 'dlss5_cinematic';
 
 export interface MediaAsset {
@@ -211,10 +211,28 @@ export interface ExportConfig {
 
 export interface UpscaleCapabilities {
   available: boolean;
+  ffmpegAvailable: boolean;
   vsrAvailable: boolean;
   dlssgAvailable: boolean;
   nrAvailable: boolean;
   engineDir: string | null;
+  defaultInstallDir: string;
+  downloadUrl: string;
+}
+
+export interface NgxInstallProgressEvent {
+  stage: 'downloading' | 'extracting' | 'verifying' | 'done' | 'error' | 'cancelled';
+  percent: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  message: string;
+  error?: string;
+}
+
+export interface NgxInstallResult {
+  ok: boolean;
+  capabilities?: UpscaleCapabilities;
+  error?: string;
 }
 
 export interface AiUpscaleRequest {
@@ -336,6 +354,11 @@ export interface ShutDaCutBridge {
   runAiUpscale: (req: AiUpscaleRequest) => Promise<AiUpscaleResult>;
   cancelAiUpscale: () => Promise<void>;
   onUpscaleProgress: (cb: (event: AiUpscaleProgressEvent) => void) => () => void;
+  downloadNgxEngine: () => Promise<NgxInstallResult>;
+  cancelNgxDownload: () => Promise<void>;
+  importNgxEngineZip: () => Promise<NgxInstallResult>;
+  locateNgxEngineFolder: () => Promise<NgxInstallResult>;
+  onNgxInstallProgress: (cb: (event: NgxInstallProgressEvent) => void) => () => void;
   generateSampleMedia: () => Promise<MediaAsset[]>;
   pickExportPath: (defaultFileName: string) => Promise<string | null>;
   startExport: (project: ProjectPayload, config: ExportConfig) => Promise<{ ok: boolean; outputPath?: string; error?: string }>;

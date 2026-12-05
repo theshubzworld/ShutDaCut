@@ -5,11 +5,13 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  Download,
   FlipHorizontal,
   FlipVertical,
   FolderOpen,
   Layers,
   Loader2,
+  Package,
   Plus,
   RotateCcw,
   Scissors,
@@ -26,6 +28,7 @@ import {
   type ColorLookId,
   type GradientOverlayId,
   type MediaAsset,
+  type NgxInstallProgressEvent,
   type UpscaleCapabilities,
 } from '../../shared/types';
 import { detectSilenceRanges } from '../engine/silenceCut';
@@ -160,9 +163,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [minPauseMs, setMinPauseMs] = useState(550);
   const [quickCaptionText, setQuickCaptionText] = useState('New Caption');
 
-  // Standalone NVIDIA NGX AI Upscale & Remaster state
+  // Standalone NVIDIA NGX AI Upscale & Remaster + Built-in Studio Sharp state
   const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
-  const [aiTask, setAiTask] = useState<AiUpscaleTask>('ngx_vsr');
+  const [aiTask, setAiTask] = useState<AiUpscaleTask>('studio_sharp');
   const [aiPlacement, setAiPlacement] = useState<'compare_track' | 'replace'>('compare_track');
   const [vsrScale, setVsrScale] = useState<number>(2);
   const [vsrQuality, setVsrQuality] = useState<number>(4);
@@ -172,6 +175,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [nrIntensity, setNrIntensity] = useState<number>(0.65);
   const [upscaling, setUpscaling] = useState(false);
   const [upscaleProgress, setUpscaleProgress] = useState<AiUpscaleProgressEvent | null>(null);
+  const [installingNgx, setInstallingNgx] = useState(false);
+  const [ngxInstallProgress, setNgxInstallProgress] = useState<NgxInstallProgressEvent | null>(null);
   const [lastUpscaled, setLastUpscaled] = useState<{ asset: MediaAsset; tag: string } | null>(null);
   const [openUpscaleSignal, setOpenUpscaleSignal] = useState(0);
   const aiUpscaleSectionRef = useRef<HTMLDivElement | null>(null);
@@ -189,13 +194,32 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
 
   useEffect(() => {
     if (!window.shutdacut) return;
-    window.shutdacut.getUpscaleCapabilities().then(setNgxCaps).catch(() => {});
-    return window.shutdacut.onUpscaleProgress((ev) => {
+    window.shutdacut
+      .getUpscaleCapabilities()
+      .then((caps) => {
+        setNgxCaps(caps);
+        if (caps.vsrAvailable) setAiTask('ngx_vsr');
+        else if (caps.dlssgAvailable) setAiTask('dlssg');
+        else if (caps.nrAvailable) setAiTask('nr');
+        else setAiTask('studio_sharp');
+      })
+      .catch(() => {});
+    const offUpscale = window.shutdacut.onUpscaleProgress((ev) => {
       setUpscaleProgress(ev);
       if (ev.stage === 'done' || ev.stage === 'error' || ev.stage === 'cancelled') {
         setUpscaling(false);
       }
     });
+    const offInstall = window.shutdacut.onNgxInstallProgress((ev) => {
+      setNgxInstallProgress(ev);
+      if (ev.stage === 'done' || ev.stage === 'error' || ev.stage === 'cancelled') {
+        setInstallingNgx(false);
+      }
+    });
+    return () => {
+      offUpscale();
+      offInstall();
+    };
   }, []);
 
   const selectedClips = clips.filter((c) => selectedClipIds.includes(c.id));
@@ -578,10 +602,10 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
               </Accordion>
             )}
 
-            {/* Standalone NVIDIA NGX AI Upscale & Remaster (RTX VSR / DLSS-FG / DLSS 5 NR) */}
+            {/* AI Upscale & Remaster (Built-in Studio Sharp + Optional NVIDIA NGX Pack) */}
             {visualClip && visualClip.kind === 'video' && (
               <Accordion
-                title="AI Upscale & Remaster (GPU)"
+                title="AI Upscale & Remaster"
                 defaultOpen={Boolean(visualClip.aiEnhancedTag)}
                 forceOpenSignal={openUpscaleSignal}
                 containerRef={aiUpscaleSectionRef}
@@ -590,12 +614,16 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold">
                       {visualClip.aiEnhancedTag}
                     </span>
+                  ) : ngxCaps?.available ? (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[9px] font-mono font-semibold">
+                      RTX NGX
+                    </span>
                   ) : null
                 }
               >
-                {!ngxCaps?.available ? (
+                {!window.shutdacut ? (
                   <p className="text-[10px] text-[#636976] leading-relaxed">
-                    NVIDIA NGX engine runs inside the Electron desktop app with <code>engine/ngx</code>.
+                    Video upscaling runs inside the ShutDaCut Windows desktop app.
                   </p>
                 ) : (
                   <>
@@ -607,12 +635,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         onChange={(e) => setAiTask(e.target.value as AiUpscaleTask)}
                         className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
                       >
-                        {ngxCaps.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale</option>}
-                        {ngxCaps.dlssgAvailable && <option value="dlssg">DLSS Frame Gen (FPS)</option>}
-                        {ngxCaps.nrAvailable && <option value="nr">DLSS 5 Neural Remaster</option>}
-                        {ngxCaps.vsrAvailable && ngxCaps.dlssgAvailable && (
+                        {ngxCaps?.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale (GPU AI)</option>}
+                        {ngxCaps?.dlssgAvailable && <option value="dlssg">DLSS Frame Gen (FPS)</option>}
+                        {ngxCaps?.nrAvailable && <option value="nr">DLSS 5 Neural Remaster</option>}
+                        {ngxCaps?.vsrAvailable && ngxCaps?.dlssgAvailable && (
                           <option value="combined_vsr_fps">RTX VSR + DLSS Frame Gen</option>
                         )}
+                        <option value="studio_sharp">Studio Sharp (FFmpeg · Built-in)</option>
                       </select>
                     </div>
 
@@ -648,7 +677,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       </div>
                     </div>
 
-                    {(aiTask === 'ngx_vsr' || aiTask === 'combined_vsr_fps') && (
+                    {(aiTask === 'studio_sharp' || aiTask === 'ngx_vsr' || aiTask === 'combined_vsr_fps') && (
                       <>
                         <div className="grid grid-cols-5 gap-1">
                           {[1, 1.5, 2, 3, 4].map((sc) => (
@@ -668,7 +697,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           ))}
                         </div>
                         <ProSliderRow
-                          label="VSR Quality"
+                          label={aiTask === 'studio_sharp' ? 'Detail' : 'VSR Quality'}
                           value={vsrQuality}
                           min={1}
                           max={4}
@@ -676,20 +705,22 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           display={vsrQuality === 4 ? 'Ultra' : `Lvl ${vsrQuality}`}
                           onChange={setVsrQuality}
                         />
-                        <label className="flex items-center justify-between cursor-pointer">
-                          <div>
-                            <div className="text-[11px] font-medium text-[#F1F3F5]">RTX TrueHDR (10-bit)</div>
-                            <div className="text-[10px] text-[#636976]">SDR → HDR10 H.265 MKV</div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={upscaling}
-                            onClick={() => setVsrHdr(!vsrHdr)}
-                            className={`pro-switch ${vsrHdr ? 'is-on' : ''}`}
-                          >
-                            <span className="pro-switch-thumb" />
-                          </button>
-                        </label>
+                        {aiTask !== 'studio_sharp' && (
+                          <label className="flex items-center justify-between cursor-pointer">
+                            <div>
+                              <div className="text-[11px] font-medium text-[#F1F3F5]">RTX TrueHDR (10-bit)</div>
+                              <div className="text-[10px] text-[#636976]">SDR → HDR10 H.265 MKV</div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={upscaling}
+                              onClick={() => setVsrHdr(!vsrHdr)}
+                              className={`pro-switch ${vsrHdr ? 'is-on' : ''}`}
+                            >
+                              <span className="pro-switch-thumb" />
+                            </button>
+                          </label>
+                        )}
                       </>
                     )}
 
@@ -823,7 +854,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         ) : (
                           <Sparkles className="w-3.5 h-3.5" />
                         )}
-                        <span>{upscaling ? 'Cancel GPU Job' : 'Enhance Clip on GPU'}</span>
+                        <span>
+                          {upscaling
+                            ? 'Cancel Job'
+                            : aiTask === 'studio_sharp'
+                              ? 'Upscale Clip (Studio Sharp)'
+                              : 'Enhance Clip on GPU'}
+                        </span>
                       </button>
 
                       {visualClip.originalAssetId && !upscaling && (
@@ -836,6 +873,133 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         </button>
                       )}
                     </div>
+
+                    {/* Optional Separate NVIDIA RTX NGX Engine Pack Installer */}
+                    {!ngxCaps?.available && (
+                      <div className="mt-1 p-2.5 rounded bg-carbon-900 border border-[var(--hairline-strong)] space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-signal-500">
+                            <Package className="w-3.5 h-3.5" />
+                            <span>NVIDIA RTX NGX Pack</span>
+                          </div>
+                          <span className="text-[9px] font-mono text-[#636976]">Optional Add-on</span>
+                        </div>
+                        <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
+                          Unlock <strong>RTX VSR 4K</strong>, <strong>DLSS Frame Gen (60–120fps)</strong> &amp;{' '}
+                          <strong>DLSS 5 Neural Remaster</strong>. Installs once into AppData and survives updates.
+                        </p>
+
+                        {ngxInstallProgress && (installingNgx || ngxInstallProgress.stage === 'error') && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="truncate text-[#F1F3F5]">{ngxInstallProgress.message}</span>
+                              <span className="font-mono text-signal-500 tabular-nums shrink-0">
+                                {ngxInstallProgress.percent}%
+                              </span>
+                            </div>
+                            <div className="h-1 rounded bg-carbon-700 overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  ngxInstallProgress.stage === 'error' ? 'bg-rose-500' : 'bg-signal-500'
+                                }`}
+                                style={{ width: `${ngxInstallProgress.percent}%` }}
+                              />
+                            </div>
+                            {ngxInstallProgress.error && (
+                              <p className="text-[9px] font-mono text-rose-400 break-words">
+                                {ngxInstallProgress.error}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.shutdacut) return;
+                            if (installingNgx) {
+                              await window.shutdacut.cancelNgxDownload();
+                              setInstallingNgx(false);
+                              return;
+                            }
+                            setInstallingNgx(true);
+                            setNgxInstallProgress({
+                              stage: 'downloading',
+                              percent: 1,
+                              message: 'Starting RTX NGX Pack download…',
+                            });
+                            const res = await window.shutdacut.downloadNgxEngine();
+                            setInstallingNgx(false);
+                            if (res.ok && res.capabilities) {
+                              setNgxCaps(res.capabilities);
+                              if (res.capabilities.vsrAvailable) setAiTask('ngx_vsr');
+                              pushToast('NVIDIA RTX NGX engine installed & ready!', 'success');
+                            } else if (res.error && res.error !== 'Download cancelled') {
+                              pushToast(`NGX install failed: ${res.error}`, 'error');
+                            }
+                          }}
+                          className={`w-full h-7 rounded text-[10px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                            installingNgx
+                              ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                              : 'bg-carbon-800 hover:bg-carbon-750 border border-signal-500/60 text-[#F1F3F5]'
+                          }`}
+                        >
+                          {installingNgx ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-signal-500" />
+                          )}
+                          <span>
+                            {installingNgx ? 'Cancel Download' : 'Download & Install RTX NGX Pack'}
+                          </span>
+                        </button>
+
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            disabled={installingNgx}
+                            onClick={async () => {
+                              if (!window.shutdacut) return;
+                              setInstallingNgx(true);
+                              const res = await window.shutdacut.importNgxEngineZip();
+                              setInstallingNgx(false);
+                              if (res.ok && res.capabilities) {
+                                setNgxCaps(res.capabilities);
+                                if (res.capabilities.vsrAvailable) setAiTask('ngx_vsr');
+                                pushToast('RTX NGX engine imported from zip!', 'success');
+                              } else if (res.error && res.error !== 'Cancelled') {
+                                pushToast(res.error, 'error');
+                              }
+                            }}
+                            className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center gap-1 disabled:opacity-40"
+                            title="Install from a manually downloaded ShutDaCut-NGX-Engine.zip"
+                          >
+                            <Package className="w-3 h-3" />
+                            <span>Import .zip</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={installingNgx}
+                            onClick={async () => {
+                              if (!window.shutdacut) return;
+                              const res = await window.shutdacut.locateNgxEngineFolder();
+                              if (res.ok && res.capabilities) {
+                                setNgxCaps(res.capabilities);
+                                if (res.capabilities.vsrAvailable) setAiTask('ngx_vsr');
+                                pushToast('Linked existing NVIDIA NGX folder!', 'success');
+                              } else if (res.error && res.error !== 'Cancelled') {
+                                pushToast(res.error, 'error');
+                              }
+                            }}
+                            className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center gap-1 disabled:opacity-40"
+                            title="Point to an existing engine/ngx folder on your drive"
+                          >
+                            <FolderOpen className="w-3 h-3" />
+                            <span>Locate Folder</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Post-Upscale Quick Comparison & Timeline Controls */}
                     {(visualClip.aiEnhancedTag || lastUpscaled) && !upscaling && (

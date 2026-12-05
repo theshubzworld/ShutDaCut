@@ -5,7 +5,15 @@ import { Readable } from 'node:stream';
 import type { AiUpscaleRequest, ExportConfig, GroqTranscribeRequest, ProjectPayload } from '../shared/types';
 import { cancelActiveExport, runProjectExport } from './exporter';
 import { loadSavedGroqKey, saveGroqKey, transcribeWithGroq } from './groqWhisper';
-import { cancelActiveUpscale, getUpscaleCapabilities, runAiUpscale } from './upscaler';
+import {
+  cancelActiveUpscale,
+  cancelNgxDownload,
+  downloadNgxEngine,
+  getUpscaleCapabilities,
+  importNgxEngineFromZip,
+  linkNgxEngineFolder,
+  runAiUpscale,
+} from './upscaler';
 import {
   createPreviewProxy,
   detectCapabilities,
@@ -288,6 +296,39 @@ function registerIpc(): void {
   );
   ipcMain.handle('sdc:cancel-ai-upscale', () => {
     cancelActiveUpscale();
+  });
+  ipcMain.handle('sdc:ngx-download', async () =>
+    downloadNgxEngine((event) => {
+      mainWindow?.webContents.send('sdc:ngx-install-progress', event);
+    })
+  );
+  ipcMain.handle('sdc:ngx-cancel-download', () => {
+    cancelNgxDownload();
+  });
+  ipcMain.handle('sdc:ngx-import-zip', async () => {
+    if (!mainWindow) return { ok: false, error: 'Window unavailable' };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select ShutDaCut-NGX-Engine.zip',
+      properties: ['openFile'],
+      filters: [{ name: 'ShutDaCut NGX Engine Archive (.zip)', extensions: ['zip'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return { ok: false, error: 'Cancelled' };
+    }
+    return importNgxEngineFromZip(res.filePaths[0], (event) => {
+      mainWindow?.webContents.send('sdc:ngx-install-progress', event);
+    });
+  });
+  ipcMain.handle('sdc:ngx-locate-folder', async () => {
+    if (!mainWindow) return { ok: false, error: 'Window unavailable' };
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Locate Existing engine/ngx Folder',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return { ok: false, error: 'Cancelled' };
+    }
+    return linkNgxEngineFolder(res.filePaths[0]);
   });
 
   ipcMain.handle('sdc:generate-samples', () => generateSampleMediaFiles());

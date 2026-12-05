@@ -4,6 +4,7 @@ import type {
   AiUpscaleRequest,
   ExportConfig,
   ExportProgressEvent,
+  NgxInstallProgressEvent,
   ProjectPayload,
   ShutDaCutBridge,
 } from '../shared/types';
@@ -30,6 +31,15 @@ const api: ShutDaCutBridge = {
     const handler = (_ev: Electron.IpcRendererEvent, payload: AiUpscaleProgressEvent) => cb(payload);
     ipcRenderer.on('sdc:upscale-progress', handler);
     return () => ipcRenderer.removeListener('sdc:upscale-progress', handler);
+  },
+  downloadNgxEngine: () => ipcRenderer.invoke('sdc:ngx-download'),
+  cancelNgxDownload: () => ipcRenderer.invoke('sdc:ngx-cancel-download'),
+  importNgxEngineZip: () => ipcRenderer.invoke('sdc:ngx-import-zip'),
+  locateNgxEngineFolder: () => ipcRenderer.invoke('sdc:ngx-locate-folder'),
+  onNgxInstallProgress: (cb: (event: NgxInstallProgressEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, payload: NgxInstallProgressEvent) => cb(payload);
+    ipcRenderer.on('sdc:ngx-install-progress', handler);
+    return () => ipcRenderer.removeListener('sdc:ngx-install-progress', handler);
   },
   generateSampleMedia: () => ipcRenderer.invoke('sdc:generate-samples'),
   pickExportPath: (defaultFileName: string) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName),

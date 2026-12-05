@@ -7,14 +7,71 @@ import type {
   AiUpscaleProgressEvent,
   AiUpscaleRequest,
   AiUpscaleResult,
+  NgxInstallProgressEvent,
+  NgxInstallResult,
   UpscaleCapabilities,
 } from '../shared/types';
-import { probeMediaFile, resolveFfmpegPath, resolveFfprobePath } from './mediaProbe';
+import { detectCapabilities, probeMediaFile, resolveFfmpegPath, resolveFfprobePath } from './mediaProbe';
 
 const execFileAsync = promisify(execFile);
 
+export const NGX_ENGINE_DOWNLOAD_URL =
+  'https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip';
+
 let activeUpscaleProc: ChildProcess | null = null;
 let upscaleCancelled = false;
+let activeNgxDownloadAbort: AbortController | null = null;
+let ngxDownloadCancelled = false;
+
+function getAppDataDir(): string {
+  const appData = process.env.APPDATA || path.join(os.homedir(), '.config');
+  const dir = path.join(appData, 'shutdacut');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+export function getDefaultNgxInstallDir(): string {
+  return path.join(getAppDataDir(), 'engine', 'ngx');
+}
+
+function getSettingsPath(): string {
+  return path.join(getAppDataDir(), 'settings.json');
+}
+
+function loadSavedNgxEngineDir(): string | null {
+  try {
+    const p = getSettingsPath();
+    if (!fs.existsSync(p)) return null;
+    const data = JSON.parse(fs.readFileSync(p, 'utf8')) as { ngxEngineDir?: string };
+    return data.ngxEngineDir?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveNgxEngineDir(dir: string): void {
+  const p = getSettingsPath();
+  let current: Record<string, unknown> = {};
+  try {
+    if (fs.existsSync(p)) current = JSON.parse(fs.readFileSync(p, 'utf8'));
+  } catch {
+    current = {};
+  }
+  current.ngxEngineDir = dir;
+  fs.writeFileSync(p, JSON.stringify(current, null, 2), 'utf8');
+}
+
+export function cancelNgxDownload(): void {
+  ngxDownloadCancelled = true;
+  if (activeNgxDownloadAbort) {
+    try {
+      activeNgxDownloadAbort.abort();
+    } catch {
+      // ignore
+    }
+    activeNgxDownloadAbort = null;
+  }
+}
 
 export function cancelActiveUpscale(): void {
   upscaleCancelled = true;
@@ -37,14 +94,13 @@ interface ResolvedEngine {
   nrAvailable: boolean;
 }
 
-function resolveNgxEngine(): ResolvedEngine | null {
-  const candidates = [
-    path.join(process.cwd(), 'engine', 'ngx'),
-    path.join(__dirname, '..', 'engine', 'ngx'),
-    process.resourcesPath ? path.join(process.resourcesPath, 'engine', 'ngx') : '',
-  ].filter(Boolean);
-
-  for (const dir of candidates) {
+function inspectNgxCandidateDir(baseDir: string): ResolvedEngine | null {
+  const subCandidates = [
+    baseDir,
+    path.join(baseDir, 'ngx'),
+    path.join(baseDir, 'engine', 'ngx'),
+  ];
+  for (const dir of subCandidates) {
     const pythonExe = path.join(dir, 'bin', 'python-3.13.15-embed-amd64', 'python.exe');
     const runnerScript = path.join(dir, 'run_dlss5.py');
     if (fs.existsSync(pythonExe) && fs.existsSync(runnerScript)) {
@@ -66,24 +122,245 @@ function resolveNgxEngine(): ResolvedEngine | null {
   return null;
 }
 
+function resolveNgxEngine(): ResolvedEngine | null {
+  const savedDir = loadSavedNgxEngineDir();
+  const candidates = [
+    savedDir || '',
+    getDefaultNgxInstallDir(),
+    path.join(process.cwd(), 'engine', 'ngx'),
+    path.join(__dirname, '..', 'engine', 'ngx'),
+    process.resourcesPath ? path.join(process.resourcesPath, 'engine', 'ngx') : '',
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    const found = inspectNgxCandidateDir(dir);
+    if (found) return found;
+  }
+  return null;
+}
+
 export function getUpscaleCapabilities(): UpscaleCapabilities {
   const eng = resolveNgxEngine();
+  const defaultInstallDir = getDefaultNgxInstallDir();
+  const ffmpegAvailable = Boolean(resolveFfmpegPath());
   if (!eng) {
     return {
       available: false,
+      ffmpegAvailable,
       vsrAvailable: false,
       dlssgAvailable: false,
       nrAvailable: false,
       engineDir: null,
+      defaultInstallDir,
+      downloadUrl: NGX_ENGINE_DOWNLOAD_URL,
     };
   }
   return {
     available: eng.vsrAvailable || eng.dlssgAvailable || eng.nrAvailable,
+    ffmpegAvailable,
     vsrAvailable: eng.vsrAvailable,
     dlssgAvailable: eng.dlssgAvailable,
     nrAvailable: eng.nrAvailable,
     engineDir: eng.dir,
+    defaultInstallDir,
+    downloadUrl: NGX_ENGINE_DOWNLOAD_URL,
   };
+}
+
+function moveDirSafe(srcDir: string, destDir: string): void {
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  if (fs.existsSync(destDir)) {
+    fs.rmSync(destDir, { recursive: true, force: true });
+  }
+  try {
+    fs.renameSync(srcDir, destDir);
+  } catch {
+    fs.cpSync(srcDir, destDir, { recursive: true });
+    fs.rmSync(srcDir, { recursive: true, force: true });
+  }
+}
+
+async function extractNgxZip(
+  zipPath: string,
+  onProgress: (ev: NgxInstallProgressEvent) => void
+): Promise<NgxInstallResult> {
+  const stagingDir = path.join(getAppDataDir(), 'engine', `.staging-${Date.now()}`);
+  fs.mkdirSync(stagingDir, { recursive: true });
+  try {
+    onProgress({
+      stage: 'extracting',
+      percent: 84,
+      message: 'Extracting NVIDIA RTX NGX runtime…',
+    });
+
+    try {
+      await execFileAsync('tar.exe', ['-xf', zipPath, '-C', stagingDir], {
+        windowsHide: true,
+        timeout: 600_000,
+      });
+    } catch {
+      await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${stagingDir.replace(/'/g, "''")}' -Force`,
+        ],
+        { windowsHide: true, timeout: 600_000 }
+      );
+    }
+
+    onProgress({
+      stage: 'verifying',
+      percent: 95,
+      message: 'Verifying NGX DLLs & Python runtime…',
+    });
+
+    const detected = inspectNgxCandidateDir(stagingDir);
+    if (!detected) {
+      return {
+        ok: false,
+        error: 'Zip did not contain a valid ShutDaCut NGX engine (missing run_dlss5.py or embedded Python).',
+      };
+    }
+
+    const destDir = getDefaultNgxInstallDir();
+    moveDirSafe(detected.dir, destDir);
+    saveNgxEngineDir(destDir);
+    const caps = getUpscaleCapabilities();
+    if (!caps.available) {
+      return { ok: false, error: 'Engine extracted, but NGX runtime DLLs were not detected.' };
+    }
+
+    onProgress({
+      stage: 'done',
+      percent: 100,
+      message: 'NVIDIA RTX NGX engine installed & ready!',
+    });
+    return { ok: true, capabilities: caps };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    onProgress({ stage: 'error', percent: 0, message: 'Engine extraction failed', error: msg });
+    return { ok: false, error: msg };
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
+  }
+}
+
+export async function downloadNgxEngine(
+  onProgress: (ev: NgxInstallProgressEvent) => void
+): Promise<NgxInstallResult> {
+  ngxDownloadCancelled = false;
+  const controller = new AbortController();
+  activeNgxDownloadAbort = controller;
+  const partZip = path.join(getAppDataDir(), 'engine', `ShutDaCut-NGX-Engine-${Date.now()}.zip.part`);
+  fs.mkdirSync(path.dirname(partZip), { recursive: true });
+
+  try {
+    onProgress({
+      stage: 'downloading',
+      percent: 1,
+      message: 'Connecting to GitHub Release (ngx-engine-v1)…',
+    });
+
+    const res = await fetch(NGX_ENGINE_DOWNLOAD_URL, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ShutDaCut-Studio' },
+    });
+
+    if (!res.ok || !res.body) {
+      const errText =
+        res.status === 404
+          ? 'NGX engine release asset (ngx-engine-v1) is not published yet on GitHub.'
+          : `Download failed (HTTP ${res.status}).`;
+      onProgress({ stage: 'error', percent: 0, message: errText, error: errText });
+      return { ok: false, error: errText };
+    }
+
+    const totalBytes = Number(res.headers.get('content-length') || 0);
+    const outStream = fs.createWriteStream(partZip);
+    const reader = res.body.getReader();
+    let downloadedBytes = 0;
+    let lastReport = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (ngxDownloadCancelled) {
+          throw new Error('Download cancelled');
+        }
+        if (value) {
+          downloadedBytes += value.byteLength;
+          if (!outStream.write(value)) {
+            await new Promise<void>((resolve) => outStream.once('drain', resolve));
+          }
+          const now = Date.now();
+          if (now - lastReport >= 160) {
+            lastReport = now;
+            const dlMb = (downloadedBytes / (1024 * 1024)).toFixed(1);
+            const totMb = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(0)} MB` : ' MB';
+            const pct = totalBytes > 0 ? Math.min(82, Math.max(2, Math.round((downloadedBytes / totalBytes) * 82))) : 25;
+            onProgress({
+              stage: 'downloading',
+              percent: pct,
+              downloadedBytes,
+              totalBytes,
+              message: `Downloading RTX NGX Pack (${dlMb}${totMb})…`,
+            });
+          }
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        outStream.on('finish', resolve);
+        outStream.on('error', reject);
+        outStream.end();
+      });
+    } finally {
+      reader.releaseLock();
+    }
+
+    return await extractNgxZip(partZip, onProgress);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (ngxDownloadCancelled || msg.toLowerCase().includes('abort') || msg.toLowerCase().includes('cancel')) {
+      onProgress({ stage: 'cancelled', percent: 0, message: 'Download cancelled.' });
+      return { ok: false, error: 'Download cancelled' };
+    }
+    onProgress({ stage: 'error', percent: 0, message: 'Download failed', error: msg });
+    return { ok: false, error: msg };
+  } finally {
+    activeNgxDownloadAbort = null;
+    fs.rmSync(partZip, { force: true });
+  }
+}
+
+export async function importNgxEngineFromZip(
+  zipPath: string,
+  onProgress: (ev: NgxInstallProgressEvent) => void
+): Promise<NgxInstallResult> {
+  if (!zipPath || !fs.existsSync(zipPath)) {
+    return { ok: false, error: 'Selected zip file was not found.' };
+  }
+  return await extractNgxZip(zipPath, onProgress);
+}
+
+export function linkNgxEngineFolder(folderPath: string): NgxInstallResult {
+  if (!folderPath || !fs.existsSync(folderPath)) {
+    return { ok: false, error: 'Selected folder does not exist.' };
+  }
+  const found = inspectNgxCandidateDir(folderPath);
+  if (!found) {
+    return {
+      ok: false,
+      error: 'Could not find run_dlss5.py + embedded Python inside that folder. Select the engine/ngx folder.',
+    };
+  }
+  saveNgxEngineDir(found.dir);
+  const caps = getUpscaleCapabilities();
+  return { ok: caps.available, capabilities: caps, error: caps.available ? undefined : 'NGX DLLs not found.' };
 }
 
 function resolveRunnerOutput(reported: string | null, expected: string): string | null {
@@ -178,6 +455,10 @@ async function runSingleNgxStage(
 }
 
 function buildEnhanceTag(req: AiUpscaleRequest): string {
+  if (req.task === 'studio_sharp') {
+    const sc = req.vsrScale ?? 2;
+    return `Sharp ${sc}×`;
+  }
   if (req.task === 'ngx_vsr') {
     const sc = req.vsrScale ?? 2;
     return `VSR ${sc}×${req.vsrHdr ? ' HDR' : ''}`;
@@ -187,21 +468,132 @@ function buildEnhanceTag(req: AiUpscaleRequest): string {
   return `VSR ${req.vsrScale ?? 2}× + ${req.targetFps ?? 60}fps`;
 }
 
+async function probeDurationSec(filePath: string): Promise<number> {
+  try {
+    const ffprobe = resolveFfprobePath();
+    const { stdout } = await execFileAsync(
+      ffprobe,
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
+      { timeout: 10000 }
+    );
+    const d = parseFloat(stdout.trim());
+    return Number.isFinite(d) && d > 0 ? d : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function runStudioSharpFfmpeg(
+  inputPath: string,
+  outputPath: string,
+  scale: number,
+  quality: number,
+  onProgress: (ev: AiUpscaleProgressEvent) => void
+): Promise<string> {
+  const ffmpeg = resolveFfmpegPath();
+  const caps = await detectCapabilities();
+  const durSec = await probeDurationSec(inputPath);
+  const sharpMap: Record<number, number> = { 1: 0.45, 2: 0.65, 3: 0.85, 4: 1.05 };
+  const lumaAmt = sharpMap[quality] ?? 0.85;
+  const chromaAmt = Number((lumaAmt * 0.45).toFixed(2));
+  const vfParts = [
+    `scale=trunc(iw*${scale}/2)*2:trunc(ih*${scale}/2)*2:flags=lanczos+accurate_rnd+full_chroma_int`,
+    ...(quality >= 4 ? ['hqdn3d=1.2:1.2:4:4'] : []),
+    `unsharp=5:5:${lumaAmt}:3:3:${chromaAmt}`,
+  ];
+  const encoderArgs = caps.nvencAvailable
+    ? ['-c:v', 'h264_nvenc', '-preset', 'p5', '-cq', '17', '-pix_fmt', 'yuv420p']
+    : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '17', '-pix_fmt', 'yuv420p'];
+
+  const args = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    inputPath,
+    '-vf',
+    vfParts.join(','),
+    '-map',
+    '0:v:0',
+    '-map',
+    '0:a:0?',
+    ...encoderArgs,
+    '-c:a',
+    'aac',
+    '-b:a',
+    '192k',
+    '-movflags',
+    '+faststart',
+    '-progress',
+    'pipe:1',
+    outputPath,
+  ];
+
+  await new Promise<void>((resolve, reject) => {
+    let stderrTail = '';
+    const child = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    activeUpscaleProc = child;
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf8');
+      for (const line of text.split(/\r?\n/)) {
+        const m = line.match(/^out_time_us=(\d+)/);
+        if (m && durSec > 0) {
+          const sec = parseInt(m[1], 10) / 1_000_000;
+          const pct = Math.min(94, Math.max(8, Math.round((sec / durSec) * 88) + 6));
+          onProgress({
+            stage: 'processing',
+            percent: pct,
+            message: `Studio Sharp ${scale}× (${caps.nvencAvailable ? 'NVENC' : 'FFmpeg'}) ${pct}%…`,
+          });
+        }
+      }
+    });
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1200);
+    });
+
+    child.on('error', (err) => {
+      activeUpscaleProc = null;
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      activeUpscaleProc = null;
+      if (upscaleCancelled) {
+        reject(new Error('Upscale cancelled'));
+        return;
+      }
+      if (code === 0 && fs.existsSync(outputPath)) {
+        resolve();
+      } else {
+        reject(new Error(stderrTail.trim() || `FFmpeg upscale exited with code ${code}`));
+      }
+    });
+  });
+
+  return outputPath;
+}
+
 export async function runAiUpscale(
   req: AiUpscaleRequest,
   onProgress: (ev: AiUpscaleProgressEvent) => void,
   skipProbe = false
 ): Promise<AiUpscaleResult> {
   upscaleCancelled = false;
-  const eng = resolveNgxEngine();
-  if (!eng) {
-    return {
-      ok: false,
-      error: 'Standalone NVIDIA NGX engine not found in engine/ngx/.',
-    };
-  }
   if (!req.filePath || !fs.existsSync(req.filePath)) {
     return { ok: false, error: 'Source video file was not found on disk.' };
+  }
+
+  const isNgxTask = req.task !== 'studio_sharp';
+  const eng = isNgxTask ? resolveNgxEngine() : null;
+  if (isNgxTask && !eng) {
+    return {
+      ok: false,
+      error: 'NVIDIA RTX NGX engine pack is not installed yet. Click "Download RTX NGX Pack" or switch to Studio Sharp (Built-in).',
+    };
   }
 
   const tag = buildEnhanceTag(req);
@@ -210,7 +602,7 @@ export async function runAiUpscale(
   fs.mkdirSync(tmpDir, { recursive: true });
 
   const defaultOutDir = path.join(os.homedir(), 'Videos', 'ShutDaCut Upscaled');
-  const outExt = req.vsrHdr ? '.mkv' : '.mp4';
+  const outExt = isNgxTask && req.vsrHdr ? '.mkv' : '.mp4';
   let finalDest = req.outputPath;
   if (!finalDest) {
     fs.mkdirSync(defaultOutDir, { recursive: true });
@@ -224,7 +616,11 @@ export async function runAiUpscale(
   }
 
   try {
-    onProgress({ stage: 'preparing', percent: 4, message: `Starting ${tag} on NVIDIA GPU…` });
+    onProgress({
+      stage: 'preparing',
+      percent: 4,
+      message: isNgxTask ? `Starting ${tag} on NVIDIA GPU…` : `Starting ${tag} (FFmpeg Lanczos + Detail)…`,
+    });
 
     const scale = req.vsrScale ?? 2;
     const quality = Math.max(1, Math.min(4, Math.round(req.vsrQuality ?? 4)));
@@ -235,10 +631,28 @@ export async function runAiUpscale(
 
     let producedPath = '';
 
+    if (req.task === 'studio_sharp') {
+      producedPath = await runStudioSharpFfmpeg(req.filePath, finalDest, scale, quality, onProgress);
+      if (skipProbe) {
+        onProgress({ stage: 'done', percent: 100, message: `${tag} complete!`, outputPath: producedPath });
+        return { ok: true, outputPath: producedPath, tag };
+      }
+      onProgress({ stage: 'probing', percent: 97, message: 'Indexing & building smooth preview…' });
+      const asset = await probeMediaFile(producedPath);
+      onProgress({
+        stage: 'done',
+        percent: 100,
+        message: `${tag} ready (${asset.width}×${asset.height})!`,
+        outputPath: producedPath,
+      });
+      return { ok: true, outputPath: producedPath, asset, tag };
+    }
+
+    const ngxEng = eng!;
     if (req.task === 'combined_vsr_fps') {
       const stage1Out = path.join(tmpDir, 'stage1_dlssg.mp4');
       const stage1File = await runSingleNgxStage(
-        eng,
+        ngxEng,
         [
           '--task',
           'dlssg',
@@ -262,7 +676,7 @@ export async function runAiUpscale(
 
       const stage2Out = path.join(tmpDir, `stage2_vsr${outExt}`);
       producedPath = await runSingleNgxStage(
-        eng,
+        ngxEng,
         [
           '--task',
           'ngx_vsr',
@@ -288,7 +702,7 @@ export async function runAiUpscale(
     } else if (req.task === 'ngx_vsr') {
       const stageOut = path.join(tmpDir, `vsr_out${outExt}`);
       producedPath = await runSingleNgxStage(
-        eng,
+        ngxEng,
         [
           '--task',
           'ngx_vsr',
@@ -314,7 +728,7 @@ export async function runAiUpscale(
     } else if (req.task === 'dlssg') {
       const stageOut = path.join(tmpDir, 'dlssg_out.mp4');
       producedPath = await runSingleNgxStage(
-        eng,
+        ngxEng,
         [
           '--task',
           'dlssg',
@@ -338,7 +752,7 @@ export async function runAiUpscale(
     } else {
       const stageOut = path.join(tmpDir, 'dlss5_nr_out.mp4');
       producedPath = await runSingleNgxStage(
-        eng,
+        ngxEng,
         [
           '--task',
           'nr',

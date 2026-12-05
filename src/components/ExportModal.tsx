@@ -294,7 +294,7 @@ export const ExportModal: React.FC = () => {
               </button>
             </label>
 
-            {ngxCaps?.available && (
+            {ngxCaps?.available ? (
               <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
                 <div>
                   <div className="text-xs font-medium text-signal-500">AI GPU Post-Enhance (NGX)</div>
@@ -315,6 +315,18 @@ export const ExportModal: React.FC = () => {
                   {ngxCaps.nrAvailable && <option value="dlss5_natural">DLSS 5 Natural Remaster</option>}
                   {ngxCaps.nrAvailable && <option value="dlss5_cinematic">DLSS 5 Cinematic Remaster</option>}
                 </select>
+              </div>
+            ) : (
+              <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-[#9AA0AC]">AI GPU Post-Enhance (NGX)</div>
+                  <div className="text-[10px] text-[#636976]">
+                    Install the optional RTX NGX Pack in Inspector → AI Upscale to unlock Stage 2 GPU upscaling
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#636976] shrink-0">
+                  Add-on
+                </span>
               </div>
             )}
           </div>
