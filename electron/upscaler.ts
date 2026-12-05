@@ -483,6 +483,38 @@ async function probeDurationSec(filePath: string): Promise<number> {
   }
 }
 
+async function probeVideoDimensions(filePath: string): Promise<{ width: number; height: number }> {
+  try {
+    const ffprobe = resolveFfprobePath();
+    const { stdout } = await execFileAsync(
+      ffprobe,
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', filePath],
+      { timeout: 10000 }
+    );
+    const parts = stdout.trim().split(',').map((s) => parseInt(s, 10));
+    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return { width: parts[0], height: parts[1] };
+    }
+  } catch {
+    // ignore
+  }
+  return { width: 0, height: 0 };
+}
+
+function formatFriendlyUpscaleError(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('bridge reinitialization') || lower.includes('d3d12 device') || lower.includes('switch gpu off')) {
+    return 'GPU VRAM / D3D12 limit reached for this resolution. Try running DLSS 5 on the original clip first, then RTX VSR.';
+  }
+  if (lower.includes('out of memory') || lower.includes('oom')) {
+    return 'GPU ran out of VRAM for this clip resolution. Try a lower scale (2×) or run DLSS 5 before upscaling.';
+  }
+  if (lower.includes('cannot encode')) {
+    return 'Video dimensions exceed hardware encoder bounds. Try a lower scale factor (e.g. 2×).';
+  }
+  return raw;
+}
+
 async function runStudioSharpFfmpeg(
   inputPath: string,
   outputPath: string,
@@ -750,31 +782,64 @@ export async function runAiUpscale(
         onProgress
       );
     } else {
-      const stageOut = path.join(tmpDir, 'dlss5_nr_out.mp4');
-      producedPath = await runSingleNgxStage(
-        ngxEng,
-        [
-          '--task',
-          'nr',
-          '--input',
-          req.filePath,
-          '--output',
+      const dims = await probeVideoDimensions(req.filePath);
+      const isHighRes = Math.max(dims.width, dims.height) > 2560 || dims.width * dims.height > 4_000_000;
+      const runNr = async (codecName: string, labelSuffix: string) => {
+        const stageOut = path.join(tmpDir, `dlss5_nr_${codecName.includes('NVENC') ? 'gpu' : 'host'}.mp4`);
+        return runSingleNgxStage(
+          ngxEng,
+          [
+            '--task',
+            'nr',
+            '--input',
+            req.filePath,
+            '--output',
+            stageOut,
+            '--style',
+            nrStyle,
+            '--intensity',
+            nrIntensity.toFixed(2),
+            '--passes',
+            '1',
+            '--codec',
+            codecName,
+          ],
           stageOut,
-          '--style',
-          nrStyle,
-          '--intensity',
-          nrIntensity.toFixed(2),
-          '--passes',
-          '1',
-          '--codec',
-          'H.264 (NVIDIA NVENC)',
-        ],
-        stageOut,
-        6,
-        84,
-        `DLSS 5 ${nrStyle}`,
-        onProgress
-      );
+          6,
+          84,
+          `DLSS 5 ${nrStyle}${labelSuffix}`,
+          onProgress
+        );
+      };
+
+      if (isHighRes) {
+        onProgress({
+          stage: 'preparing',
+          percent: 5,
+          message: `High-res clip (${dims.width}×${dims.height}) — using VRAM-safe DLSS 5 host staging…`,
+        });
+        producedPath = await runNr('H.264', ' (VRAM-Safe)');
+      } else {
+        try {
+          producedPath = await runNr('H.264 (NVIDIA NVENC)', '');
+        } catch (nrErr) {
+          const nrMsg = (nrErr instanceof Error ? nrErr.message : String(nrErr)).toLowerCase();
+          const shouldRetryHost =
+            !upscaleCancelled &&
+            (nrMsg.includes('bridge reinitialization') ||
+              nrMsg.includes('d3d12') ||
+              nrMsg.includes('switch gpu off') ||
+              nrMsg.includes('out of memory') ||
+              nrMsg.includes('cannot encode'));
+          if (!shouldRetryHost) throw nrErr;
+          onProgress({
+            stage: 'preparing',
+            percent: 6,
+            message: 'Switching DLSS 5 to VRAM-safe host staging…',
+          });
+          producedPath = await runNr('H.264', ' (VRAM-Safe)');
+        }
+      }
     }
 
     if (upscaleCancelled) {
@@ -860,11 +925,12 @@ export async function runAiUpscale(
     });
     return { ok: true, outputPath: finalDest, asset, tag };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (upscaleCancelled || msg.toLowerCase().includes('cancelled')) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (upscaleCancelled || rawMsg.toLowerCase().includes('cancelled')) {
       onProgress({ stage: 'cancelled', percent: 0, message: 'AI upscale cancelled.' });
       return { ok: false, error: 'Upscale cancelled' };
     }
+    const msg = formatFriendlyUpscaleError(rawMsg);
     onProgress({ stage: 'error', percent: 0, message: 'AI upscale failed', error: msg });
     return { ok: false, error: msg };
   } finally {
