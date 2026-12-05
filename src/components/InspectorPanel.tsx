@@ -61,22 +61,22 @@ const Accordion: React.FC<{
   }, [forceOpenSignal]);
   return (
     <div ref={containerRef} className="border-b border-[var(--hairline)]">
-      <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-carbon-800/60 transition-colors">
+      <div className="pl-3 pr-2.5 py-2 flex items-center justify-between gap-2 hover:bg-carbon-800/60 transition-colors min-w-0">
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F1F3F5] flex-1 text-left"
+          className="flex items-center gap-1.5 text-[11px] font-semibold text-[#F1F3F5] flex-1 min-w-0 text-left"
         >
           {open ? (
             <ChevronDown className="w-3.5 h-3.5 text-[#636976] shrink-0" />
           ) : (
             <ChevronRight className="w-3.5 h-3.5 text-[#636976] shrink-0" />
           )}
-          <span>{title}</span>
+          <span className="truncate">{title}</span>
         </button>
         {rightSlot}
       </div>
-      {open && <div className="px-3 pb-3 pt-1 space-y-2.5">{children}</div>}
+      {open && <div className="pl-3 pr-2.5 pb-3 pt-1 space-y-2.5 min-w-0">{children}</div>}
     </div>
   );
 };
@@ -91,8 +91,8 @@ const ProSliderRow: React.FC<{
   onStart?: () => void;
   onChange: (v: number) => void;
 }> = ({ label, value, min, max, step = 0.01, display, onStart, onChange }) => (
-  <div className="grid grid-cols-[88px_1fr_52px] items-center gap-2">
-    <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap">{label}</span>
+  <div className="grid grid-cols-[80px_minmax(0,1fr)_48px] items-center gap-2 min-w-0">
+    <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap truncate">{label}</span>
     <input
       type="range"
       min={min}
@@ -101,9 +101,9 @@ const ProSliderRow: React.FC<{
       value={value}
       onPointerDown={onStart}
       onChange={(e) => onChange(Number(e.target.value))}
-      className="pro-slider"
+      className="pro-slider min-w-0"
     />
-    <span className="text-[10px] font-mono text-right text-[#F1F3F5] bg-carbon-900 border border-[var(--hairline)] rounded px-1.5 py-0.5 tabular-nums">
+    <span className="text-[10px] font-mono text-right text-[#F1F3F5] bg-carbon-900 border border-[var(--hairline)] rounded px-1.5 py-0.5 tabular-nums truncate">
       {display ?? (Number.isInteger(step) ? Math.round(value) : value.toFixed(2))}
     </span>
   </div>
@@ -378,7 +378,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
       )}
 
       {/* Inspector Body */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden sidebar-scroll">
         {inspectorTab === 'inspector' && clip && (
           <>
             {visualClip && (
@@ -627,26 +627,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   </p>
                 ) : (
                   <>
-                    <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                      <span className="text-[11px] text-[#9AA0AC]">Engine</span>
+                    <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                      <span className="text-[11px] text-[#9AA0AC] truncate">Engine</span>
                       <select
                         disabled={upscaling}
                         value={aiTask}
                         onChange={(e) => setAiTask(e.target.value as AiUpscaleTask)}
-                        className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                        className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                       >
-                        {ngxCaps?.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale (GPU AI)</option>}
-                        {ngxCaps?.dlssgAvailable && <option value="dlssg">DLSS Frame Gen (FPS)</option>}
-                        {ngxCaps?.nrAvailable && <option value="nr">DLSS 5 Neural Remaster</option>}
+                        {ngxCaps?.vsrAvailable && <option value="ngx_vsr">RTX VSR Upscale</option>}
+                        {ngxCaps?.dlssgAvailable && <option value="dlssg">DLSS Frame Gen</option>}
+                        {ngxCaps?.nrAvailable && <option value="nr">DLSS 5 Remaster</option>}
                         {ngxCaps?.vsrAvailable && ngxCaps?.dlssgAvailable && (
-                          <option value="combined_vsr_fps">RTX VSR + DLSS Frame Gen</option>
+                          <option value="combined_vsr_fps">VSR + Frame Gen</option>
                         )}
-                        <option value="studio_sharp">Studio Sharp (FFmpeg · Built-in)</option>
+                        <option value="studio_sharp">Studio Sharp (FFmpeg)</option>
                       </select>
                     </div>
 
-                    <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                      <span className="text-[11px] text-[#9AA0AC]">Placement</span>
+                    <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                      <span className="text-[11px] text-[#9AA0AC] truncate">Placement</span>
                       <div className="grid grid-cols-2 gap-1">
                         <button
                           type="button"
@@ -725,8 +725,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     )}
 
                     {(aiTask === 'dlssg' || aiTask === 'combined_vsr_fps') && (
-                      <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                        <span className="text-[11px] text-[#9AA0AC]">Target FPS</span>
+                      <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                        <span className="text-[11px] text-[#9AA0AC] truncate">Target FPS</span>
                         <div className="grid grid-cols-3 gap-1">
                           {[60, 90, 120].map((f) => (
                             <button
@@ -748,8 +748,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
 
                     {aiTask === 'nr' && (
                       <>
-                        <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                          <span className="text-[11px] text-[#9AA0AC]">Remaster</span>
+                        <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                          <span className="text-[11px] text-[#9AA0AC] truncate">Remaster</span>
                           <div className="grid grid-cols-2 gap-1">
                             {(['Natural', 'Cinematic'] as const).map((st) => (
                               <button
@@ -1090,15 +1090,15 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   </div>
                 }
               >
-                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                  <span className="text-[11px] text-[#9AA0AC]">Look Preset</span>
+                <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                  <span className="text-[11px] text-[#9AA0AC] truncate">Look</span>
                   <select
                     value={visualClip.color.look}
                     onChange={(e) => {
                       commitHistorySnapshot();
                       updateSelectedColor({ look: e.target.value as ColorLookId, enabled: true });
                     }}
-                    className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                    className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                   >
                     {LOOK_OPTIONS.map((o) => (
                       <option key={o.id} value={o.id}>
@@ -1186,8 +1186,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
               </Accordion>
 
               <Accordion title="Gradients & Vignette">
-                <div className="grid grid-cols-[88px_1fr] items-center gap-2">
-                  <span className="text-[11px] text-[#9AA0AC]">Gradient</span>
+                <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                  <span className="text-[11px] text-[#9AA0AC] truncate">Gradient</span>
                   <select
                     value={visualClip.color.gradientOverlay || 'none'}
                     onChange={(e) => {
@@ -1197,7 +1197,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         enabled: true,
                       });
                     }}
-                    className="h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
+                    className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                   >
                     {GRADIENT_OPTIONS.map((g) => (
                       <option key={g.id} value={g.id}>

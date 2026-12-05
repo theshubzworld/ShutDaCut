@@ -279,11 +279,11 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-3 gap-1 min-w-0">
             <select
               value={groqModel}
               onChange={(e) => setGroqModel(e.target.value as GroqWhisperModel)}
-              className="h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none"
+              className="w-full min-w-0 h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none truncate"
               title="Groq Whisper model (large-v3 is best for songs, Hindi, Punjabi, Hinglish)"
             >
               <option value="whisper-large-v3-turbo">v3-turbo</option>
@@ -293,7 +293,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
             <select
               value={groqLanguage}
               onChange={(e) => setGroqLanguage(e.target.value)}
-              className="h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] outline-none"
+              className="w-full min-w-0 h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] outline-none truncate"
               title="Spoken / sung language"
             >
               <option value="auto">Auto Lang</option>
@@ -309,7 +309,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
             <select
               value={wordsPerLine}
               onChange={(e) => setWordsPerLine(Number(e.target.value))}
-              className="h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none"
+              className="w-full min-w-0 h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none truncate"
               title="Max words per subtitle line on T1"
             >
               <option value={2}>2 w/line</option>

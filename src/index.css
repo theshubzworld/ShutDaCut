@@ -253,9 +253,19 @@ input[type='range'].pro-slider::-webkit-slider-thumb:hover {
 }
 
 /* Clean uniform scrollbars (no jagged white blocks) */
+select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+.sidebar-scroll {
+  scrollbar-gutter: stable;
+}
+
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
