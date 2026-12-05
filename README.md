@@ -148,13 +148,18 @@ ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API k
 
 ## ✨ Optional NVIDIA NGX AI Upscaler
 
-ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on every Windows PC (AMD, Intel, or NVIDIA).
+ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on **any** Windows PC (AMD, Intel, or NVIDIA — no extra download needed).
 
-If you have an **NVIDIA RTX GPU** and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–120fps`)**, and **DLSS 5 Neural Remaster**:
+If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVIDIA drivers) and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–120fps`)**, and **DLSS 5 Neural Remaster**:
 
+### Option A — 1-Click Install Inside ShutDaCut *(Recommended)*
 1. Select any video clip and open **Inspector → AI Upscale & Remaster**.
-2. Click **`Download & Install RTX NGX Pack`** — ShutDaCut downloads the standalone [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1) pack once into `%APPDATA%\shutdacut\engine\ngx` (survives all future app updates!) and unlocks RTX GPU upscaling immediately with zero restart.
-3. Prefer offline install? Download `ShutDaCut-NGX-Engine.zip` manually from [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1) and click **Import `.zip`** (or **Locate Folder** if you already have `engine/ngx` on disk).
+2. Click **`Download & Install RTX NGX Pack`** (~453 MB).
+3. ShutDaCut downloads and extracts the pack once into `%APPDATA%\shutdacut\engine\ngx` (persists across all future app updates!) and unlocks RTX GPU upscaling immediately with zero restart.
+
+### Option B — Offline / Download-Manager Install
+1. Download **[`ShutDaCut-NGX-Engine.zip` (452.7 MB)](https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip)** from [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1).
+2. Open **Inspector → AI Upscale & Remaster** in ShutDaCut and click **`Import .zip`** (or **`Locate Folder`** if you already have an extracted `engine/ngx` folder on disk).
 
 <sub>The optional NGX pack contains third-party NVIDIA NGX runtime binaries kept separate from the Apache-2.0 source repository and lightweight base installer.</sub>
 
@@ -164,7 +169,7 @@ If you have an **NVIDIA RTX GPU** and want **RTX VSR (`1×–4×`, TrueHDR)**, *
 
 - **100% Local Processing:** Media, proxies, waveforms, WebAudio DSP, silence removal, color grading, and FFmpeg/NVENC exports never leave your PC.
 - **No Telemetry, No Accounts:** Zero analytics, zero tracking beacons, zero login walls.
-- **Explicit Cloud Calls Only:** The only external request ShutDaCut ever makes is when you explicitly trigger Groq Whisper transcription with your own API key.
+- **Explicit Network Actions Only:** ShutDaCut only makes external requests when you explicitly click **Transcribe** (Groq Whisper with your own API key) or **Download & Install RTX NGX Pack** (fetches `ShutDaCut-NGX-Engine.zip` from GitHub Releases).
 
 ---
 
