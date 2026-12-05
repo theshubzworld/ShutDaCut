@@ -205,19 +205,80 @@ npm run icons
 
 ---
 
-## 🧩 More apps by Shubz World
+## 🤝 Contributing
 
-| App | What it does | Links |
-| :-- | :-- | :-- |
-| **Recordme** | Free Windows system-tray screen recorder, 5 ms freeze-frame snip, 13-tool Paint Studio & 65 ms offline OCR | [Website](https://theshubzworld.github.io/RecordME/) · [GitHub](https://github.com/theshubzworld/RecordME) |
-| **Owlio** | Free, 100% offline Windows voice typing across 100+ languages & Hinglish (local Whisper / Bodhan / Parakeet) | [Website](https://theshubzworld.github.io/OwliO/) · [GitHub](https://github.com/theshubzworld/OwliO) |
+Contributions are very welcome — whether that's new caption presets, timeline tools, FFmpeg export optimizations, or bug fixes.
+
+1. Fork the repo and branch from `main`:
+   ```powershell
+   git checkout -b feature/my-improvement
+   ```
+2. Make your change, then confirm it builds cleanly:
+   ```powershell
+   npm run build
+   ```
+3. Commit and open a Pull Request.
+
+Found a bug or have an idea? [Open an issue](https://github.com/theshubzworld/ShutDaCut/issues).
 
 ---
 
+## 🧩 More apps by Shubz World
+
+<table>
+  <tr>
+    <td align="center" width="52">
+      <a href="https://theshubzworld.github.io/SliceRing/">
+        <img src="docs/assets/slicering-icon-128.png" width="36" height="36" alt="SliceRing" />
+      </a>
+    </td>
+    <td>
+      <strong><a href="https://theshubzworld.github.io/SliceRing/">SliceRing</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/SliceRing/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/SliceRing">GitHub</a><br />
+      <sub>Hold <code>Space</code> on any file in Windows Explorer or Desktop for 35+ instant local actions — live exact-KB compression, visual trimmer, 600 DPI PDF to PNG &amp; one-click Undo.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="52">
+      <a href="https://theshubzworld.github.io/RecordME/">
+        <img src="docs/assets/recordme-icon-128.png" width="36" height="36" alt="Recordme" />
+      </a>
+    </td>
+    <td>
+      <strong><a href="https://theshubzworld.github.io/RecordME/">Recordme</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/RecordME/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/RecordME">GitHub</a><br />
+      <sub>Free Windows system-tray screen recorder, 5 ms freeze-frame snip with auto window snap, 13-tool Paint Studio, 65 ms offline OCR &amp; smart auto-zoom motion editor.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="52">
+      <a href="https://theshubzworld.github.io/OwliO/">
+        <img src="docs/assets/owlio-icon-128.png" width="36" height="36" alt="Owlio" />
+      </a>
+    </td>
+    <td>
+      <strong><a href="https://theshubzworld.github.io/OwliO/">Owlio</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/OwliO/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/OwliO">GitHub</a><br />
+      <sub>Free, 100% offline Windows voice typing across 100+ languages, 27 Indian languages &amp; Hinglish powered by local Whisper, Bodhan Flex &amp; Parakeet TDT.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📄 License
+
+Released under the **Apache License 2.0**. See [LICENSE](LICENSE) for the full terms.
+
+<br>
+
 <div align="center">
 
-Built by **Shubz World** · [theinstadna.com](https://theinstadna.com) · [@theshubzworld](https://github.com/theshubzworld) · [@theinstadna](https://instagram.com/theinstadna) · [@shubz.ai.labs](https://instagram.com/shubz.ai.labs) · [☕ Buy Me a Coffee](https://buymeacoffee.com/shubzworld)
+<img src="public/icons/shutdacut-48.png" width="44" height="44" alt="ShutDaCut icon">
 
-Licensed under the [Apache License 2.0](LICENSE).
+**ShutDaCut** · *Cut. Caption. Grade. Upscale.*
+
+<sub>Crafted for Windows with ❤️ by <a href="https://github.com/theshubzworld">Shubz World (@theshubzworld)</a> · <a href="https://theinstadna.com">theinstadna.com</a> · Instagram: <a href="https://instagram.com/theinstadna">@theinstadna</a> · <a href="https://instagram.com/shubz.ai.labs">@shubz.ai.labs</a></sub>
+
+<br><br>
+
+<a href="https://buymeacoffee.com/shubzworld"><img src="https://img.shields.io/badge/%E2%98%95%20Buy%20Me%20a%20Coffee-Support%20Shubz%20World-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=181920" alt="Buy Me a Coffee"></a>
 
 </div>
