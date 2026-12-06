@@ -785,8 +785,9 @@ export const PreviewStage: React.FC = () => {
                 }
               }
             } else if (vid.paused) {
-              // Starting fresh playback: snap tightly before play() so multi-track clips launch in sync
-              if (absDrift > 0.015 && !vid.seeking) {
+              // Starting fresh playback: only seek if > 120ms off (prevents infinite seek deadlock on slow seeks);
+              // smaller offsets are pulled into <20ms lock immediately by PLL once play() starts.
+              if (absDrift > 0.12 && !vid.seeking) {
                 try {
                   vid.currentTime = clampedSec;
                 } catch {
@@ -811,7 +812,7 @@ export const PreviewStage: React.FC = () => {
           if (Math.abs(vid.playbackRate - effectiveRate) > 0.008) {
             vid.playbackRate = effectiveRate;
           }
-          if (st.isPlaying && vid.paused && vid.readyState >= 2) vid.play().catch(() => {});
+          if (st.isPlaying && vid.paused && vid.readyState >= 2 && !vid.seeking) vid.play().catch(() => {});
           else if (!st.isPlaying && !vid.paused) vid.pause();
         } else {
           if (!vid.paused) vid.pause();
@@ -837,43 +838,64 @@ export const PreviewStage: React.FC = () => {
       for (const [poolKey, aud] of audioPoolRef.current.entries()) {
         const drive = activeAudByPool.get(poolKey);
         const hasWebAudio = audioNodesRef.current.has(poolKey);
-        if (drive && st.isPlaying) {
-          aud.muted = hasWebAudio ? false : drive.muted;
-          if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
-          else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain);
-
-          let effectiveRate = drive.targetRate;
-          if (aud.readyState >= 1) {
-            const clampedSec = Number.isFinite(aud.duration)
+        if (drive) {
+          const clampedSec =
+            aud.readyState >= 1 && Number.isFinite(aud.duration)
               ? Math.min(Math.max(0, aud.duration - 0.03), drive.expectedSrcSec)
               : drive.expectedSrcSec;
-            const signedDrift = clampedSec - aud.currentTime;
-            const absDrift = Math.abs(signedDrift);
-            if (aud.paused) {
-              if (absDrift > 0.015 && !aud.seeking) {
-                try {
-                  aud.currentTime = clampedSec;
-                } catch {
-                  // ignore
-                }
-              }
-            } else if (!aud.seeking) {
-              if (absDrift > 0.14) {
-                try {
-                  aud.currentTime = clampedSec;
-                } catch {
-                  // ignore
-                }
-              } else if (absDrift > 0.02) {
-                const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
-                effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
+          const signedDrift = clampedSec - aud.currentTime;
+          const absDrift = Math.abs(signedDrift);
+
+          if (!st.isPlaying) {
+            if (!aud.paused) aud.pause();
+            if (hasWebAudio) {
+              const chain = audioNodesRef.current.get(poolKey);
+              if (chain) chain.gain.gain.value = 0;
+            } else {
+              aud.muted = true;
+            }
+            // Keep paused audio pre-seeked to the playhead so hitting Play from anywhere starts immediately in sync!
+            if (aud.readyState >= 1 && absDrift > 0.04 && !aud.seeking) {
+              try {
+                aud.currentTime = clampedSec;
+              } catch {
+                // ignore
               }
             }
+          } else {
+            aud.muted = hasWebAudio ? false : drive.muted;
+            if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
+            else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain);
+
+            let effectiveRate = drive.targetRate;
+            if (aud.readyState >= 1) {
+              if (aud.paused) {
+                // Only seek before play() if > 120ms off — avoids 15ms seek-loop deadlock when starting from middle!
+                if (absDrift > 0.12 && !aud.seeking) {
+                  try {
+                    aud.currentTime = clampedSec;
+                  } catch {
+                    // ignore
+                  }
+                }
+              } else if (!aud.seeking) {
+                if (absDrift > 0.14) {
+                  try {
+                    aud.currentTime = clampedSec;
+                  } catch {
+                    // ignore
+                  }
+                } else if (absDrift > 0.02) {
+                  const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
+                  effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
+                }
+              }
+            }
+            if (Math.abs(aud.playbackRate - effectiveRate) > 0.008) {
+              aud.playbackRate = effectiveRate;
+            }
+            if (aud.paused && aud.readyState >= 2 && !aud.seeking) aud.play().catch(() => {});
           }
-          if (Math.abs(aud.playbackRate - effectiveRate) > 0.008) {
-            aud.playbackRate = effectiveRate;
-          }
-          if (aud.paused && aud.readyState >= 2) aud.play().catch(() => {});
         } else {
           if (!aud.paused) aud.pause();
           if (hasWebAudio) {
