@@ -12,26 +12,17 @@ import {
   Sticker,
   Wand2,
 } from 'lucide-react';
+import { TRANSITION_CATALOG } from '../../shared/transitions';
 import type {
   LocalEffectCategory,
   LocalEffectItem,
   LocalEffectsScanResult,
   SplitScreenPresetId,
-  TransitionTypeId,
 } from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
 
-const TRANSITION_ITEMS: Array<{ id: TransitionTypeId; label: string }> = [
-  { id: 'none', label: 'None' },
-  { id: 'fade', label: 'Fade In' },
-  { id: 'dissolve', label: 'Dissolve' },
-  { id: 'slideleft', label: 'Slide L' },
-  { id: 'slideright', label: 'Slide R' },
-  { id: 'wipeleft', label: 'Wipe L' },
-  { id: 'wiperight', label: 'Wipe R' },
-  { id: 'zoomin', label: 'Zoom In' },
-  { id: 'circleopen', label: 'Iris Open' },
-];
+const DISSOLVE_ITEMS = TRANSITION_CATALOG.filter((t) => t.group === 'dissolve');
+const MOTION_ITEMS = TRANSITION_CATALOG.filter((t) => t.group === 'motion');
 
 const SPLIT_PRESETS: Array<{ id: SplitScreenPresetId; label: string; desc: string }> = [
   { id: '2_side', label: '2-Up Side', desc: 'Left / Right' },
@@ -244,11 +235,11 @@ export const EffectsLibrary: React.FC = () => {
         </div>
       </div>
 
-      {/* BUILT-IN TRANSITIONS */}
+      {/* BUILT-IN TRANSITIONS & TRUE A→B DISSOLVES */}
       {section === 'transitions' && (
         <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-3">
           <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
-            Click any transition to apply it to the start of your selected clip (live 60fps preview + FFmpeg export).
+            True <strong>A→B cross-dissolves</strong> across adjacent cuts (live 60fps + 1:1 FFmpeg export + audio crossfade). Press <code className="text-[#F1F3F5]">Shift+D</code> for quick Cross Dissolve.
           </p>
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[10px]">
@@ -259,32 +250,81 @@ export const EffectsLibrary: React.FC = () => {
             </div>
             <input
               type="range"
-              min={200}
+              min={150}
               max={1800}
               step={50}
               value={transitionDurMs}
-              onChange={(e) => setTransitionDurMs(parseInt(e.target.value, 10))}
+              onChange={(e) => {
+                const nextDur = parseInt(e.target.value, 10);
+                setTransitionDurMs(nextDur);
+                if (selectedClip?.transitionIn && selectedClip.transitionIn.type !== 'none') {
+                  setSelectedClipTransition(selectedClip.transitionIn.type, nextDur);
+                }
+              }}
               className="pro-slider w-full"
             />
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {TRANSITION_ITEMS.map((tr) => {
-              const active = (selectedClip?.transitionIn?.type || 'none') === tr.id;
-              return (
-                <button
-                  key={tr.id}
-                  type="button"
-                  onClick={() => setSelectedClipTransition(tr.id, transitionDurMs)}
-                  className={`h-8 px-2 rounded border text-[11px] font-medium flex items-center justify-center transition-colors ${
-                    active
-                      ? 'bg-signal-500/20 border-signal-500 text-signal-500 font-semibold'
-                      : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5] hover:border-[var(--hairline-strong)]'
-                  }`}
-                >
-                  {tr.label}
-                </button>
-              );
-            })}
+
+          {selectedClip?.transitionIn && selectedClip.transitionIn.type !== 'none' && (
+            <button
+              type="button"
+              onClick={() => setSelectedClipTransition('none', transitionDurMs)}
+              className="w-full h-6 rounded border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[10px] font-semibold text-rose-400 transition-colors"
+            >
+              Remove Active Transition
+            </button>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+              Dissolves &amp; Dips
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {DISSOLVE_ITEMS.map((tr) => {
+                const active = (selectedClip?.transitionIn?.type || 'none') === tr.id;
+                return (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => setSelectedClipTransition(tr.id, transitionDurMs)}
+                    title={tr.desc}
+                    className={`h-8 px-1.5 rounded border text-[10px] font-medium flex items-center justify-center text-center transition-colors ${
+                      active
+                        ? 'bg-signal-500/20 border-signal-500 text-signal-500 font-semibold'
+                        : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5] hover:border-[var(--hairline-strong)]'
+                    }`}
+                  >
+                    <span className="truncate">{tr.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+              Wipes &amp; Motion
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {MOTION_ITEMS.map((tr) => {
+                const active = (selectedClip?.transitionIn?.type || 'none') === tr.id;
+                return (
+                  <button
+                    key={tr.id}
+                    type="button"
+                    onClick={() => setSelectedClipTransition(tr.id, transitionDurMs)}
+                    title={tr.desc}
+                    className={`h-8 px-1.5 rounded border text-[10px] font-medium flex items-center justify-center text-center transition-colors ${
+                      active
+                        ? 'bg-signal-500/20 border-signal-500 text-signal-500 font-semibold'
+                        : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5] hover:border-[var(--hairline-strong)]'
+                    }`}
+                  >
+                    <span className="truncate">{tr.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

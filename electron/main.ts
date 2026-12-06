@@ -4,11 +4,15 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type {
   AiUpscaleRequest,
+  AudioSyncRequest,
   ExportConfig,
   GroqTranscribeRequest,
   GroqTranslateRequest,
   ProjectPayload,
+  StabilizeVideoRequest,
 } from '../shared/types';
+import { syncAudioClipsOffset } from './audioSync';
+import { stabilizeVideoClip } from './videoStabilize';
 import { cancelActiveExport, runProjectExport } from './exporter';
 import {
   loadEffectsPackFolder,
@@ -255,6 +259,8 @@ function createWindow(): void {
 
 function registerIpc(): void {
   ipcMain.handle('sdc:capabilities', () => detectCapabilities());
+  ipcMain.handle('sdc:sync-audio-clips', (_ev, req: AudioSyncRequest) => syncAudioClipsOffset(req));
+  ipcMain.handle('sdc:stabilize-video', (_ev, req: StabilizeVideoRequest) => stabilizeVideoClip(req));
 
   ipcMain.handle('sdc:pick-media', async () => {
     if (!mainWindow) return [];

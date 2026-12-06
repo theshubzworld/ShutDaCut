@@ -28,16 +28,58 @@ export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom
 export type BlendModeId = 'normal' | 'screen' | 'add' | 'multiply' | 'overlay' | 'lighten';
 export type TransitionTypeId =
   | 'none'
+  | 'dissolve'
+  | 'film_dissolve'
+  | 'additive_dissolve'
+  | 'dip_black'
+  | 'dip_white'
   | 'fade'
   | 'wipeleft'
   | 'wiperight'
   | 'slideleft'
   | 'slideright'
   | 'zoomin'
-  | 'circleopen'
-  | 'dissolve';
+  | 'circleopen';
 export type SplitScreenPresetId = '2_side' | '2_stack' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
 export type LocalEffectCategory = 'lut' | 'overlay' | 'sticker' | 'audio';
+export type SpeedCurveId = 'none' | 'montage' | 'hero' | 'bullet' | 'jump_cut' | 'flash_in' | 'flash_out';
+export type VoiceChangerId = 'none' | 'deep' | 'chipmunk' | 'radio' | 'robot' | 'echo_hall' | 'lofi';
+export type ClipAnimationInId = 'none' | 'pop_in' | 'slide_up' | 'slide_down' | 'focus_pull' | 'spin_in';
+export type ClipAnimationOutId = 'none' | 'fade_out' | 'zoom_out' | 'slide_down' | 'blur_out';
+export type ClipAnimationComboId =
+  | 'none'
+  | 'ken_burns_in'
+  | 'ken_burns_out'
+  | 'pendulum'
+  | 'beat_pulse'
+  | 'handheld';
+
+export interface ClipVideoFx {
+  denoise?: boolean; // FFmpeg hqdn3d 3D video denoiser
+  deflicker?: boolean; // FFmpeg deflicker LED/timelapse flicker removal
+  blurBg?: boolean; // Live blurred video background fill (great for 16:9 inside 9:16!)
+  blurBgStrength?: number; // 0.2..1.0 (default 0.65)
+}
+
+export interface ClipAnimation {
+  inType?: ClipAnimationInId;
+  inDurMs?: number; // default 450ms
+  outType?: ClipAnimationOutId;
+  outDurMs?: number; // default 450ms
+  comboType?: ClipAnimationComboId;
+  comboIntensity?: number; // 0.2..1.0 (default 0.65)
+}
+
+export interface StabilizeVideoRequest {
+  filePath: string;
+  smoothing?: number; // 6..30 (default 12)
+}
+
+export interface StabilizeVideoResult {
+  ok: boolean;
+  asset?: MediaAsset;
+  error?: string;
+}
 
 export interface ClipTransition {
   type: TransitionTypeId;
@@ -190,6 +232,7 @@ export interface ClipAudioFx {
   eqTreble: number; // -12..12 dB (8kHz)
   denoiseStrength: number; // 0..1
   compressor: boolean;
+  voiceChanger?: VoiceChangerId;
 }
 
 export interface CaptionWord {
@@ -225,16 +268,20 @@ export interface TimelineClip {
   sourceStartMs: number;
   sourceDurationMs: number;
   speed: number;
+  speedCurve?: SpeedCurveId;
+  smoothSlowMo?: boolean;
   volume: number; // 0..2
   muted: boolean;
   disabled?: boolean; // Premiere-style Enable/Disable clip (E)
   audioDetached?: boolean; // Set when audio was extracted to an audio track
-  originalAssetId?: string; // Saved before AI Upscale so user can 1-click Revert to Original
-  aiEnhancedTag?: string; // e.g. 'VSR 2×', 'DLSS-FG 60fps', 'DLSS 5'
+  originalAssetId?: string; // Saved before AI Upscale / Stabilize so user can 1-click Revert
+  aiEnhancedTag?: string; // e.g. 'VSR 2×', 'DLSS-FG 60fps', 'DLSS 5', 'Stabilized'
   fadeInMs: number;
   fadeOutMs: number;
   voiceEnhance: boolean;
   audioFx: ClipAudioFx;
+  videoFx?: ClipVideoFx;
+  animation?: ClipAnimation;
   transform: ClipTransform;
   color: ClipColor;
   keyframes?: ClipKeyframes;
@@ -393,6 +440,24 @@ export interface SystemCapabilities {
   encoderLabel: string;
 }
 
+export interface AudioSyncClipSpec {
+  filePath: string;
+  sourceStartMs: number;
+  durationMs: number;
+}
+
+export interface AudioSyncRequest {
+  reference: AudioSyncClipSpec;
+  target: AudioSyncClipSpec;
+}
+
+export interface AudioSyncResult {
+  ok: boolean;
+  offsetMs: number;
+  confidence: number;
+  error?: string;
+}
+
 export interface SilenceRange {
   startMs: number;
   endMs: number;
@@ -459,6 +524,8 @@ export interface ShutDaCutBridge {
     filePath: string,
     options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
+  syncAudioClips: (req: AudioSyncRequest) => Promise<AudioSyncResult>;
+  stabilizeVideoClip: (req: StabilizeVideoRequest) => Promise<StabilizeVideoResult>;
   transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
   translateCaptionsGroq: (req: GroqTranslateRequest) => Promise<GroqTranslateResult>;
   getGroqKey: () => Promise<string>;

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
+import { buildSpeedCurveFfmpegSetpts } from '../shared/speedCurves';
+import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../shared/transitions';
 import type {
   AiUpscaleRequest,
   ClipColor,
@@ -419,8 +421,10 @@ export async function runProjectExport(
   for (let i = 0; i < visualClips.length; i++) {
     const clip = visualClips[i];
     const asset = assetMap.get(clip.assetId!)!;
+    const outTail = findOutgoingTransitionTail(clip, visualClips);
+    const effDurMs = clip.durationMs + (outTail ? outTail.durationMs : 0);
     if (clip.kind === 'image') {
-      args.push('-loop', '1', '-t', (clip.durationMs / 1000).toFixed(3), '-i', asset.filePath);
+      args.push('-loop', '1', '-t', (effDurMs / 1000).toFixed(3), '-i', asset.filePath);
     } else {
       // Force libvpx / libvpx-vp9 decoder for .webm clips so FFmpeg preserves alpha transparency (yuva420p)
       const ext = path.extname(asset.filePath).toLowerCase();
@@ -463,11 +467,31 @@ export async function runProjectExport(
   let currentVideoLabel = '0:v';
 
   visualInputs.forEach(({ clip, inputIdx, gradInputIdx }, idx) => {
+    const outTail = findOutgoingTransitionTail(clip, visualClips);
+    const hasPrevClip = Boolean(findAdjacentPrevClip(clip, visualClips));
+    const outTailSecNum = outTail ? outTail.durationMs / 1000 : 0;
+    const effDurMs = clip.durationMs + (outTail ? outTail.durationMs : 0);
     const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
-    const srcDur = ((clip.durationMs * clip.speed) / 1000).toFixed(3);
+    const srcDur = ((effDurMs * clip.speed) / 1000).toFixed(3);
     const tlStartNum = clip.timelineStartMs / 1000;
     const tlStart = tlStartNum.toFixed(3);
-    const tlEnd = ((clip.timelineStartMs + clip.durationMs) / 1000).toFixed(3);
+    const rawCutSecNum = (clip.timelineStartMs + clip.durationMs) / 1000;
+    let effectiveTlStartNum = tlStartNum;
+    let effectiveTlEndNum = (clip.timelineStartMs + effDurMs) / 1000;
+
+    const tr = clip.transitionIn;
+    const trDurSecNum =
+      tr && tr.type !== 'none' && tr.durationMs > 30
+        ? Math.min(clip.durationMs * 0.85, tr.durationMs) / 1000
+        : 0;
+    if (tr && trDurSecNum > 0.03 && hasPrevClip && (tr.type === 'dip_black' || tr.type === 'dip_white')) {
+      effectiveTlStartNum = tlStartNum + trDurSecNum * 0.5;
+    }
+    if (outTail && outTailSecNum > 0.03 && (outTail.type === 'dip_black' || outTail.type === 'dip_white')) {
+      effectiveTlEndNum = rawCutSecNum + outTailSecNum * 0.5;
+    }
+    const tlEnableStart = effectiveTlStartNum.toFixed(3);
+    const tlEnd = effectiveTlEndNum.toFixed(3);
 
     const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1);
     const effScaleX = clip.transform.boxScaleX ?? clip.transform.scale;
@@ -486,13 +510,41 @@ export async function runProjectExport(
         : `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`;
 
     const preChain: string[] = [];
+    const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none' && clip.kind === 'video');
     if (clip.kind === 'video') {
       preChain.push(`trim=start=${srcStart}:duration=${srcDur}`);
-      preChain.push(`setpts=(PTS-STARTPTS)/${clip.speed.toFixed(4)}+${tlStart}/TB`);
+      if (outTailSecNum > 0.03) {
+        // Hold last frame cleanly if source clip has no trailing handle (zero black flashes in cross-dissolve!)
+        preChain.push(`tpad=stop_mode=clone:stop_duration=${(outTailSecNum + 0.1).toFixed(3)}`);
+      }
+      if (hasSpeedCurve) {
+        const curveSetpts = buildSpeedCurveFfmpegSetpts(
+          clip.speedCurve!,
+          effDurMs / 1000,
+          clip.speed,
+          tlStartNum
+        );
+        preChain.push(`setpts='${curveSetpts}'`);
+      } else {
+        preChain.push(`setpts=(PTS-STARTPTS)/${clip.speed.toFixed(4)}+${tlStart}/TB`);
+      }
+      // Smooth Slow-Mo optical-flow motion interpolation when slowing below 1x or using speed ramps
+      if (clip.smoothSlowMo && (clip.speed < 0.98 || hasSpeedCurve)) {
+        preChain.push(`minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1`);
+      } else {
+        preChain.push(`fps=${fps}`);
+      }
     } else {
       preChain.push(`setpts=PTS-STARTPTS+${tlStart}/TB`);
+      preChain.push(`fps=${fps}`);
     }
-    preChain.push(`fps=${fps}`);
+    // Pro Video Cleanup (Reduce Image Noise / Remove Flicker)
+    if (clip.videoFx?.denoise && clip.kind === 'video') {
+      preChain.push('hqdn3d=3:2:4:3');
+    }
+    if (clip.videoFx?.deflicker && clip.kind === 'video') {
+      preChain.push('deflicker=mode=pm:size=5');
+    }
     // Optional crop before scaling
     const ct = Math.max(0, Math.min(0.45, clip.transform.cropTop || 0));
     const cb = Math.max(0, Math.min(0.45, clip.transform.cropBottom || 0));
@@ -548,23 +600,101 @@ export async function runProjectExport(
     if (clip.fadeInMs > 30) {
       postChain.push(`fade=t=in:st=${tlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
     }
-    const tr = clip.transitionIn;
-    const trDurSecNum = tr && tr.type !== 'none' && tr.durationMs > 30 ? Math.min(clip.durationMs * 0.8, tr.durationMs) / 1000 : 0;
-    if (
-      tr &&
-      trDurSecNum > 0.03 &&
-      (tr.type === 'fade' ||
-        tr.type === 'dissolve' ||
-        tr.type === 'zoomin' ||
-        tr.type === 'circleopen' ||
-        tr.type === 'wipeleft' ||
-        tr.type === 'wiperight')
-    ) {
-      postChain.push(`fade=t=in:st=${tlStart}:d=${trDurSecNum.toFixed(3)}:alpha=1`);
+    // Outgoing A→B tail transitions (Dip to Black, Dip to White, Additive Dissolve)
+    if (outTail && outTailSecNum > 0.03) {
+      const cutStr = rawCutSecNum.toFixed(3);
+      const halfStr = (outTailSecNum * 0.5).toFixed(3);
+      if (outTail.type === 'dip_black') {
+        postChain.push(`fade=t=out:st=${cutStr}:d=${halfStr}:color=black`);
+      } else if (outTail.type === 'dip_white') {
+        postChain.push(`fade=t=out:st=${cutStr}:d=${halfStr}:color=white`);
+      } else if (outTail.type === 'additive_dissolve') {
+        postChain.push(`fade=t=out:st=${cutStr}:d=${outTailSecNum.toFixed(3)}:alpha=1`);
+      }
+    }
+    // Incoming clip transitions (1:1 parity with Canvas2D live preview)
+    if (tr && trDurSecNum > 0.03) {
+      const trDurStr = trDurSecNum.toFixed(3);
+      const trEndStr = (tlStartNum + trDurSecNum).toFixed(3);
+      if (tr.type === 'fade' || tr.type === 'dissolve' || tr.type === 'film_dissolve' || tr.type === 'zoomin') {
+        postChain.push(`fade=t=in:st=${tlStart}:d=${trDurStr}:alpha=1`);
+      } else if (tr.type === 'additive_dissolve') {
+        postChain.push(`fade=t=in:st=${tlStart}:d=${trDurStr}:alpha=1`);
+        postChain.push(
+          `eq=brightness='if(lt(t,${trEndStr}),0.22*sin(PI*(t-${tlStart})/${trDurStr}),0)':eval=frame`
+        );
+      } else if (tr.type === 'dip_black') {
+        const dStart = hasPrevClip ? (tlStartNum + trDurSecNum * 0.5).toFixed(3) : tlStart;
+        const dDur = hasPrevClip ? (trDurSecNum * 0.5).toFixed(3) : trDurStr;
+        postChain.push(`fade=t=in:st=${dStart}:d=${dDur}:color=black`);
+      } else if (tr.type === 'dip_white') {
+        const dStart = hasPrevClip ? (tlStartNum + trDurSecNum * 0.5).toFixed(3) : tlStart;
+        const dDur = hasPrevClip ? (trDurSecNum * 0.5).toFixed(3) : trDurStr;
+        postChain.push(`fade=t=in:st=${dStart}:d=${dDur}:color=white`);
+      } else if (tr.type === 'wipeleft') {
+        postChain.push(
+          `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(T,${trEndStr}),if(lte(X,W*(T-${tlStart})/${trDurStr}),alpha(X,Y),0),alpha(X,Y))'`
+        );
+      } else if (tr.type === 'wiperight') {
+        postChain.push(
+          `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(T,${trEndStr}),if(gte(X,W*(1-(T-${tlStart})/${trDurStr})),alpha(X,Y),0),alpha(X,Y))'`
+        );
+      } else if (tr.type === 'circleopen') {
+        postChain.push(
+          `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(T,${trEndStr}),if(lte(hypot(X-W/2,Y-H/2),hypot(W,H)*0.55*(T-${tlStart})/${trDurStr}),alpha(X,Y),0),alpha(X,Y))'`
+        );
+      }
     }
     if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
       const fOutStart = ((clip.timelineStartMs + clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
       postChain.push(`fade=t=out:st=${fOutStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:alpha=1`);
+    }
+
+    // Clip Animations (In / Out / Combo) — 1:1 export parity with Canvas2D live preview
+    const anim = clip.animation;
+    const animInDur = anim?.inType && anim.inType !== 'none' ? Math.max(0.12, Math.min((clip.durationMs / 1000) * 0.6, (anim.inDurMs ?? 450) / 1000)) : 0;
+    const animOutDur = anim?.outType && anim.outType !== 'none' ? Math.max(0.12, Math.min((clip.durationMs / 1000) * 0.6, (anim.outDurMs ?? 450) / 1000)) : 0;
+    const animOutStartNum = Math.max(tlStartNum, (clip.timelineStartMs + clip.durationMs) / 1000 - animOutDur);
+    if (anim?.inType && anim.inType !== 'none' && animInDur > 0.05) {
+      if (anim.inType === 'pop_in' || anim.inType === 'slide_up' || anim.inType === 'slide_down' || anim.inType === 'spin_in') {
+        postChain.push(`fade=t=in:st=${tlStart}:d=${(animInDur * 0.55).toFixed(3)}:alpha=1`);
+      } else if (anim.inType === 'focus_pull') {
+        const endIn = (tlStartNum + animInDur).toFixed(3);
+        postChain.push(`fade=t=in:st=${tlStart}:d=${(animInDur * 0.6).toFixed(3)}:alpha=1`);
+        postChain.push(`gblur=sigma=8:enable='between(t,${tlStart},${endIn})'`);
+      }
+      if (anim.inType === 'spin_in') {
+        const endIn = (tlStartNum + animInDur).toFixed(3);
+        postChain.push(
+          `rotate='if(lt(t,${endIn}),-0.48*(1-(t-${tlStart})/${animInDur.toFixed(3)}),0)':c=none:ow=rotw(0):oh=roth(0)`
+        );
+      }
+    }
+    if (anim?.outType && anim.outType !== 'none' && animOutDur > 0.05) {
+      postChain.push(`fade=t=out:st=${animOutStartNum.toFixed(3)}:d=${animOutDur.toFixed(3)}:alpha=1`);
+      if (anim.outType === 'blur_out') {
+        postChain.push(`gblur=sigma=9:enable='gte(t,${animOutStartNum.toFixed(3)})'`);
+      }
+    }
+    if (anim?.comboType && anim.comboType !== 'none') {
+      const k = Math.max(0.15, Math.min(1, anim.comboIntensity ?? 0.65));
+      if (anim.comboType === 'pendulum') {
+        const amp = (0.095 * k).toFixed(4);
+        postChain.push(`rotate='${amp}*sin((t-${tlStart})*2.4)':c=none:ow=rotw(0):oh=roth(0)`);
+      } else if (anim.comboType === 'handheld') {
+        const amp = (0.024 * k).toFixed(4);
+        postChain.push(`rotate='${amp}*sin((t-${tlStart})*1.1)':c=none:ow=rotw(0):oh=roth(0)`);
+      } else if (anim.comboType === 'ken_burns_in' || anim.comboType === 'ken_burns_out') {
+        const durSec = Math.max(0.1, clip.durationMs / 1000).toFixed(3);
+        const zAmt = (0.2 * k).toFixed(3);
+        const zExpr =
+          anim.comboType === 'ken_burns_in'
+            ? `1+${zAmt}*min(1,max(0,(t-${tlStart})/${durSec}))`
+            : `1+${zAmt}*(1-min(1,max(0,(t-${tlStart})/${durSec})))`;
+        postChain.push(
+          `scale=w='max(2,trunc(iw*(${zExpr})/2)*2)':h='max(2,trunc(ih*(${zExpr})/2)*2)':eval=frame`
+        );
+      }
     }
 
     const clipLabel = `vc${idx}`;
@@ -638,11 +768,44 @@ export async function runProjectExport(
       ? `(W-w)/2+(${xKfExpr})${slideTerm}`
       : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})${slideTerm}`;
     const oxExpr = xKfExpr || slideTerm ? `'${baseOxInner}'` : baseOxInner;
-    const oyExpr = yKfExpr ? `'(H-h)/2+(${yKfExpr})'` : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})`;
+    let animSlideYTerm = '';
+    if (anim?.inType === 'slide_up' && animInDur > 0.05) {
+      const endIn = (tlStartNum + animInDur).toFixed(3);
+      animSlideYTerm += `+if(lt(t,${endIn}),H*0.28*(1-(t-${tlStart})/${animInDur.toFixed(3)}),0)`;
+    } else if (anim?.inType === 'slide_down' && animInDur > 0.05) {
+      const endIn = (tlStartNum + animInDur).toFixed(3);
+      animSlideYTerm += `-if(lt(t,${endIn}),H*0.28*(1-(t-${tlStart})/${animInDur.toFixed(3)}),0)`;
+    }
+    if (anim?.outType === 'slide_down' && animOutDur > 0.05) {
+      const stOut = animOutStartNum.toFixed(3);
+      animSlideYTerm += `+if(gt(t,${stOut}),H*0.30*((t-${stOut})/${animOutDur.toFixed(3)}),0)`;
+    }
+    const baseOyInner = yKfExpr
+      ? `(H-h)/2+(${yKfExpr})${animSlideYTerm}`
+      : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})${animSlideYTerm}`;
+    const oyExpr = yKfExpr || animSlideYTerm ? `'${baseOyInner}'` : baseOyInner;
     const nextBase = `vb${idx}`;
     const ffBlend = ffmpegBlendMode(clip.transform.blendMode);
 
-    if (ffBlend) {
+    // Optional Blurred Video Background Fill (drawn full-canvas edge-to-edge right underneath foreground clip)
+    if (clip.videoFx?.blurBg) {
+      const bgSigma = Math.max(8, Math.round((clip.videoFx.blurBgStrength ?? 0.65) * 28));
+      const bgSrc = `vbgsrc${idx}`;
+      const fgSrc = `vfgsrc${idx}`;
+      const bgProc = `vbgproc${idx}`;
+      const withBg = `vwithbg${idx}`;
+      filterParts.push(`[${clipLabel}]split=2[${bgSrc}][${fgSrc}]`);
+      filterParts.push(
+        `[${bgSrc}]scale=${outW}:${outH}:force_original_aspect_ratio=increase,crop=${outW}:${outH},gblur=sigma=${bgSigma},eq=brightness=-0.08:saturation=1.1[${bgProc}]`
+      );
+      filterParts.push(
+        `[${currentVideoLabel}][${bgProc}]overlay=0:0:eof_action=pass:enable='between(t,${tlEnableStart},${tlEnd})'[${withBg}]`
+      );
+      currentVideoLabel = withBg;
+      filterParts.push(
+        `[${currentVideoLabel}][${fgSrc}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlEnableStart},${tlEnd})'[${nextBase}]`
+      );
+    } else if (ffBlend) {
       // Composite onto an outW×outH mathematically neutral frame so blend is a no-op outside the clip bounds:
       // screen/addition/lighten -> black, multiply -> white, overlay -> neutral 50% gray
       const blkLabel = `vblk${idx}`;
@@ -655,15 +818,15 @@ export async function runProjectExport(
         `color=c=${neutralBg}:s=${outW}x${outH}:r=${fps}:d=${totalSec.toFixed(3)},format=rgb24[${blkLabel}]`
       );
       filterParts.push(
-        `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})',format=rgb24[${layLabel}]`
+        `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlEnableStart},${tlEnd})',format=rgb24[${layLabel}]`
       );
       filterParts.push(`[${currentVideoLabel}]format=rgb24[${baseRgbLabel}]`);
       filterParts.push(
-        `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${blendOp}:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+        `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${blendOp}:enable='between(t,${tlEnableStart},${tlEnd})'[${nextBase}]`
       );
     } else {
       filterParts.push(
-        `[${currentVideoLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+        `[${currentVideoLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlEnableStart},${tlEnd})'[${nextBase}]`
       );
     }
     currentVideoLabel = nextBase;
@@ -690,8 +853,18 @@ export async function runProjectExport(
   if (audioInputs.length > 0) {
     const mixedLabels: string[] = [];
     audioInputs.forEach(({ clip, inputIdx }, idx) => {
+      const aOutTailRaw = findOutgoingTransitionTail(clip, visualClips);
+      const bladeSeamOut = Boolean(aOutTailRaw && isContinuousBladeSeam(clip, aOutTailRaw.nextClip));
+      const aOutTail = bladeSeamOut ? null : aOutTailRaw;
+      const aPrevClip =
+        clip.transitionIn && clip.transitionIn.type !== 'none'
+          ? findAdjacentPrevClip(clip, visualClips)
+          : null;
+      const bladeSeamIn = Boolean(aPrevClip && isContinuousBladeSeam(aPrevClip, clip));
+
+      const aEffDurMs = clip.durationMs + (aOutTail ? aOutTail.durationMs : 0);
       const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
-      const srcDur = ((clip.durationMs * clip.speed) / 1000).toFixed(3);
+      const srcDur = ((aEffDurMs * clip.speed) / 1000).toFixed(3);
       const delayMs = Math.max(0, Math.round(clip.timelineStartMs));
       const aChain: string[] = [
         `atrim=start=${srcStart}:duration=${srcDur}`,
@@ -699,6 +872,21 @@ export async function runProjectExport(
       ];
       if (Math.abs(clip.speed - 1) > 0.01) {
         aChain.push(buildAtempoChain(clip.speed));
+      }
+      // Voice Changer Presets (100% local FFmpeg pitch/EQ/echo DSP)
+      const vc = clip.audioFx?.voiceChanger || 'none';
+      if (vc === 'deep') {
+        aChain.push('asetrate=44100*0.78', 'aresample=44100', buildAtempoChain(1 / 0.78));
+      } else if (vc === 'chipmunk') {
+        aChain.push('asetrate=44100*1.38', 'aresample=44100', buildAtempoChain(1 / 1.38));
+      } else if (vc === 'radio') {
+        aChain.push('highpass=f=380', 'lowpass=f=2800', 'acompressor=threshold=-20dB:ratio=5:attack=4:release=60:makeup=4dB');
+      } else if (vc === 'robot') {
+        aChain.push('aecho=0.8:0.88:18:0.55', 'equalizer=f=900:t=q:w=2.0:g=6');
+      } else if (vc === 'echo_hall') {
+        aChain.push('aecho=0.8:0.85:220|440:0.42|0.22');
+      } else if (vc === 'lofi') {
+        aChain.push('lowpass=f=2200', 'equalizer=f=120:t=q:w=1.2:g=4');
       }
       if (clip.voiceEnhance || (config.audioVoicePolish && clip.trackId === 'track-a1')) {
         aChain.push('highpass=f=80', 'afftdn=nf=-22', 'speechnorm=e=12:r=0.0002:l=1');
@@ -727,6 +915,15 @@ export async function runProjectExport(
       }
       if (clip.fadeInMs > 30) {
         aChain.push(`afade=t=in:st=0:d=${(clip.fadeInMs / 1000).toFixed(3)}`);
+      }
+      if (!bladeSeamIn && clip.transitionIn && clip.transitionIn.type !== 'none' && clip.transitionIn.durationMs > 30) {
+        const atrDur = (Math.min(clip.durationMs * 0.85, clip.transitionIn.durationMs) / 1000).toFixed(3);
+        aChain.push(`afade=t=in:st=0:d=${atrDur}:curve=hsin`);
+      }
+      if (aOutTail && aOutTail.durationMs > 30) {
+        const aCutStart = (clip.durationMs / 1000).toFixed(3);
+        const aTailDur = (aOutTail.durationMs / 1000).toFixed(3);
+        aChain.push(`afade=t=out:st=${aCutStart}:d=${aTailDur}:curve=hsin`);
       }
       if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
         const outStart = ((clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);

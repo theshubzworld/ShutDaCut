@@ -50,11 +50,12 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 | You want to… | Shortcut / Tool | What happens |
 | :-- | :-: | :-- |
-| ✂️ Split, ripple-trim or slip/slide | `B` / `Q` / `W` / `Y` | Precision blade cuts, ripple trims, and Slip/Slide edits (`Shift+Y` / `Alt+Drag`) at 60fps. |
+| ✂️ Split, ripple-trim, dissolve or slip/slide | `B` / `Q` / `W` / `Y` / `Shift+D` | Zero-glitch blade cuts, true A→B Cross Dissolves, 1-frame stepping (`←`/`→`), and edge auto-scroll. |
+| ⚡ Speed curves, animations & cleanup | **Inspector → Video** | 6 Speed Curves + Smooth Slow-Mo, 15 In/Out/Combo animations, Blurred Bg, De-Noise, De-Flicker & 2-Pass Stabilize. |
 | ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 FFmpeg export. |
 | 🎨 Grade with 3D `.CUBE` LUTs or Match | **Color Tab** | Load any `.CUBE` 3D LUT, auto-match colors from a reference image, or drag the Before/After wipe. |
-| ✨ Stack overlays, stickers & custom fonts | **Media \| Effects** | Link any local asset pack (`.cube`, `.mp4`, alpha `.webm`, `.mp3`, `.ttf`) + 8 transitions & split-screen. |
-| 🎙️ Transcribe & translate captions | **Script → Groq** | Word-synced karaoke lyrics (EN / HI / Hinglish) + 1-click AI translation into 10 languages + custom fonts. |
+| ✨ Stack overlays, stickers & custom fonts | **Media \| Effects** | Link any local asset pack (`.cube`, `.mp4`, alpha `.webm`, `.mp3`, `.ttf`) + 13 transitions & split-screen. |
+| 🎙️ Sync audio, Voice FX & translate captions | **Timeline / Audio / Script** | 1-click Audio Waveform Sync, 6 Voice Changers, multi-track `T1/T2/T3` karaoke + 10-language AI translation. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
 | 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
@@ -64,10 +65,11 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | :-- | :-: | :-: | :-: |
 | Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
 | Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
-| 60fps multi-track timeline + Keyframing + NVENC | ✅ Local FFmpeg + NVENC | ✅ | ✅ |
+| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Local FFmpeg + NVENC | 🔒 Pro curves | ✅ |
+| 1-Click Audio Waveform Sync & 2-Pass Video Stabilize | ✅ Built-in (`vidstab`) | 🔒 Pro | ✅ |
 | 3D `.CUBE` LUTs, Blend Modes & Local Asset Packs | ✅ + Custom `.TTF`/`.OTF` Fonts | 🔒 Pro | ✅ |
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
-| Live WebAudio 3-Band EQ, Auto-Fit Music & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
+| Live WebAudio 3-Band EQ, Voice Changer & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
 | Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
 | Cozy Studio Themes & Universal Workspace | ✅ **4 themes** + 1-click folder | ❌ | ❌ |
 
@@ -84,11 +86,17 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 ## 🧰 Features
 
-### 🎬 60fps Multi-Track Timeline, Keyframing & Pro Multi-Select
-- **5 Dedicated Tracks:** `V2 Overlay`, `V1 Main`, `T1 Captions & Titles`, `A1 Voice`, and `A2 Music` with live waveforms and a zero-rerender `playheadClock` engine.
-- **Full Keyframing (Preview + FFmpeg Export Parity):** Animate `Scale`, `Pos X`, `Pos Y`, `Rotation`, `Opacity`, and `Volume` with Inspector diamond toggles, prev/next keyframe jump, auto-keyframing on slider drag, and clickable golden timeline diamonds (`◆`).
-- **Marquee & Multi-Clip Workflow:** `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, Exact Duration control (with optional ripple shift), and batch Inspector styling.
-- **Premiere Editing Tools:** Select (`V`), Blade (`B`/`C`), **Slip / Slide (`Y` or `Alt+Drag` / `Shift+Y`)**, Ripple Trim (`Q`/`W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame (2s), Monitor Snapshot PNG, smooth logarithmic zoom, and Auto-Scroll Follow Playhead.
+### 🎬 60fps Multi-Track Timeline, Frame Zoom, Auto-Scroll & Pro Multi-Select
+- **Dynamic Multi-Track Stacking (`+V/-V`, `+T/-T`, `+A/-A`):** Stack unlimited video (`V1`, `V2`, `V3`…), caption/title (`T1`, `T2`, `T3`…), and audio (`A1`, `A2`, `A3`…) tracks — or simply drag any clip up/down past the boundary to auto-spawn a new track.
+- **Premiere-Grade Frame Inspection & Edge Auto-Scroll:** Deep zoom up to `1400 px/sec` with an adaptive SMPTE `MM:SS:FF` frame ruler, 1-frame playhead highlight bar, instant `←` / `→` (1-frame) and `Shift + ←` / `→` (5-frame) stepping, high-res zoomed filmstrips, and continuous Premiere-style edge auto-scroll while scrubbing or dragging clips.
+- **Zero-Glitch Blade Cuts & True A→B Transitions:** Continuous blade-split clips share a single live decoder (zero spin-up audio lag or echo across cuts on stacked tracks), and cut seams support 13 true A→B transitions (`Cross Dissolve`, `Film Dissolve`, `Additive Dissolve`, `Dip to Black/White`, `Push`, `Wipe`, `Zoom`, `Iris Open`) via clickable seam pills or `Shift+D`.
+- **Full Keyframing & On-Screen Direct Transform:** Animate `Scale`, `Pos X/Y`, `Rotation`, `Opacity`, and `Volume` with golden timeline diamonds (`◆`), drag all 4 corners + 4 middle edge handles right on the Cinema Monitor, and toggle smart `Fit` / `Fill` aspect handling.
+- **Marquee & Premiere Editing Tools:** `Ctrl+Click` / `Shift+Click` / drag marquee selection, Select (`V`), Blade (`B`/`C`), **Slip / Slide (`Y` or `Alt+Drag` / `Shift+Y`)**, Ripple Trim (`Q`/`W`), Copy/Cut/Paste, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), Freeze Frame (2s), and Monitor Snapshot PNG.
+
+### ⚡ Speed Curves, Smooth Slow-Mo, Animations & Video Cleanup
+- **Speed Curves (Speed Ramps) + Smooth Slow-Mo:** Switch between Normal speed (with **Sync Captions & Lyrics** toggle so lyrics stay locked when speeding up/down!) and 6 Speed Curve presets (`Montage`, `Hero`, `Bullet`, `Jump Cut`, `Flash In`, `Flash Out`) plus optical-flow **Smooth Slow-Mo** (`minterpolate`) on export.
+- **15 Clip & Caption Animations (`In / Out / Combo`):** Live 60fps preview + 1:1 FFmpeg export for **In** (`Pop In`, `Slide Up/Down`, `Focus Pull`, `Spin In`), **Out** (`Fade Out`, `Zoom Out`, `Slide Out`, `Blur Out`), and **Combo** (`Slow Zoom In/Out`, `Pendulum Sway`, `Beat Pulse`, `Handheld Drift`).
+- **Blurred Video Background, De-Noise, De-Flicker & 2-Pass Stabilize:** 1-click **Blurred Video Background** behind vertical/letterboxed footage, **Reduce Image Noise** (`hqdn3d`), **Remove Flicker** (`deflicker`), and Hollywood **2-Pass Video Stabilization** (`vidstabdetect` → `vidstabtransform`) saved cleanly into your workspace.
 
 ### 🎨 1:1 WYSIWYG Color Grading, 3D `.CUBE` LUTs, AI Color Palette & Split-Wipe Compare
 - **Universal 3D `.CUBE` LUT Engine:** Load any standard `.CUBE` 3D LUT file with real-time trilinear preview, adjustable intensity, and exact 1:1 FFmpeg `lut3d` export parity.
@@ -98,10 +106,10 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
 - **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
 
-### 🎙️ Live WebAudio Mixing, Auto-Fit Music & Cut Da Silence
-- **Real-Time Audio Chain:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, keyframed Volume automation, and a zero-rerender Stereo VU Meter.
-- **Audio Stretch / Auto-Fit Music:** 1-click `Trim / Loop Fit` or `Stretch to Fit` snaps BGM tracks (`A2`) cleanly to the final visual frame with a smooth fade-out.
-- **Cut Da Silence:** Local WebAudio dead-air detector strips pauses out of talking-head clips in one click.
+### 🎙️ Live WebAudio Mixing, Voice Changer, Waveform Sync & Cut Da Silence
+- **1-Click Audio Waveform Sync:** Select 2+ clips recorded to the same song or multi-cam audio and click **Sync Audio** — local FFT cross-correlation aligns them to the exact millisecond (`0 ms` accuracy) automatically.
+- **6 Live Voice Changer Presets:** `Deep Voice`, `High / Chipmunk`, `Radio / Megaphone`, `Robot`, `Echo Hall`, and `Lo-Fi Warm` — heard live via WebAudio DSP and exported 1:1 via FFmpeg.
+- **Real-Time Audio Chain & Auto-Fit Music:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, keyframed Volume automation, Stereo VU Meter, 1-click `Trim / Loop Fit` or `Stretch to Fit` BGM, and **Cut Da Silence** dead-air remover.
 
 ### 💬 Groq Whisper Captions, Karaoke & AI Translation
 - **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
@@ -133,6 +141,9 @@ Switch instantly from the Top Bar palette button (persisted in `localStorage`). 
 | Shortcut | Action |
 | :-- | :-- |
 | `Space` | Play / Pause 60fps preview |
+| `←` / `→` (`Shift + ←` / `→`) | Step 1 Frame / 5 Frames Back or Forward |
+| `=` / `-` | Zoom Timeline In / Out (up to 1400 px/sec frame view) |
+| `Shift+D` | Add Default Cross Dissolve at Cut Seam |
 | `V` / `B` (or `C`) / `Y` | Selection / Blade Split / Slip & Slide Tool (`Shift+Y` or `Alt+Drag`) |
 | `Q` / `W` | Ripple Trim Clip Start / End to Playhead |
 | `E` | Enable / Disable Selected Clip(s) |

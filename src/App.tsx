@@ -80,6 +80,12 @@ export default function App() {
       } else if (key === 'z' && e.shiftKey && !ctrl) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('shutdacut:fit-timeline'));
+      } else if ((e.key === '=' || e.key === '+') && !ctrl) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('shutdacut:zoom-timeline', { detail: 1.35 }));
+      } else if (e.key === '-' && !ctrl) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('shutdacut:zoom-timeline', { detail: 1 / 1.35 }));
       } else if (key === 'c' && !ctrl) {
         e.preventDefault();
         s.splitAtPlayhead();
@@ -144,6 +150,13 @@ export default function App() {
       } else if (ctrl && key === 'y') {
         e.preventDefault();
         s.redo();
+      } else if (key === 'd' && e.shiftKey && !ctrl) {
+        e.preventDefault();
+        const cur = s.clips.find((c) => c.id === s.selectedClipId);
+        if (cur && (cur.kind === 'video' || cur.kind === 'image')) {
+          const hasTr = Boolean(cur.transitionIn && cur.transitionIn.type !== 'none');
+          s.setSelectedClipTransition(hasTr ? 'none' : 'dissolve', 500);
+        }
       } else if (ctrl && key === 'd') {
         e.preventDefault();
         s.duplicateSelectedClip();
@@ -196,10 +209,12 @@ export default function App() {
         s.setPlayheadMs(s.getTimelineDurationMs());
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        s.setPlayheadMs(Math.max(0, getPlayheadMs() - (e.shiftKey ? 1000 : Math.round(1000 / 30))));
+        const frameMs = 1000 / Math.max(1, s.fps || 30);
+        s.setPlayheadMs(Math.max(0, getPlayheadMs() - (e.shiftKey ? frameMs * 5 : frameMs)));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        s.setPlayheadMs(getPlayheadMs() + (e.shiftKey ? 1000 : Math.round(1000 / 30)));
+        const frameMs = 1000 / Math.max(1, s.fps || 30);
+        s.setPlayheadMs(getPlayheadMs() + (e.shiftKey ? frameMs * 5 : frameMs));
       } else if (key === 'k') {
         s.setIsPlaying(false);
         s.setPlaybackRate(1);

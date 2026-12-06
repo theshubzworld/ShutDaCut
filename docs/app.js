@@ -1,6 +1,6 @@
 (() => {
   const REPO = 'theshubzworld/ShutDaCut';
-  const FALLBACK_VERSION = 'v0.3.3';
+  const FALLBACK_VERSION = 'v0.4.0';
 
   // 1. 4-Theme Studio Switcher (Warm Paper, Matcha Cream, Carbon Dark, Midnight Espresso)
   const THEMES = [
@@ -226,11 +226,11 @@
   // 6. Tabbed Keyboard Shortcuts
   const SHORTCUTS = {
     edit: [
-      { action: 'Play / Pause 60fps Preview', sub: 'Hardware-locked zero-rerender playhead clock', keys: ['Space'] },
-      { action: 'Select · Blade · Slip/Slide Tool', sub: 'Switch between pointer, razor cuts & Slip/Slide (Shift+Y / Alt+Drag)', keys: ['V', 'B', 'Y'] },
+      { action: 'Play / Pause · 1-Frame Step', sub: 'Space to play; ← / → (or Shift+Arrows for 5 frames) to step exact frames', keys: ['Space', '← / →'] },
+      { action: 'Select · Blade · Slip/Slide Tool', sub: 'Zero-glitch blade cuts, pointer & Slip/Slide (Shift+Y / Alt+Drag)', keys: ['V', 'B', 'Y'] },
+      { action: 'Add Cross Dissolve at Cut Seam', sub: 'Apply true A→B dissolve between adjacent clips in one keypress', keys: ['Shift', 'D'] },
       { action: 'Ripple Trim Clip Start / End', sub: 'Instant Premiere-style Q/W trim straight to playhead', keys: ['Q', 'W'] },
-      { action: 'Save In-Place / Save Project As…', sub: 'Saves directly into your Universal ShutDaCut Workspace', keys: ['Ctrl', 'S'] },
-      { action: 'Copy · Cut · Paste at Playhead', sub: 'Duplicate or move clips accurately across tracks', keys: ['Ctrl', 'C / X / V'] },
+      { action: 'Zoom Timeline In / Out', sub: 'Smooth zoom up to 1400 px/sec SMPTE frame ruler with edge auto-scroll', keys: ['=', '-'] },
       { action: 'Undo / Redo Timeline History', sub: 'Full multi-step undo stack for every edit', keys: ['Ctrl', 'Z / Y'] },
     ],
     select: [

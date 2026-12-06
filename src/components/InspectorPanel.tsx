@@ -22,11 +22,18 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  ANIMATION_COMBO_CATALOG,
+  ANIMATION_IN_CATALOG,
+  ANIMATION_OUT_CATALOG,
+  VOICE_CHANGER_CATALOG,
+} from '../../shared/animations';
+import {
   evaluateClipTransform,
   evaluateClipVolume,
   getKeyframeAtTime,
   hasAnyKeyframes,
 } from '../../shared/keyframes';
+import { SPEED_CURVE_PRESETS } from '../../shared/speedCurves';
 import {
   DEFAULT_AUDIO_FX,
   DEFAULT_COLOR,
@@ -44,6 +51,7 @@ import {
   type TimelineClip,
   type TransitionTypeId,
   type UpscaleCapabilities,
+  type VoiceChangerId,
 } from '../../shared/types';
 import {
   analyzeDrawableColorStats,
@@ -54,6 +62,7 @@ import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { detectSilenceRanges } from '../engine/silenceCut';
 import {
   CAPTION_PRESETS,
+  getCaptionStyleLook,
   useEditorStore,
   type InspectorTabId,
 } from '../store/editorStore';
@@ -242,10 +251,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     setInspectorTab,
     beforeAfterEnabled,
     setBeforeAfterEnabled,
+    syncCaptionsWithSpeed,
+    setSyncCaptionsWithSpeed,
     updateSelectedClips,
     updateSelectedTransform,
     updateSelectedColor,
     updateSelectedAudioFx,
+    updateSelectedVideoFx,
+    updateSelectedAnimation,
     updateClipTextStyle,
     updateSelectedTextStyle,
     extractAudioFromClips,
@@ -277,6 +290,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [colorMatchStrength, setColorMatchStrength] = useState(0.85);
   const [matchedSwatches, setMatchedSwatches] = useState<string[]>([]);
   const [packFonts, setPackFonts] = useState<LocalFontItem[]>([]);
+  const [speedTab, setSpeedTab] = useState<'normal' | 'curve'>('normal');
+  const [animTab, setAnimTab] = useState<'in' | 'out' | 'combo'>('in');
+  const [stabilizing, setStabilizing] = useState(false);
   const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -565,13 +581,27 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         key={m}
                         onClick={() => {
                           commitHistorySnapshot();
-                          updateSelectedTransform({ fit: m });
+                          updateSelectedTransform({
+                            fit: m,
+                            scale: 1,
+                            x: 0,
+                            y: 0,
+                            boxScaleX: undefined,
+                            boxScaleY: undefined,
+                          });
                         }}
                         className={`h-6 rounded text-[10px] font-medium border ${
-                          visualClip.transform.fit === m
+                          visualClip.transform.fit === m &&
+                          visualClip.transform.boxScaleX === undefined &&
+                          visualClip.transform.boxScaleY === undefined
                             ? 'bg-carbon-750 text-[#F1F3F5] border-signal-500/70'
-                            : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                            : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
                         }`}
+                        title={
+                          m === 'cover'
+                            ? 'Fill entire frame (edge-to-edge crop, resets scale & box)'
+                            : 'Fit full clip inside frame without cropping (resets scale & box)'
+                        }
                       >
                         {m === 'cover' ? 'Fill' : 'Fit'}
                       </button>
@@ -722,14 +752,22 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                     >
                       <option value="none">None</option>
-                      <option value="fade">Fade In</option>
-                      <option value="dissolve">Dissolve</option>
-                      <option value="slideleft">Slide Left</option>
-                      <option value="slideright">Slide Right</option>
-                      <option value="wipeleft">Wipe Left</option>
-                      <option value="wiperight">Wipe Right</option>
-                      <option value="zoomin">Zoom In</option>
-                      <option value="circleopen">Iris Open</option>
+                      <optgroup label="Dissolves & Dips">
+                        <option value="dissolve">Cross Dissolve (A→B)</option>
+                        <option value="film_dissolve">Film Dissolve</option>
+                        <option value="additive_dissolve">Additive Dissolve</option>
+                        <option value="dip_black">Dip to Black</option>
+                        <option value="dip_white">Dip to White</option>
+                        <option value="fade">Fade In</option>
+                      </optgroup>
+                      <optgroup label="Wipes & Motion">
+                        <option value="slideleft">Push Left</option>
+                        <option value="slideright">Push Right</option>
+                        <option value="wipeleft">Wipe Left</option>
+                        <option value="wiperight">Wipe Right</option>
+                        <option value="zoomin">Zoom Crossfade</option>
+                        <option value="circleopen">Iris Open</option>
+                      </optgroup>
                     </select>
                   </div>
                   {visualClip.transitionIn && visualClip.transitionIn.type !== 'none' && (
@@ -789,6 +827,289 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onStart={commitHistorySnapshot}
                     onChange={(cropRight) => updateSelectedTransform({ cropRight })}
                   />
+                </Accordion>
+
+                <Accordion
+                  title="Cleanup & Background"
+                  defaultOpen={false}
+                  rightSlot={
+                    visualClip.videoFx?.blurBg ||
+                    visualClip.videoFx?.denoise ||
+                    visualClip.videoFx?.deflicker ? (
+                      <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold">
+                        ON
+                      </span>
+                    ) : null
+                  }
+                >
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <div>
+                      <div className="text-[11px] font-medium text-[#F1F3F5]">Blurred Video Background</div>
+                      <div className="text-[9.5px] text-[#636976]">Fills black bars with soft video blur</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedVideoFx({
+                          blurBg: !visualClip.videoFx?.blurBg,
+                          blurBgStrength: visualClip.videoFx?.blurBgStrength ?? 0.65,
+                        });
+                      }}
+                      className={`pro-switch ${visualClip.videoFx?.blurBg ? 'is-on' : ''}`}
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </label>
+                  {visualClip.videoFx?.blurBg && (
+                    <ProSliderRow
+                      label="Blur Amount"
+                      value={visualClip.videoFx.blurBgStrength ?? 0.65}
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx.blurBgStrength ?? 0.65) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(blurBgStrength) => updateSelectedVideoFx({ blurBgStrength })}
+                    />
+                  )}
+
+                  {visualClip.kind === 'video' && (
+                    <>
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <div>
+                          <div className="text-[11px] font-medium text-[#F1F3F5]">Reduce Image Noise</div>
+                          <div className="text-[9.5px] text-[#636976]">FFmpeg 3D denoiser for night/grainy shots</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitHistorySnapshot();
+                            updateSelectedVideoFx({ denoise: !visualClip.videoFx?.denoise });
+                          }}
+                          className={`pro-switch ${visualClip.videoFx?.denoise ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
+
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <div>
+                          <div className="text-[11px] font-medium text-[#F1F3F5]">Remove Flicker</div>
+                          <div className="text-[9.5px] text-[#636976]">Smooths indoor LED &amp; timelapse flicker</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitHistorySnapshot();
+                            updateSelectedVideoFx({ deflicker: !visualClip.videoFx?.deflicker });
+                          }}
+                          className={`pro-switch ${visualClip.videoFx?.deflicker ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
+
+                      <div className="pt-1 border-t border-[var(--hairline)] flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={stabilizing}
+                          onClick={async () => {
+                            if (!window.shutdacut) {
+                              pushToast('Video stabilization runs inside the ShutDaCut desktop app', 'info');
+                              return;
+                            }
+                            const srcAsset = visualClip.assetId
+                              ? assets.find((a) => a.id === visualClip.assetId)
+                              : null;
+                            if (!srcAsset) return;
+                            setStabilizing(true);
+                            pushToast('Running 2-pass vidstab video stabilization…', 'info');
+                            try {
+                              const res = await window.shutdacut.stabilizeVideoClip({
+                                filePath: srcAsset.filePath,
+                                smoothing: 12,
+                              });
+                              if (res.ok && res.asset) {
+                                swapClipAsset(visualClip.id, res.asset, 'Stabilized');
+                              } else {
+                                pushToast(`Stabilize failed: ${res.error || 'Unknown error'}`, 'error');
+                              }
+                            } finally {
+                              setStabilizing(false);
+                            }
+                          }}
+                          className="flex-1 h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/50 text-[10.5px] font-semibold text-[#F1F3F5] flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          title="Run 2-pass FFmpeg vidstab stabilization (saves copy with 1-click Revert)"
+                        >
+                          {stabilizing ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
+                          ) : (
+                            <Sparkles className="w-3 h-3 text-signal-500" />
+                          )}
+                          <span>{stabilizing ? 'Stabilizing…' : 'Stabilize Shaky Clip'}</span>
+                        </button>
+                        {visualClip.originalAssetId && !stabilizing && (
+                          <button
+                            type="button"
+                            onClick={() => revertClipToOriginalAsset(visualClip.id)}
+                            className="h-7 px-2 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] text-[#9AA0AC] hover:text-[#F1F3F5]"
+                            title="Revert back to original clip"
+                          >
+                            Revert
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </Accordion>
+
+                <Accordion
+                  title="Animation (In / Out / Combo)"
+                  defaultOpen={false}
+                  rightSlot={
+                    (visualClip.animation?.inType && visualClip.animation.inType !== 'none') ||
+                    (visualClip.animation?.outType && visualClip.animation.outType !== 'none') ||
+                    (visualClip.animation?.comboType && visualClip.animation.comboType !== 'none') ? (
+                      <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold">
+                        ANIM
+                      </span>
+                    ) : null
+                  }
+                >
+                  <div className="grid grid-cols-3 gap-1 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
+                    {(['in', 'out', 'combo'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setAnimTab(t)}
+                        className={`h-5 rounded text-[10px] font-semibold uppercase transition-colors ${
+                          animTab === t
+                            ? 'bg-carbon-750 text-[#F1F3F5]'
+                            : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                        }`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+
+                  {animTab === 'in' && (
+                    <>
+                      <div className="grid grid-cols-2 gap-1">
+                        {ANIMATION_IN_CATALOG.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              commitHistorySnapshot();
+                              updateSelectedAnimation({
+                                inType: item.id,
+                                inDurMs: visualClip.animation?.inDurMs ?? 450,
+                              });
+                            }}
+                            className={`h-6 px-1.5 rounded text-[10px] font-medium border truncate ${
+                              (visualClip.animation?.inType || 'none') === item.id
+                                ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      {visualClip.animation?.inType && visualClip.animation.inType !== 'none' && (
+                        <ProSliderRow
+                          label="In Speed"
+                          value={visualClip.animation.inDurMs ?? 450}
+                          min={150}
+                          max={1500}
+                          step={50}
+                          display={`${visualClip.animation.inDurMs ?? 450}ms`}
+                          onStart={commitHistorySnapshot}
+                          onChange={(inDurMs) => updateSelectedAnimation({ inDurMs })}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {animTab === 'out' && (
+                    <>
+                      <div className="grid grid-cols-2 gap-1">
+                        {ANIMATION_OUT_CATALOG.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              commitHistorySnapshot();
+                              updateSelectedAnimation({
+                                outType: item.id,
+                                outDurMs: visualClip.animation?.outDurMs ?? 450,
+                              });
+                            }}
+                            className={`h-6 px-1.5 rounded text-[10px] font-medium border truncate ${
+                              (visualClip.animation?.outType || 'none') === item.id
+                                ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      {visualClip.animation?.outType && visualClip.animation.outType !== 'none' && (
+                        <ProSliderRow
+                          label="Out Speed"
+                          value={visualClip.animation.outDurMs ?? 450}
+                          min={150}
+                          max={1500}
+                          step={50}
+                          display={`${visualClip.animation.outDurMs ?? 450}ms`}
+                          onStart={commitHistorySnapshot}
+                          onChange={(outDurMs) => updateSelectedAnimation({ outDurMs })}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {animTab === 'combo' && (
+                    <>
+                      <div className="grid grid-cols-2 gap-1">
+                        {ANIMATION_COMBO_CATALOG.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              commitHistorySnapshot();
+                              updateSelectedAnimation({
+                                comboType: item.id,
+                                comboIntensity: visualClip.animation?.comboIntensity ?? 0.65,
+                              });
+                            }}
+                            className={`h-6 px-1.5 rounded text-[10px] font-medium border truncate ${
+                              (visualClip.animation?.comboType || 'none') === item.id
+                                ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                                : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                      {visualClip.animation?.comboType && visualClip.animation.comboType !== 'none' && (
+                        <ProSliderRow
+                          label="Strength"
+                          value={visualClip.animation.comboIntensity ?? 0.65}
+                          min={0.2}
+                          max={1}
+                          step={0.05}
+                          display={`${Math.round((visualClip.animation.comboIntensity ?? 0.65) * 100)}%`}
+                          onStart={commitHistorySnapshot}
+                          onChange={(comboIntensity) => updateSelectedAnimation({ comboIntensity })}
+                        />
+                      )}
+                    </>
+                  )}
                 </Accordion>
               </>
             )}
@@ -872,32 +1193,141 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
             </Accordion>
 
             {audioClip && (
-              <Accordion title="Speed & Fades">
-                <div className="grid grid-cols-5 gap-1">
-                  {[0.5, 1, 1.25, 1.5, 2].map((r) => (
-                    <button
-                      key={r}
-                      onClick={() => updateSelectedClips({ speed: r })}
-                      className={`h-6 rounded text-[10px] font-mono border ${
-                        Math.abs(audioClip.speed - r) < 0.02
-                          ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
-                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
-                      }`}
-                    >
-                      {r}×
-                    </button>
-                  ))}
+              <Accordion
+                title="Speed & Fades"
+                rightSlot={
+                  audioClip.speedCurve && audioClip.speedCurve !== 'none' ? (
+                    <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold">
+                      CURVE
+                    </span>
+                  ) : null
+                }
+              >
+                <div className="grid grid-cols-2 gap-1 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
+                  <button
+                    type="button"
+                    onClick={() => setSpeedTab('normal')}
+                    className={`h-5 rounded text-[10px] font-semibold transition-colors ${
+                      speedTab === 'normal'
+                        ? 'bg-carbon-750 text-[#F1F3F5]'
+                        : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                    }`}
+                  >
+                    Normal
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSpeedTab('curve')}
+                    className={`h-5 rounded text-[10px] font-semibold transition-colors ${
+                      speedTab === 'curve'
+                        ? 'bg-carbon-750 text-[#F1F3F5]'
+                        : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                    }`}
+                  >
+                    Speed Curve
+                  </button>
                 </div>
-                <ProSliderRow
-                  label="Playback Rate"
-                  value={audioClip.speed}
-                  min={0.25}
-                  max={4}
-                  step={0.05}
-                  display={`${audioClip.speed.toFixed(2)}×`}
-                  onStart={commitHistorySnapshot}
-                  onChange={(speed) => updateSelectedClips({ speed }, false)}
-                />
+
+                {speedTab === 'normal' ? (
+                  <>
+                    <div className="grid grid-cols-5 gap-1">
+                      {[0.5, 1, 1.25, 1.5, 2].map((r) => (
+                        <button
+                          key={r}
+                          onClick={() => updateSelectedClips({ speed: r })}
+                          className={`h-6 rounded text-[10px] font-mono border ${
+                            Math.abs(audioClip.speed - r) < 0.02
+                              ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                              : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                          }`}
+                        >
+                          {r}×
+                        </button>
+                      ))}
+                    </div>
+                    <ProSliderRow
+                      label="Playback Rate"
+                      value={audioClip.speed}
+                      min={0.25}
+                      max={4}
+                      step={0.05}
+                      display={`${audioClip.speed.toFixed(2)}×`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(speed) => updateSelectedClips({ speed }, false)}
+                    />
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span
+                        className="text-[10px] text-[#9AA0AC]"
+                        title="Automatically retime captions, karaoke word timestamps & keyframes when changing clip speed"
+                      >
+                        Sync Captions &amp; Lyrics
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSyncCaptionsWithSpeed(!syncCaptionsWithSpeed)}
+                        className={`pro-switch ${syncCaptionsWithSpeed ? 'is-on' : ''}`}
+                      >
+                        <span className="pro-switch-thumb" />
+                      </button>
+                    </label>
+                  </>
+                ) : (
+                  <div className="grid grid-cols-2 gap-1">
+                    {SPEED_CURVE_PRESETS.map((sc) => {
+                      const active = (audioClip.speedCurve || 'none') === sc.id;
+                      const pathD = sc.points
+                        .map(([u, v], idx) => {
+                          const x = 3 + u * 34;
+                          const y = 16 - Math.min(1, Math.max(0, (v - 0.3) / 2.1)) * 13;
+                          return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
+                        })
+                        .join(' ');
+                      return (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => updateSelectedClips({ speedCurve: sc.id })}
+                          title={sc.desc}
+                          className={`px-2 py-1.5 rounded border flex items-center gap-1.5 text-left transition-colors ${
+                            active
+                              ? 'bg-signal-500/20 border-signal-500 text-signal-500 font-semibold'
+                              : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5]'
+                          }`}
+                        >
+                          <svg viewBox="0 0 40 18" className="w-7 h-3.5 shrink-0" fill="none">
+                            <path
+                              d={pathD}
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                          <span className="text-[10px] truncate">{sc.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {audioClip.kind === 'video' && (
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span
+                      className="text-[10px] text-[#9AA0AC]"
+                      title="Uses FFmpeg optical-flow frame interpolation on export when slowing video below 1× or ramping speed"
+                    >
+                      Smooth Slow-Mo (Optical Flow)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedClips({ smoothSlowMo: !audioClip.smoothSlowMo })}
+                      className={`pro-switch ${audioClip.smoothSlowMo ? 'is-on' : ''}`}
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </label>
+                )}
+
                 <ProSliderRow
                   label="Fade In"
                   value={audioClip.fadeInMs}
@@ -1896,6 +2326,25 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onChange={(denoiseStrength) => updateSelectedAudioFx({ denoiseStrength })}
                   />
 
+                  <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0 pt-0.5">
+                    <span className="text-[11px] text-[#9AA0AC] truncate">Voice FX</span>
+                    <select
+                      value={audioFx.voiceChanger || 'none'}
+                      onChange={(e) => {
+                        commitHistorySnapshot();
+                        updateSelectedAudioFx({ voiceChanger: e.target.value as VoiceChangerId });
+                      }}
+                      className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
+                      title="100% local Voice Changer DSP preset (live preview + FFmpeg export)"
+                    >
+                      {VOICE_CHANGER_CATALOG.map((vc) => (
+                        <option key={vc.id} value={vc.id}>
+                          {vc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <label className="flex items-center justify-between pt-1 cursor-pointer">
                     <div>
                       <div className="text-[11px] font-medium text-[#F1F3F5]">Vocal Compressor</div>
@@ -1971,6 +2420,22 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   ? `Caption Style (${selectedTextCount} selected)`
                   : 'Caption & Typography'
               }
+              rightSlot={
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pid = textClip.textStyle?.preset || 'minimal';
+                    const def = CAPTION_PRESETS[pid];
+                    commitHistorySnapshot();
+                    updateSelectedTextStyle({ fontSize: def.fontSize, yPos: def.yPos, align: def.align });
+                    updateSelectedTransform({ x: 0, scale: 1 });
+                  }}
+                  className="text-[10px] text-[#636976] hover:text-signal-500"
+                  title="Reset caption size & position to preset default"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              }
             >
               {selectedTextCount > 1 ? (
                 <div className="px-2.5 py-2 rounded bg-signal-500/12 border border-signal-500/40 text-[10px] text-[#F1F3F5] leading-relaxed">
@@ -1999,7 +2464,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     key={pid}
                     onClick={() => {
                       commitHistorySnapshot();
-                      updateSelectedTextStyle({ ...CAPTION_PRESETS[pid] });
+                      updateSelectedTextStyle(getCaptionStyleLook(pid));
                     }}
                     className={`h-6 px-2 rounded text-[10px] font-semibold border transition-colors ${
                       textClip.textStyle?.preset === pid
@@ -2104,6 +2569,31 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 >
                   <span className="pro-switch-thumb" />
                 </button>
+              </div>
+              <div className="pt-2 border-t border-[var(--hairline)] space-y-1.5">
+                <div className="text-[10px] font-semibold text-[#9AA0AC]">Caption Animation (In / Out)</div>
+                <div className="grid grid-cols-3 gap-1">
+                  {ANIMATION_IN_CATALOG.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedAnimation({
+                          inType: item.id,
+                          inDurMs: textClip.animation?.inDurMs ?? 350,
+                        });
+                      }}
+                      className={`h-6 px-1 rounded text-[9.5px] font-medium border truncate ${
+                        (textClip.animation?.inType || 'none') === item.id
+                          ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </Accordion>
           ) : (

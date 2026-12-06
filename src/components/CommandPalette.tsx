@@ -138,6 +138,16 @@ export const CommandPalette: React.FC = () => {
         run: () => useEditorStore.getState().addTextClip('New Headline', 'hormozi'),
       },
       {
+        id: 'sync-audio-waveform',
+        label: 'Sync Selected Clips by Audio Waveform',
+        hint: 'Auto-align 2+ takes / music tracks peak-for-peak',
+        keywords: 'sync synchronize align audio waveform multicam music beat match',
+        icon: AudioWaveform,
+        run: () => {
+          void useEditorStore.getState().syncSelectedClipsByAudio();
+        },
+      },
+      {
         id: 'extract-audio',
         label: 'Extract Audio from Video Clip',
         hint: 'Shortcut: Ctrl+Shift+A',

@@ -29,7 +29,15 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { getAllKeyframeTimes } from '../../shared/keyframes';
-import type { MediaAsset, TimelineClip, Track } from '../../shared/types';
+import { findAdjacentPrevClip, getTransitionMeta } from '../../shared/transitions';
+import type { MediaAsset, TimelineClip, Track, TrackType } from '../../shared/types';
+import {
+  clearPendingFrameRequests,
+  getCachedTimelineFrame,
+  quantizeFrameMs,
+  requestTimelineFrame,
+  subscribeFrameStripCache,
+} from '../engine/frameStripCache';
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { useEditorStore } from '../store/editorStore';
 import { AudioMeter } from './AudioMeter';
@@ -37,7 +45,7 @@ import { AudioMeter } from './AudioMeter';
 const TRACK_HEADER_W = 216;
 const TRACK_ROW_H = 56;
 const ZOOM_MIN_PX = 18;
-const ZOOM_MAX_PX = 260;
+const ZOOM_MAX_PX = 1400;
 
 function pxToZoomSlider(px: number): number {
   const clamped = Math.max(ZOOM_MIN_PX, Math.min(ZOOM_MAX_PX, px));
@@ -56,6 +64,7 @@ interface ActiveClipDrag {
   mode: DragMode;
   startClientX: number;
   startClientY: number;
+  startScrollLeft: number;
   origStartMs: number;
   origDurMs: number;
   origSourceStartMs: number;
@@ -65,6 +74,8 @@ interface ActiveClipDrag {
   origFadeOutMs: number;
   snapshotCommitted: boolean;
   wasAlreadyMultiSelected: boolean;
+  spawnedAutoTrack: boolean;
+  clipTrackType: TrackType;
   groupItems: Array<{ clipId: string; origStartMs: number; origTrackIdx: number }>;
   minGroupStartMs: number;
 }
@@ -76,14 +87,30 @@ interface MarqueeRect {
   height: number;
 }
 
-function formatRulerSec(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = Math.floor(sec % 60);
+function formatRulerSec(sec: number, fps = 30, showFrames = false): string {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const totalFrames = Math.max(0, Math.round(sec * safeFps));
+  const f = totalFrames % safeFps;
+  const wholeSec = Math.floor(totalFrames / safeFps);
+  const m = Math.floor(wholeSec / 60);
+  const s = wholeSec % 60;
+  if (showFrames) {
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`;
+  }
   return `00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function formatPillMs(ms: number): string {
+function formatPillMs(ms: number, fps = 30, frameMode = false): string {
   const clamped = Math.max(0, Math.round(ms));
+  if (frameMode) {
+    const safeFps = Math.max(1, Math.round(fps || 30));
+    const totalFrames = Math.floor((clamped / 1000) * safeFps + 1e-6);
+    const f = totalFrames % safeFps;
+    const wholeSec = Math.floor(totalFrames / safeFps);
+    const m = Math.floor(wholeSec / 60);
+    const s = wholeSec % 60;
+    return `00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`;
+  }
   const m = Math.floor(clamped / 60000);
   const s = Math.floor((clamped % 60000) / 1000);
   const rem = clamped % 1000;
@@ -163,6 +190,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     selectedClipIds,
     inPointMs,
     outPointMs,
+    fps: projectFps,
+    isPlaying,
     pxPerSec,
     activeTool,
     snapEnabled,
@@ -187,6 +216,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     addTrack,
     removeTrack,
     removeLastTrackOfType,
+    spawnTrackAndMoveClip,
     toggleTrackFlag,
     addMarker,
     deleteMarker,
@@ -203,6 +233,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     rippleTrimStartToPlayhead,
     rippleTrimEndToPlayhead,
     extractAudioFromClips,
+    syncSelectedClipsByAudio,
     insertFreezeFrameAsset,
     toggleSelectedClipsDisabled,
     copySelectedClips,
@@ -212,6 +243,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     pasteClipAttributes,
     duplicateSelectedClip,
     deleteSelectedClips,
+    setSelectedClipTransition,
     addAssetToTimeline,
     clipboardClips,
     copiedAttributes,
@@ -229,11 +261,53 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
   const [bladeHover, setBladeHover] = useState<{ clipId: string; ms: number } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
-  const [scrubbing, setScrubbing] = useState(false);
+  const [syncingAudio, setSyncingAudio] = useState(false);
+  const scrubbingRef = useRef(false);
+  const [viewport, setViewport] = useState({ left: 0, width: 1200 });
+  const [, setFrameCacheTick] = useState(0);
+  const scrollSyncRafRef = useRef<number | null>(null);
   const dragRef = useRef<ActiveClipDrag | null>(null);
   const zoomRafRef = useRef<number | null>(null);
   const pendingZoomRef = useRef<{ px: number; anchorClientX?: number } | null>(null);
   const selectedSet = useMemo(() => new Set(selectedClipIds), [selectedClipIds]);
+
+  const safeFps = Math.max(1, Math.round(projectFps || 30));
+  const isFrameZoom = pxPerSec >= 240;
+  const oneFramePx = pxPerSec / safeFps;
+
+  // Subscribe to background frame-accurate filmstrip decoder
+  useEffect(() => subscribeFrameStripCache(() => setFrameCacheTick((n) => n + 1)), []);
+
+  // Track visible timeline viewport for 60fps ruler & filmstrip virtualization
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const syncViewport = () => {
+      setViewport((prev) => {
+        const nextLeft = el.scrollLeft;
+        const nextW = Math.max(320, el.clientWidth - TRACK_HEADER_W);
+        if (Math.abs(prev.left - nextLeft) < 8 && Math.abs(prev.width - nextW) < 8) return prev;
+        return { left: nextLeft, width: nextW };
+      });
+    };
+    syncViewport();
+    const ro = new ResizeObserver(syncViewport);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const handleTimelineScroll = () => {
+    if (scrollSyncRafRef.current !== null) return;
+    scrollSyncRafRef.current = requestAnimationFrame(() => {
+      scrollSyncRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      setViewport({
+        left: el.scrollLeft,
+        width: Math.max(320, el.clientWidth - TRACK_HEADER_W),
+      });
+    });
+  };
 
   // Dismiss clip context menu on click outside or Escape
   useEffect(() => {
@@ -250,36 +324,52 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     };
   }, [contextMenu]);
 
-  // Zero-rerender 60fps playhead DOM updates + Auto-Scroll Follow Playhead during playback
+  // Zero-rerender 60fps playhead DOM updates + Auto-Scroll Follow Playhead (playback & step/jump)
   useEffect(() => {
-    const syncDom = (ms: number) => {
+    const syncDom = (ms: number, allowAutoFollow: boolean) => {
       const x = (ms / 1000) * pxPerSec;
       if (playheadLineRef.current) {
         playheadLineRef.current.style.left = `${TRACK_HEADER_W + x}px`;
       }
       if (playheadPillRef.current) {
         playheadPillRef.current.style.left = `${Math.max(38, x)}px`;
-        playheadPillRef.current.textContent = formatPillMs(ms);
+        playheadPillRef.current.textContent = formatPillMs(ms, safeFps, isFrameZoom);
       }
-      // Follow Playhead auto-scroll when playing
       const scroller = scrollRef.current;
-      if (scroller && useEditorStore.getState().isPlaying) {
-        const viewW = Math.max(120, scroller.clientWidth - TRACK_HEADER_W);
+      if (!scroller || !allowAutoFollow || scrubbingRef.current) return;
+      const viewW = Math.max(120, scroller.clientWidth - TRACK_HEADER_W);
+      if (useEditorStore.getState().isPlaying) {
         if (x > scroller.scrollLeft + viewW - 44) {
           scroller.scrollLeft = Math.max(0, x - 64);
         } else if (x < scroller.scrollLeft) {
           scroller.scrollLeft = Math.max(0, x - 32);
         }
+      } else {
+        // Keep playhead in view when stepping frames (← / →), jumping Home/End, or clicking markers
+        if (x < scroller.scrollLeft + 8) {
+          scroller.scrollLeft = Math.max(0, x - 48);
+        } else if (x > scroller.scrollLeft + viewW - 24) {
+          scroller.scrollLeft = Math.max(0, x - viewW + 64);
+        }
       }
     };
-    syncDom(getPlayheadMs());
-    return subscribePlayhead(syncDom);
-  }, [pxPerSec]);
+    syncDom(getPlayheadMs(), false);
+    return subscribePlayhead((ms) => syncDom(ms, true));
+  }, [pxPerSec, safeFps, isFrameZoom]);
 
   useEffect(() => {
     const onFit = () => fitTimelineToView();
+    const onZoom = (ev: Event) => {
+      const factor = (ev as CustomEvent<number>).detail || 1.35;
+      const cur = pendingZoomRef.current?.px ?? useEditorStore.getState().pxPerSec;
+      applySmoothZoom(cur * factor);
+    };
     window.addEventListener('shutdacut:fit-timeline', onFit);
-    return () => window.removeEventListener('shutdacut:fit-timeline', onFit);
+    window.addEventListener('shutdacut:zoom-timeline', onZoom);
+    return () => {
+      window.removeEventListener('shutdacut:fit-timeline', onFit);
+      window.removeEventListener('shutdacut:zoom-timeline', onZoom);
+    };
   }, [clips, pxPerSec]);
 
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
@@ -360,9 +450,15 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         }
       }
 
+      clearPendingFrameRequests();
       setPxPerSec(newPx);
       if (el) {
-        el.scrollLeft = Math.max(0, anchorSec * newPx - anchorOffsetPx);
+        const nextLeft = Math.max(0, anchorSec * newPx - anchorOffsetPx);
+        el.scrollLeft = nextLeft;
+        setViewport({
+          left: nextLeft,
+          width: Math.max(320, el.clientWidth - TRACK_HEADER_W),
+        });
       }
     });
   };
@@ -392,19 +488,88 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     }
   };
 
+  // Premiere Pro-style proportional edge auto-scroll velocity when dragging near/past viewport edges
+  const computeEdgeScrollDelta = (clientX: number, scroller: HTMLDivElement, dtSec: number): number => {
+    const EDGE_ZONE_PX = 52;
+    const rect = scroller.getBoundingClientRect();
+    const viewLeft = rect.left + TRACK_HEADER_W;
+    const viewRight = rect.right;
+    const clampedDt = Math.min(0.05, Math.max(0.004, dtSec));
+
+    if (clientX < viewLeft + EDGE_ZONE_PX && scroller.scrollLeft > 0) {
+      const depth = viewLeft + EDGE_ZONE_PX - clientX;
+      const norm = Math.min(4.2, depth / EDGE_ZONE_PX);
+      const speedPxPerSec = Math.min(8500, 180 + Math.pow(norm, 2.2) * 540);
+      return -speedPxPerSec * clampedDt;
+    }
+    const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+    if (clientX > viewRight - EDGE_ZONE_PX && scroller.scrollLeft < maxScroll) {
+      const depth = clientX - (viewRight - EDGE_ZONE_PX);
+      const norm = Math.min(4.2, depth / EDGE_ZONE_PX);
+      const speedPxPerSec = Math.min(8500, 180 + Math.pow(norm, 2.2) * 540);
+      return speedPxPerSec * clampedDt;
+    }
+    return 0;
+  };
+
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
     setIsPlaying(false);
-    setScrubbing(true);
-    setPlayheadMs(clientXToMs(e.clientX));
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
+    scrubbingRef.current = true;
 
-  const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!scrubbing) return;
-    setPlayheadMs(clientXToMs(e.clientX));
-  };
+    let lastClientX = e.clientX;
+    let rafId = 0;
+    let lastTs = performance.now();
 
-  const handleRulerPointerUp = () => setScrubbing(false);
+    const scrubToClientX = (cx: number) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const viewW = Math.max(120, el.clientWidth - TRACK_HEADER_W);
+      const localX = Math.max(0, Math.min(viewW, cx - (rect.left + TRACK_HEADER_W)));
+      const timelineX = el.scrollLeft + localX;
+      const ms = Math.max(0, Math.round((timelineX / useEditorStore.getState().pxPerSec) * 1000));
+      setPlayheadMs(ms);
+    };
+
+    scrubToClientX(lastClientX);
+
+    const tick = (now: number) => {
+      if (!scrubbingRef.current) return;
+      const dtSec = (now - lastTs) / 1000;
+      lastTs = now;
+      const el = scrollRef.current;
+      if (el) {
+        const delta = computeEdgeScrollDelta(lastClientX, el, dtSec);
+        if (delta !== 0) {
+          const prev = el.scrollLeft;
+          el.scrollLeft = Math.max(0, prev + delta);
+          if (el.scrollLeft !== prev) {
+            scrubToClientX(lastClientX);
+          }
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    const onMove = (ev: PointerEvent) => {
+      lastClientX = ev.clientX;
+      scrubToClientX(lastClientX);
+    };
+
+    const onUp = () => {
+      scrubbingRef.current = false;
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   const startClipInteraction = (
     e: React.PointerEvent,
@@ -470,11 +635,15 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       groupItems.length > 0 ? Math.min(...groupItems.map((g) => g.origStartMs)) : clip.timelineStartMs;
     const ignoreSet = new Set(groupItems.map((g) => g.clipId));
 
+    const clipTrackType: TrackType =
+      clip.kind === 'text' ? 'text' : clip.kind === 'audio' ? 'audio' : 'video';
+
     dragRef.current = {
       clipId: clip.id,
       mode: resolvedMode,
       startClientX: e.clientX,
       startClientY: e.clientY,
+      startScrollLeft: scrollRef.current?.scrollLeft ?? 0,
       origStartMs: clip.timelineStartMs,
       origDurMs: clip.durationMs,
       origSourceStartMs: clip.sourceStartMs,
@@ -484,30 +653,69 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       origFadeOutMs: clip.fadeOutMs,
       snapshotCommitted: false,
       wasAlreadyMultiSelected: alreadyInMulti,
+      spawnedAutoTrack: false,
+      clipTrackType,
       groupItems,
       minGroupStartMs,
     };
 
-    const onMove = (ev: PointerEvent) => {
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
+    let dragRafId = 0;
+    let lastTs = performance.now();
+
+    const applyDragAt = (clientX: number, clientY: number) => {
       const d = dragRef.current;
       if (!d) return;
-      const dxPx = ev.clientX - d.startClientX;
-      const dyPx = ev.clientY - d.startClientY;
+      const scrollDelta = (scrollRef.current?.scrollLeft ?? 0) - d.startScrollLeft;
+      const dxPx = clientX - d.startClientX + scrollDelta;
+      const dyPx = clientY - d.startClientY;
       if (!d.snapshotCommitted && (Math.abs(dxPx) > 2 || Math.abs(dyPx) > 4)) {
         commitHistorySnapshot();
         d.snapshotCommitted = true;
       }
       if (!d.snapshotCommitted) return;
 
-      const st = useEditorStore.getState();
+      let st = useEditorStore.getState();
       const dxMs = (dxPx / st.pxPerSec) * 1000;
 
       if (d.mode === 'move') {
+        const rowShift = Math.round(dyPx / TRACK_ROW_H);
+
         if (d.groupItems.length > 1) {
           const snappedLeader = snapMsFresh(Math.max(0, d.origStartMs + dxMs), ignoreSet);
           const rawDelta = snappedLeader - d.origStartMs;
           const clampedDelta = Math.max(-d.minGroupStartMs, rawDelta);
-          const rowShift = Math.round(dyPx / TRACK_ROW_H);
+
+          // Auto-spawn a new track if a homogeneous multi-selection is dragged past its track-group boundary
+          const groupClips = st.clips.filter((c) => ignoreSet.has(c.id));
+          const allSameType = groupClips.every((c) => {
+            const t: TrackType = c.kind === 'text' ? 'text' : c.kind === 'audio' ? 'audio' : 'video';
+            return t === d.clipTrackType;
+          });
+          if (allSameType && !d.spawnedAutoTrack && rowShift !== 0) {
+            const sameIdxs = st.tracks
+              .map((t, i) => (t.type === d.clipTrackType ? i : -1))
+              .filter((i) => i >= 0);
+            const minSame = sameIdxs[0] ?? 0;
+            const maxSame = sameIdxs[sameIdxs.length - 1] ?? st.tracks.length - 1;
+            const minDesired = Math.min(...d.groupItems.map((g) => g.origTrackIdx + rowShift));
+            const maxDesired = Math.max(...d.groupItems.map((g) => g.origTrackIdx + rowShift));
+            const shouldSpawnUp = d.clipTrackType !== 'audio' && minDesired < minSame;
+            const shouldSpawnDown = d.clipTrackType === 'audio' && maxDesired > maxSame;
+            if (shouldSpawnUp || shouldSpawnDown) {
+              addTrack(d.clipTrackType);
+              d.spawnedAutoTrack = true;
+              if (shouldSpawnUp) {
+                d.origTrackIdx += 1;
+                d.groupItems.forEach((g) => {
+                  g.origTrackIdx += 1;
+                });
+              }
+              st = useEditorStore.getState();
+            }
+          }
+
           moveClipsBatch(
             d.groupItems.map((item) => {
               const targetIdx = Math.max(0, Math.min(st.tracks.length - 1, item.origTrackIdx + rowShift));
@@ -520,9 +728,32 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
           );
         } else {
           const snappedStart = snapMsFresh(Math.max(0, d.origStartMs + dxMs), ignoreSet);
-          const rowShift = Math.round(dyPx / TRACK_ROW_H);
-          const targetIdx = Math.max(0, Math.min(st.tracks.length - 1, d.origTrackIdx + rowShift));
-          moveClip(d.clipId, snappedStart, st.tracks[targetIdx]?.id, false);
+          const sameIdxs = st.tracks
+            .map((t, i) => (t.type === d.clipTrackType ? i : -1))
+            .filter((i) => i >= 0);
+          const minSame = sameIdxs[0] ?? 0;
+          const maxSame = sameIdxs[sameIdxs.length - 1] ?? st.tracks.length - 1;
+          const desiredIdx = d.origTrackIdx + rowShift;
+
+          // Premiere/CapCut Drag-to-Spawn:
+          // - Drag Video or Caption UP past top-most same-type track -> auto-creates V3 / T2 above!
+          // - Drag Audio DOWN past bottom-most audio track -> auto-creates A3 below!
+          const spawnAbove = d.clipTrackType !== 'audio' && desiredIdx < minSame;
+          const spawnBelow = d.clipTrackType === 'audio' && desiredIdx > maxSame;
+
+          if ((spawnAbove || spawnBelow) && !d.spawnedAutoTrack) {
+            const newId = spawnTrackAndMoveClip(d.clipId, snappedStart, d.clipTrackType, false);
+            if (newId) {
+              d.spawnedAutoTrack = true;
+              if (spawnAbove) {
+                // New track was inserted above origTrackIdx — shift anchor so dragging back down returns cleanly
+                d.origTrackIdx += 1;
+              }
+            }
+          } else {
+            const clampedIdx = Math.max(minSame, Math.min(maxSame, desiredIdx));
+            moveClip(d.clipId, snappedStart, st.tracks[clampedIdx]?.id, false);
+          }
         }
       } else if (d.mode === 'trim-left') {
         const snapped = snapMsFresh(d.origStartMs + dxMs, ignoreSet);
@@ -546,6 +777,40 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       }
     };
 
+    const allowEdgeScroll =
+      resolvedMode === 'move' ||
+      resolvedMode === 'trim-left' ||
+      resolvedMode === 'trim-right' ||
+      resolvedMode === 'slide';
+
+    const dragTick = (now: number) => {
+      const d = dragRef.current;
+      if (!d) return;
+      const dtSec = (now - lastTs) / 1000;
+      lastTs = now;
+      if (allowEdgeScroll && d.snapshotCommitted) {
+        const el = scrollRef.current;
+        if (el) {
+          const delta = computeEdgeScrollDelta(lastClientX, el, dtSec);
+          if (delta !== 0) {
+            const prev = el.scrollLeft;
+            el.scrollLeft = Math.max(0, prev + delta);
+            if (el.scrollLeft !== prev) {
+              applyDragAt(lastClientX, lastClientY);
+            }
+          }
+        }
+      }
+      dragRafId = requestAnimationFrame(dragTick);
+    };
+    dragRafId = requestAnimationFrame(dragTick);
+
+    const onMove = (ev: PointerEvent) => {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      applyDragAt(lastClientX, lastClientY);
+    };
+
     const onUp = () => {
       const d = dragRef.current;
       // Plain click (no drag) on an item inside a multi-selection narrows to that single clip
@@ -553,13 +818,16 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         selectClip(d.clipId, 'replace');
       }
       dragRef.current = null;
+      cancelAnimationFrame(dragRafId);
       setSnapGuideMs(null);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   // Drag-select Marquee Rubber-Band Box on empty track lanes (Select mode)
@@ -577,11 +845,16 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     const baseIds = additive ? [...useEditorStore.getState().selectedClipIds] : [];
     let dragged = false;
+    let active = true;
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
+    let marqueeRafId = 0;
+    let lastTs = performance.now();
 
-    const onMove = (ev: PointerEvent) => {
+    const updateMarquee = (clientX: number, clientY: number) => {
       const curRect = wrap.getBoundingClientRect();
-      const curX = ev.clientX - curRect.left;
-      const curY = ev.clientY - curRect.top;
+      const curX = clientX - curRect.left;
+      const curY = clientY - curRect.top;
       if (!dragged && Math.hypot(curX - startX, curY - startY) < 5) return;
       dragged = true;
 
@@ -610,7 +883,36 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       selectClipIds(Array.from(new Set([...baseIds, ...hitIds])), false);
     };
 
+    const marqueeTick = (now: number) => {
+      if (!active) return;
+      const dtSec = (now - lastTs) / 1000;
+      lastTs = now;
+      if (dragged) {
+        const el = scrollRef.current;
+        if (el) {
+          const delta = computeEdgeScrollDelta(lastClientX, el, dtSec);
+          if (delta !== 0) {
+            const prev = el.scrollLeft;
+            el.scrollLeft = Math.max(0, prev + delta);
+            if (el.scrollLeft !== prev) {
+              updateMarquee(lastClientX, lastClientY);
+            }
+          }
+        }
+      }
+      marqueeRafId = requestAnimationFrame(marqueeTick);
+    };
+    marqueeRafId = requestAnimationFrame(marqueeTick);
+
+    const onMove = (ev: PointerEvent) => {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      updateMarquee(lastClientX, lastClientY);
+    };
+
     const onUp = (ev: PointerEvent) => {
+      active = false;
+      cancelAnimationFrame(marqueeRafId);
       setMarqueeRect(null);
       if (!dragged) {
         if (!additive) clearSelection();
@@ -618,18 +920,41 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleTrackDrop = async (e: React.DragEvent, track: Track) => {
     e.preventDefault();
-    const dropMs = clientXToMs(e.clientX);
+    const st = useEditorStore.getState();
+
+    const resolveCompatibleTrackId = (kind: MediaAsset['kind']): string => {
+      if (kind === 'audio' && track.type === 'audio') return track.id;
+      if ((kind === 'video' || kind === 'image') && track.type === 'video') return track.id;
+      if (kind === 'audio') return st.tracks.find((t) => t.type === 'audio')?.id || 'track-a2';
+      return st.tracks.find((t) => t.type === 'video')?.id || 'track-v1';
+    };
+
+    // Any clip dragged & dropped onto an empty track starts cleanly at 0:00 (beginning);
+    // if the track already has clips, append cleanly after the last clip if 0:00 is occupied!
+    const resolveDropStartMs = (targetTrackId: string): number => {
+      const existing = useEditorStore.getState().clips.filter((c) => c.trackId === targetTrackId);
+      if (existing.length === 0) return 0;
+      const occupiedAtZero = existing.some((c) => c.timelineStartMs < 150);
+      if (!occupiedAtZero) return 0;
+      return existing.reduce((acc, c) => Math.max(acc, c.timelineStartMs + c.durationMs), 0);
+    };
+
     const assetId = e.dataTransfer.getData('application/x-shutdacut-asset');
     if (assetId) {
-      addAssetToTimeline(assetId, track.id, dropMs);
+      const asset = st.assets.find((a) => a.id === assetId);
+      if (!asset) return;
+      const targetTrackId = resolveCompatibleTrackId(asset.kind);
+      addAssetToTimeline(assetId, targetTrackId, resolveDropStartMs(targetTrackId));
       return;
     }
     if (e.dataTransfer.files.length > 0 && window.shutdacut) {
@@ -639,14 +964,54 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       if (paths.length > 0) {
         const probed = await Promise.all(paths.map((p) => window.shutdacut!.probeMediaFile(p)));
         useEditorStore.getState().addAssets(probed);
-        probed.forEach((a) => addAssetToTimeline(a.id, track.id, dropMs));
+        probed.forEach((a) => {
+          const targetTrackId = resolveCompatibleTrackId(a.kind);
+          addAssetToTimeline(a.id, targetTrackId, resolveDropStartMs(targetTrackId));
+        });
       }
     }
   };
 
-  const tickStepSec = pxPerSec >= 120 ? 1 : pxPerSec >= 60 ? 2 : pxPerSec >= 30 ? 5 : 10;
-  const ticks: number[] = [];
-  for (let s = 0; s <= totalSec; s += tickStepSec) ticks.push(s);
+  // Adaptive Premiere-style Ruler (virtualized to visible viewport so 1400px/s stays 60fps!)
+  const visStartPx = Math.max(0, viewport.left - 240);
+  const visEndPx = viewport.left + viewport.width + 240;
+
+  const { majorStepSec, minorStepSec, showFrameLabels } = useMemo(() => {
+    if (pxPerSec >= 900) {
+      return { majorStepSec: 2 / safeFps, minorStepSec: 1 / safeFps, showFrameLabels: true };
+    }
+    if (pxPerSec >= 480) {
+      return { majorStepSec: 5 / safeFps, minorStepSec: 1 / safeFps, showFrameLabels: true };
+    }
+    if (pxPerSec >= 240) {
+      return { majorStepSec: 0.5, minorStepSec: 5 / safeFps, showFrameLabels: true };
+    }
+    if (pxPerSec >= 120) {
+      return { majorStepSec: 1, minorStepSec: 0.2, showFrameLabels: false };
+    }
+    if (pxPerSec >= 60) {
+      return { majorStepSec: 2, minorStepSec: 0.5, showFrameLabels: false };
+    }
+    if (pxPerSec >= 30) {
+      return { majorStepSec: 5, minorStepSec: 1, showFrameLabels: false };
+    }
+    return { majorStepSec: 10, minorStepSec: 2, showFrameLabels: false };
+  }, [pxPerSec, safeFps]);
+
+  const rulerTicks = useMemo(() => {
+    const out: Array<{ sec: number; major: boolean; key: string }> = [];
+    const startSec = Math.max(0, visStartPx / pxPerSec);
+    const endSec = Math.min(totalSec, visEndPx / pxPerSec);
+    const firstIdx = Math.max(0, Math.floor(startSec / minorStepSec));
+    const lastIdx = Math.ceil(endSec / minorStepSec);
+    const ratio = Math.max(1, Math.round(majorStepSec / minorStepSec));
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      const sec = i * minorStepSec;
+      if (sec > totalSec + 1e-4) break;
+      out.push({ sec, major: i % ratio === 0, key: `${i}` });
+    }
+    return out;
+  }, [visStartPx, visEndPx, pxPerSec, totalSec, majorStepSec, minorStepSec]);
 
   const initialPlayheadMs = getPlayheadMs();
   const initialPlayheadX = (initialPlayheadMs / 1000) * pxPerSec;
@@ -744,14 +1109,43 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
           </button>
 
           {selectedClipIds.length > 1 && (
-            <button
-              onClick={clearSelection}
-              className="h-6 px-2 rounded bg-signal-500/15 border border-signal-500/40 text-[10px] font-mono font-semibold text-signal-500 hover:bg-signal-500/25 flex items-center gap-1"
-              title="Click or press Esc to clear multi-selection"
-            >
-              <span>{selectedClipIds.length} sel</span>
-              <X className="w-2.5 h-2.5" />
-            </button>
+            <>
+              <button
+                onClick={clearSelection}
+                className="h-6 px-2 rounded bg-signal-500/15 border border-signal-500/40 text-[10px] font-mono font-semibold text-signal-500 hover:bg-signal-500/25 flex items-center gap-1"
+                title="Click or press Esc to clear multi-selection"
+              >
+                <span>{selectedClipIds.length} sel</span>
+                <X className="w-2.5 h-2.5" />
+              </button>
+              {(() => {
+                const audioSelCount = selectedClipIds.filter((id) => {
+                  const c = clips.find((cl) => cl.id === id);
+                  if (!c || !c.assetId) return false;
+                  const a = assetMap.get(c.assetId);
+                  return Boolean(a && (c.kind === 'audio' || (c.kind === 'video' && a.hasAudio)));
+                }).length;
+                if (audioSelCount < 2) return null;
+                return (
+                  <button
+                    disabled={syncingAudio}
+                    onClick={async () => {
+                      setSyncingAudio(true);
+                      try {
+                        await syncSelectedClipsByAudio();
+                      } finally {
+                        setSyncingAudio(false);
+                      }
+                    }}
+                    className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/50 text-[10px] font-semibold text-signal-400 hover:text-signal-300 flex items-center gap-1 disabled:opacity-50"
+                    title="Auto-align selected clips peak-for-peak using their shared audio/music waveform"
+                  >
+                    <AudioWaveform className="w-3 h-3" />
+                    <span>{syncingAudio ? 'Syncing…' : 'Sync Audio'}</span>
+                  </button>
+                );
+              })()}
+            </>
           )}
 
           <div className="h-4 w-px bg-[var(--hairline-strong)] mx-1" />
@@ -876,6 +1270,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         <div
           ref={scrollRef}
           onWheel={handleTimelineWheel}
+          onScroll={handleTimelineScroll}
           className={`flex-1 overflow-auto relative bg-carbon-950 ${
             activeTool === 'blade' ? 'cursor-crosshair' : ''
           }`}
@@ -888,9 +1283,9 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             style={{ width: TRACK_HEADER_W + timelineWidthPx, minHeight: '100%' }}
           >
             {/* Sticky Ruler + Chapter Markers + In/Out Bracket */}
-            <div className="sticky top-0 z-20 h-9 flex bg-carbon-900 border-b border-[var(--hairline)]">
+            <div className="sticky top-0 z-[35] h-9 flex bg-carbon-900 border-b border-[var(--hairline)]">
               <div
-                className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 flex items-center justify-between text-[10px] font-mono text-[#636976]"
+                className="sticky left-0 z-40 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 flex items-center justify-between text-[10px] font-mono text-[#636976]"
                 style={{ width: TRACK_HEADER_W }}
               >
                 <span>TIMELINE</span>
@@ -900,8 +1295,6 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               <div
                 className="relative flex-1 cursor-ew-resize overflow-hidden"
                 onPointerDown={handleRulerPointerDown}
-                onPointerMove={handleRulerPointerMove}
-                onPointerUp={handleRulerPointerUp}
               >
                 {/* In/Out Range Highlight */}
                 {inPointMs !== null && outPointMs !== null && outPointMs > inPointMs && (
@@ -914,16 +1307,22 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                   />
                 )}
 
-                {/* Ruler Time Ticks */}
-                {ticks.map((sec) => (
+                {/* Virtualized Adaptive Premiere-Style Ruler Ticks (Seconds & SMPTE Frames) */}
+                {rulerTicks.map((tk) => (
                   <div
-                    key={sec}
-                    className="absolute top-0 bottom-0 border-l border-white/10 pl-1.5 pt-1 pointer-events-none"
-                    style={{ left: sec * pxPerSec }}
+                    key={tk.key}
+                    className={`absolute bottom-0 pointer-events-none ${
+                      tk.major
+                        ? 'top-0 border-l border-[var(--hairline-strong)] pl-1 pt-1'
+                        : 'h-2.5 border-l border-[var(--hairline)]'
+                    }`}
+                    style={{ left: tk.sec * pxPerSec }}
                   >
-                    <span className="text-[9px] font-mono text-[#636976] tabular-nums">
-                      {formatRulerSec(sec)}
-                    </span>
+                    {tk.major && (
+                      <span className="text-[9px] font-mono text-[#636976] tabular-nums whitespace-nowrap">
+                        {formatRulerSec(tk.sec, safeFps, showFrameLabels)}
+                      </span>
+                    )}
                   </div>
                 ))}
 
@@ -949,10 +1348,10 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                 {/* Floating Playhead Timecode Pill (zero-rerender ref, clamped left so it never overlaps 5 TRK) */}
                 <div
                   ref={playheadPillRef}
-                  className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded-sm bg-playhead text-[#0C0D0F] text-[9px] font-mono font-bold tabular-nums pointer-events-none z-30 shadow"
+                  className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded-sm bg-playhead text-[#0C0D0F] text-[9px] font-mono font-bold tabular-nums pointer-events-none z-20 shadow"
                   style={{ left: Math.max(38, initialPlayheadX) }}
                 >
-                  {formatPillMs(initialPlayheadMs)}
+                  {formatPillMs(initialPlayheadMs, safeFps, isFrameZoom)}
                 </div>
               </div>
             </div>
@@ -970,7 +1369,9 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                     {/* Sticky Track Header — Full Width, Click Badge / Double-Click to Select All Clips on Track */}
                     <div
                       onDoubleClick={(e) => selectTrackClips(track.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-                      className="sticky left-0 z-20 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 flex items-center justify-between gap-1.5 group/hdr"
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => handleTrackDrop(e, track)}
+                      className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 flex items-center justify-between gap-1.5 group/hdr"
                       style={{ width: TRACK_HEADER_W }}
                       title={`Double-click to select all clips on ${track.shortLabel} ${track.name}`}
                     >
@@ -1047,8 +1448,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                           {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
                         </button>
 
-                        {track.type !== 'text' &&
-                        tracks.filter((t) => t.type === track.type).length > 1 ? (
+                        {tracks.filter((t) => t.type === track.type).length > 1 ? (
                           <button
                             onClick={() => removeTrack(track.id)}
                             className="w-[18px] h-5 grid place-items-center rounded opacity-0 group-hover/hdr:opacity-100 hover:bg-rose-500/20 text-[#636976] hover:text-rose-500 transition-opacity"
@@ -1081,7 +1481,48 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                         const waveBars = sliceWaveformPeaks(asset, clip, Math.min(80, Math.max(12, Math.floor(widthPx / 4))));
                         const fadeInPx = Math.min(widthPx * 0.45, (clip.fadeInMs / 1000) * pxPerSec);
                         const fadeOutPx = Math.min(widthPx * 0.45, (clip.fadeOutMs / 1000) * pxPerSec);
-                        const filmstripCount = Math.max(1, Math.min(12, Math.ceil(widthPx / 56)));
+
+                        // Virtualized Premiere-style frame-accurate filmstrip tiles for visible clip slice
+                        const stripTiles: Array<{ left: number; width: number; src: string; key: number }> = [];
+                        if (clip.kind === 'video' && asset && widthPx >= 18) {
+                          const clipVisStart = Math.max(0, visStartPx - leftPx);
+                          const clipVisEnd = Math.min(widthPx, visEndPx - leftPx);
+                          if (clipVisEnd > clipVisStart) {
+                            const tileW = pxPerSec >= 900 ? Math.max(42, Math.round(oneFramePx * 2)) : 68;
+                            const firstTile = Math.max(0, Math.floor(clipVisStart / tileW));
+                            const lastTile = Math.min(Math.ceil(widthPx / tileW) - 1, Math.floor(clipVisEnd / tileW));
+                            const mediaSrc = asset.previewUrl || asset.mediaUrl;
+                            const probeThumbs = asset.filmstripDataUrls;
+                            const quantBucket =
+                              pxPerSec >= 500
+                                ? Math.round(1000 / safeFps)
+                                : Math.max(60, Math.round((tileW / pxPerSec) * 500));
+
+                            for (let tIdx = firstTile; tIdx <= lastTile; tIdx++) {
+                              const tLeft = tIdx * tileW;
+                              const tW = Math.min(tileW, widthPx - tLeft);
+                              if (tW <= 0) continue;
+                              const localMs = ((tLeft + tW * 0.5) / pxPerSec) * 1000;
+                              const srcMs = Math.max(0, clip.sourceStartMs + localMs * clip.speed);
+                              const qMs = quantizeFrameMs(srcMs, quantBucket);
+                              let thumbSrc = mediaSrc ? getCachedTimelineFrame(mediaSrc, qMs) : null;
+                              if (!thumbSrc) {
+                                if (mediaSrc && !isPlaying && pxPerSec >= 110) {
+                                  requestTimelineFrame(mediaSrc, qMs);
+                                }
+                                if (probeThumbs.length > 0) {
+                                  const frac = Math.max(0, Math.min(0.999, srcMs / Math.max(1, asset.durationMs)));
+                                  thumbSrc = probeThumbs[Math.floor(frac * probeThumbs.length)];
+                                } else {
+                                  thumbSrc = asset.thumbnailDataUrl;
+                                }
+                              }
+                              if (thumbSrc) {
+                                stripTiles.push({ left: tLeft, width: tW, src: thumbSrc, key: tIdx });
+                              }
+                            }
+                          }
+                        }
 
                         return (
                           <div
@@ -1121,23 +1562,20 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                             style={{ left: leftPx, width: widthPx }}
                             title={`${clip.kind === 'text' ? clip.textStyle?.text || clip.name : clip.name} (${(clip.durationMs / 1000).toFixed(2)}s)`}
                           >
-                            {/* Continuous Multi-Frame Filmstrip for Video Clips */}
-                            {clip.kind === 'video' && asset && asset.filmstripDataUrls.length > 0 && (
-                              <div className="absolute inset-0 flex opacity-75 pointer-events-none">
-                                {Array.from({ length: filmstripCount }).map((_, idx) => {
-                                  const srcIdx = Math.floor(
-                                    (idx / filmstripCount) * asset.filmstripDataUrls.length
-                                  );
-                                  return (
-                                    <img
-                                      key={idx}
-                                      src={asset.filmstripDataUrls[srcIdx]}
-                                      alt=""
-                                      className="h-full flex-1 object-cover border-r border-black/30 last:border-r-0"
-                                    />
-                                  );
-                                })}
-                                <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/45" />
+                            {/* Virtualized Frame-Accurate Filmstrip for Video Clips */}
+                            {stripTiles.length > 0 && (
+                              <div className="absolute inset-0 opacity-80 pointer-events-none overflow-hidden">
+                                {stripTiles.map((tile) => (
+                                  <img
+                                    key={tile.key}
+                                    src={tile.src}
+                                    alt=""
+                                    draggable={false}
+                                    style={{ left: tile.left, width: tile.width }}
+                                    className="absolute top-0 bottom-0 h-full object-cover border-r border-black/30"
+                                  />
+                                ))}
+                                <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/45" />
                               </div>
                             )}
 
@@ -1270,6 +1708,37 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               );
                             })()}
 
+                            {/* Premiere-Style Cut-Seam Transition Overlay Bar */}
+                            {clip.transitionIn && clip.transitionIn.type !== 'none' && (() => {
+                              const trMeta = getTransitionMeta(clip.transitionIn.type);
+                              const trDur = Math.min(clip.durationMs * 0.85, clip.transitionIn.durationMs);
+                              const trW = Math.max(10, Math.min(widthPx, (trDur / 1000) * pxPerSec));
+                              return (
+                                <button
+                                  type="button"
+                                  onPointerDown={(ev) => {
+                                    ev.stopPropagation();
+                                    selectClip(clip.id, 'replace');
+                                  }}
+                                  onContextMenu={(ev) => {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    selectClip(clip.id, 'replace');
+                                    setSelectedClipTransition('none');
+                                  }}
+                                  style={{ width: trW }}
+                                  className="absolute left-0 top-0 bottom-0 bg-signal-500/30 border-r-2 border-signal-400/90 z-10 flex items-end justify-start px-1 pb-0.5 hover:bg-signal-500/45 transition-colors cursor-pointer"
+                                  title={`${trMeta?.label || clip.transitionIn.type} (${clip.transitionIn.durationMs}ms) — right-click to remove`}
+                                >
+                                  {trW >= 34 && (
+                                    <span className="text-[8px] font-mono font-bold text-white bg-black/70 px-1 rounded-sm truncate">
+                                      {trMeta?.shortLabel || 'Dis'}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })()}
+
                             {/* Left & Right Edge Trim Handles (hidden on micro slivers < 22px so you can still click/delete them) */}
                             {activeTool === 'select' && widthPx >= 22 && (
                               <>
@@ -1288,44 +1757,87 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                           </div>
                         );
                       })}
+
+                      {/* 1-Click Cut-Seam "+ Cross Dissolve" Hover Buttons between adjacent visual clips */}
+                      {track.type === 'video' &&
+                        activeTool === 'select' &&
+                        laneClips.map((clip) => {
+                          if (clip.disabled || (clip.transitionIn && clip.transitionIn.type !== 'none')) {
+                            return null;
+                          }
+                          const prev = findAdjacentPrevClip(clip, laneClips);
+                          if (!prev) return null;
+                          const seamX = (clip.timelineStartMs / 1000) * pxPerSec;
+                          return (
+                            <button
+                              key={`seam-${clip.id}`}
+                              type="button"
+                              onPointerDown={(ev) => ev.stopPropagation()}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                selectClip(clip.id, 'replace');
+                                setSelectedClipTransition('dissolve', 500);
+                              }}
+                              style={{ left: seamX - 9 }}
+                              className="absolute top-1/2 -translate-y-1/2 w-[18px] h-[18px] rounded-full bg-carbon-900/90 hover:bg-signal-500 border border-signal-500/70 text-signal-400 hover:text-[#0C0D0F] text-[10px] font-bold grid place-items-center opacity-0 hover:opacity-100 focus:opacity-100 transition-opacity z-30 shadow"
+                              title="Click to add 0.5s Cross Dissolve across this cut (Shift+D)"
+                            >
+                              +
+                            </button>
+                          );
+                        })}
                     </div>
                   </div>
                 );
               })}
 
-              {/* Track Controls Footer inside Track Header Sidebar — Even 4-Column Alignment */}
+              {/* Track Controls Footer inside Track Header Sidebar — Even 6-Column Alignment (+V/-V, +T/-T, +A/-A) */}
               <div className="flex h-9 border-b border-[var(--hairline)]">
                 <div
-                  className="sticky left-0 z-20 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 grid grid-cols-4 items-center gap-1"
+                  className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2 grid grid-cols-6 items-center gap-1"
                   style={{ width: TRACK_HEADER_W }}
                 >
                   <button
                     onClick={() => addTrack('video')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center gap-0.5"
-                    title="Add Video Track"
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center"
+                    title="Add Video Track (or drag any video clip UP)"
                   >
-                    <Plus className="w-2.5 h-2.5" />V
+                    +V
                   </button>
                   <button
                     onClick={() => removeLastTrackOfType('video')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center gap-0.5"
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
                     title="Remove Extra Video Track"
                   >
-                    <Minus className="w-2.5 h-2.5" />V
+                    -V
+                  </button>
+                  <button
+                    onClick={() => addTrack('text')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-signal-400 hover:text-signal-300 flex items-center justify-center"
+                    title="Add Text / Caption Track (or drag any caption UP)"
+                  >
+                    +T
+                  </button>
+                  <button
+                    onClick={() => removeLastTrackOfType('text')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
+                    title="Remove Extra Text Track"
+                  >
+                    -T
                   </button>
                   <button
                     onClick={() => addTrack('audio')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center gap-0.5"
-                    title="Add Audio Track"
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center"
+                    title="Add Audio Track (or drag any audio clip DOWN)"
                   >
-                    <Plus className="w-2.5 h-2.5" />A
+                    +A
                   </button>
                   <button
                     onClick={() => removeLastTrackOfType('audio')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center gap-0.5"
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
                     title="Remove Extra Audio Track"
                   >
-                    <Minus className="w-2.5 h-2.5" />A
+                    -A
                   </button>
                 </div>
                 <div className="flex-1 bg-carbon-950/60" />
@@ -1353,12 +1865,20 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               )}
             </div>
 
-            {/* Playhead Vertical Line (zero-rerender ref) */}
+            {/* Playhead Vertical Line + Premiere-Style 1-Frame Highlight Bar (zero-rerender ref) */}
             <div
               ref={playheadLineRef}
-              className="absolute top-7 bottom-0 w-[1.5px] bg-playhead z-30 pointer-events-none"
+              className="absolute top-7 bottom-0 z-[25] pointer-events-none"
               style={{ left: TRACK_HEADER_W + initialPlayheadX }}
-            />
+            >
+              <div className="absolute inset-y-0 left-0 w-[1.5px] bg-playhead" />
+              {isFrameZoom && (
+                <div
+                  className="absolute inset-y-0 left-[1.5px] bg-playhead/15 border-r border-playhead/45"
+                  style={{ width: Math.max(4, oneFramePx) }}
+                />
+              )}
+            </div>
           </div>
         </div>
 
@@ -1405,6 +1925,26 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             style={{ left: contextMenu.x, top: contextMenu.y }}
             className="fixed z-50 w-56 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
           >
+            {selectedClipIds.filter((id) => {
+              const c = clips.find((cl) => cl.id === id);
+              if (!c || !c.assetId) return false;
+              const a = assetMap.get(c.assetId);
+              return Boolean(a && (c.kind === 'audio' || (c.kind === 'video' && a.hasAudio)));
+            }).length >= 2 && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  void syncSelectedClipsByAudio();
+                }}
+                className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2 font-medium text-signal-500">
+                  <AudioWaveform className="w-3.5 h-3.5" /> Sync Clips by Audio Waveform
+                </span>
+                <span className="text-[9px] font-mono text-[#636976]">Auto</span>
+              </button>
+            )}
+
             {canExtractAudio && (
               <button
                 onClick={() => {
@@ -1417,6 +1957,25 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                   <AudioWaveform className="w-3.5 h-3.5" /> Extract Audio to Track
                 </span>
                 <span className="text-[9px] font-mono text-[#636976]">Ctrl+Shift+A</span>
+              </button>
+            )}
+
+            {(ctxClip.kind === 'video' || ctxClip.kind === 'image') && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  const hasTr = Boolean(ctxClip.transitionIn && ctxClip.transitionIn.type !== 'none');
+                  setSelectedClipTransition(hasTr ? 'none' : 'dissolve', 500);
+                }}
+                className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-signal-500" />
+                  {ctxClip.transitionIn && ctxClip.transitionIn.type !== 'none'
+                    ? 'Remove Transition'
+                    : 'Add Cross Dissolve (0.5s)'}
+                </span>
+                <span className="text-[9px] font-mono text-[#636976]">Shift+D</span>
               </button>
             )}
 

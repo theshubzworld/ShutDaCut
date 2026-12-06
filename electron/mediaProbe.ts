@@ -312,7 +312,7 @@ async function extractFilmstripDataUrls(
   filePath: string,
   kind: MediaKind,
   durationSec: number,
-  count = 6
+  count = 16
 ): Promise<string[]> {
   if (kind !== 'video') return [];
   const ffmpeg = resolveFfmpegPath();

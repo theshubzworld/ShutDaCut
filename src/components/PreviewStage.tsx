@@ -26,16 +26,19 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { evaluateClipVolume } from '../../shared/keyframes';
+import { getSpeedCurveRate, mapTimelineToSourceProgress } from '../../shared/speedCurves';
+import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../../shared/transitions';
 import {
   ASPECT_RATIO_DIMENSIONS,
   DEFAULT_AUDIO_FX,
   type AspectRatioId,
   type CaptionPresetId,
+  type TimelineClip,
 } from '../../shared/types';
 import { renderCompositeFrame, type ClipOverlayRect } from '../engine/compositor';
 import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/playheadClock';
 import {
-  CAPTION_PRESETS,
+  getCaptionStyleLook,
   useEditorStore,
   type MonitorZoomMode,
 } from '../store/editorStore';
@@ -57,11 +60,56 @@ function computeFadeGain(clipPosMs: number, durationMs: number, fadeInMs: number
   return gain;
 }
 
+/**
+ * Maps each video/audio clip.id to a shared media-element poolKey across continuous
+ * blade-split chains on the same track. That way crossing a blade cut NEVER pauses,
+ * seeks, or cold-starts a new <video>/<audio> decoder — eliminating the 50–140ms
+ * spin-up lag that caused multi-track audio echo/mismatch after a blade cut!
+ */
+function buildMediaPoolKeyMap(clips: TimelineClip[]): Map<string, string> {
+  const keyMap = new Map<string, string>();
+  const byTrack = new Map<string, TimelineClip[]>();
+  for (const c of clips) {
+    if (c.kind !== 'video' && c.kind !== 'audio') continue;
+    const list = byTrack.get(c.trackId);
+    if (list) list.push(c);
+    else byTrack.set(c.trackId, [c]);
+  }
+  for (const list of byTrack.values()) {
+    list.sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+    let prev: TimelineClip | null = null;
+    let chainKey = '';
+    for (const c of list) {
+      const noCurve =
+        (!prev?.speedCurve || prev.speedCurve === 'none') &&
+        (!c.speedCurve || c.speedCurve === 'none');
+      if (
+        prev &&
+        prev.kind === c.kind &&
+        noCurve &&
+        !c.disabled &&
+        !prev.disabled &&
+        isContinuousBladeSeam(prev, c)
+      ) {
+        keyMap.set(c.id, chainKey);
+      } else {
+        chainKey = c.id;
+        keyMap.set(c.id, chainKey);
+      }
+      prev = c;
+    }
+  }
+  return keyMap;
+}
+
 interface AudioChainNodes {
   source: MediaElementAudioSourceNode;
   bass: BiquadFilterNode;
   mid: BiquadFilterNode;
   treble: BiquadFilterNode;
+  vcFilter: BiquadFilterNode;
+  delay: DelayNode;
+  delayGain: GainNode;
   compressor: DynamicsCompressorNode;
   panner: StereoPannerNode;
   gain: GainNode;
@@ -112,6 +160,8 @@ export const PreviewStage: React.FC = () => {
   const scrubThumbRef = useRef<HTMLDivElement | null>(null);
 
   const videoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const clipVideoMapRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const mediaPoolKeyRef = useRef<Map<string, string>>(new Map());
   const frameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const beforeVideoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const beforeFrameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
@@ -183,6 +233,15 @@ export const PreviewStage: React.FC = () => {
       treble.type = 'highshelf';
       treble.frequency.value = 8000;
 
+      const vcFilter = ctx.createBiquadFilter();
+      vcFilter.type = 'allpass';
+      vcFilter.frequency.value = 1000;
+
+      const delay = ctx.createDelay(0.6);
+      delay.delayTime.value = 0.001;
+      const delayGain = ctx.createGain();
+      delayGain.gain.value = 0;
+
       const compressor = ctx.createDynamicsCompressor();
       compressor.threshold.value = -18;
       compressor.ratio.value = 1; // bypassed unless enabled
@@ -193,12 +252,27 @@ export const PreviewStage: React.FC = () => {
       source.connect(bass);
       bass.connect(mid);
       mid.connect(treble);
-      treble.connect(compressor);
+      treble.connect(vcFilter);
+      vcFilter.connect(compressor);
+      vcFilter.connect(delay);
+      delay.connect(delayGain);
+      delayGain.connect(compressor);
       compressor.connect(panner);
       panner.connect(gain);
       gain.connect(ctx.destination);
 
-      const chain: AudioChainNodes = { source, bass, mid, treble, compressor, panner, gain };
+      const chain: AudioChainNodes = {
+        source,
+        bass,
+        mid,
+        treble,
+        vcFilter,
+        delay,
+        delayGain,
+        compressor,
+        panner,
+        gain,
+      };
       audioNodesRef.current.set(clipId, chain);
       return chain;
     } catch {
@@ -209,17 +283,24 @@ export const PreviewStage: React.FC = () => {
   // Sync media pool + automatic proxy fallback + Original-vs-AI Before video pool
   useEffect(() => {
     const assetMap = new Map(assets.map((a) => [a.id, a]));
+    const poolKeyMap = buildMediaPoolKeyMap(clips);
+    mediaPoolKeyRef.current = poolKeyMap;
     const activeV = new Set<string>();
+    const activeClipIds = new Set<string>();
     const activeBeforeV = new Set<string>();
     const activeA = new Set<string>();
+    const nextClipVideoMap = new Map<string, HTMLVideoElement>();
 
     for (const clip of clips) {
+      activeClipIds.add(clip.id);
       if (!clip.assetId) continue;
       const asset = assetMap.get(clip.assetId);
       if (!asset) continue;
 
       if (clip.kind === 'video') {
-        activeV.add(clip.id);
+        const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
+        const alreadyAllocatedThisPass = activeV.has(poolKey);
+        activeV.add(poolKey);
         // When Before/After Compare is ON for an AI-enhanced MP4, use full-res source so 2x/4x detail is visible!
         const useFullResForCompare =
           beforeAfterEnabled &&
@@ -227,8 +308,8 @@ export const PreviewStage: React.FC = () => {
           asset.filePath.toLowerCase().endsWith('.mp4') &&
           !proxyAttemptedRef.current.has(asset.id);
         const playableUrl = useFullResForCompare ? asset.mediaUrl : asset.previewUrl || asset.mediaUrl;
-        let vid = videoPoolRef.current.get(clip.id);
-        if (!vid || vid.dataset.src !== playableUrl) {
+        let vid = videoPoolRef.current.get(poolKey);
+        if (!alreadyAllocatedThisPass && (!vid || vid.dataset.src !== playableUrl)) {
           if (vid) {
             vid.onerror = null;
             vid.onloadedmetadata = null;
@@ -237,7 +318,7 @@ export const PreviewStage: React.FC = () => {
             vid.removeAttribute('src');
             vid.load();
           }
-          const prevChain = audioNodesRef.current.get(clip.id);
+          const prevChain = audioNodesRef.current.get(poolKey);
           if (prevChain) {
             try {
               prevChain.source.disconnect();
@@ -245,7 +326,7 @@ export const PreviewStage: React.FC = () => {
             } catch {
               // ignore
             }
-            audioNodesRef.current.delete(clip.id);
+            audioNodesRef.current.delete(poolKey);
           }
           vid = document.createElement('video');
           vid.crossOrigin = 'anonymous'; // safe because sdc-media:// has corsEnabled:true + ACAO:*
@@ -254,6 +335,7 @@ export const PreviewStage: React.FC = () => {
           vid.playsInline = true;
           vid.muted = true;
 
+          const pKey = poolKey;
           const cid = clip.id;
           const aid = asset.id;
           const fpath = asset.filePath;
@@ -275,7 +357,7 @@ export const PreviewStage: React.FC = () => {
           vid.onloadeddata = () => setDecodeNotice(null);
           vid.onerror = async () => {
             // Ignore synthetic errors fired on detached/cleaned-up <video> elements
-            if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(cid) !== vid) {
+            if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(pKey) !== vid) {
               return;
             }
             // Never transcode .webm clips to H.264 .mp4 proxy — H.264 strips alpha transparency!
@@ -300,8 +382,11 @@ export const PreviewStage: React.FC = () => {
 
           vid.src = playableUrl;
           vid.load();
-          videoPoolRef.current.set(clip.id, vid);
-          if (asset.hasAudio) ensureWebAudioChain(clip.id, vid);
+          videoPoolRef.current.set(poolKey, vid);
+          if (asset.hasAudio) ensureWebAudioChain(poolKey, vid);
+        }
+        if (vid) {
+          nextClipVideoMap.set(clip.id, vid);
         }
 
         // Load synced Original (Before) video element when Before/After Compare is ON for AI-enhanced clips
@@ -346,11 +431,13 @@ export const PreviewStage: React.FC = () => {
           }
         }
       } else if (clip.kind === 'audio') {
-        activeA.add(clip.id);
+        const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
+        const alreadyAllocatedThisPass = activeA.has(poolKey);
+        activeA.add(poolKey);
         const playableAudioUrl = asset.previewUrl || asset.mediaUrl;
-        let aud = audioPoolRef.current.get(clip.id);
-        if (!aud || aud.dataset.src !== playableAudioUrl) {
-          const prevChain = audioNodesRef.current.get(clip.id);
+        let aud = audioPoolRef.current.get(poolKey);
+        if (!alreadyAllocatedThisPass && (!aud || aud.dataset.src !== playableAudioUrl)) {
+          const prevChain = audioNodesRef.current.get(poolKey);
           if (prevChain) {
             try {
               prevChain.source.disconnect();
@@ -358,7 +445,7 @@ export const PreviewStage: React.FC = () => {
             } catch {
               // ignore
             }
-            audioNodesRef.current.delete(clip.id);
+            audioNodesRef.current.delete(poolKey);
           }
           aud = document.createElement('audio');
           aud.crossOrigin = 'anonymous';
@@ -366,8 +453,8 @@ export const PreviewStage: React.FC = () => {
           aud.preload = 'auto';
           aud.src = playableAudioUrl;
           aud.load();
-          audioPoolRef.current.set(clip.id, aud);
-          ensureWebAudioChain(clip.id, aud);
+          audioPoolRef.current.set(poolKey, aud);
+          ensureWebAudioChain(poolKey, aud);
         }
       } else if (clip.kind === 'image') {
         if (!imagePoolRef.current.has(asset.id)) {
@@ -379,6 +466,8 @@ export const PreviewStage: React.FC = () => {
       }
     }
 
+    clipVideoMapRef.current = nextClipVideoMap;
+
     for (const [id, el] of videoPoolRef.current.entries()) {
       if (!activeV.has(id)) {
         el.onerror = null;
@@ -388,8 +477,12 @@ export const PreviewStage: React.FC = () => {
         el.removeAttribute('src');
         el.load();
         videoPoolRef.current.delete(id);
-        frameCacheRef.current.delete(id);
         audioNodesRef.current.delete(id);
+      }
+    }
+    for (const id of Array.from(frameCacheRef.current.keys())) {
+      if (!activeClipIds.has(id)) {
+        frameCacheRef.current.delete(id);
       }
     }
     for (const [id, el] of beforeVideoPoolRef.current.entries()) {
@@ -431,11 +524,41 @@ export const PreviewStage: React.FC = () => {
       const chain = audioNodesRef.current.get(clipId);
       if (!chain) return;
       const fx = clip.audioFx || DEFAULT_AUDIO_FX;
-      chain.bass.gain.value = fx.eqBass || 0;
-      chain.mid.gain.value = fx.eqMid || 0;
-      chain.treble.gain.value = fx.eqTreble || 0;
+      const vc = fx.voiceChanger || 'none';
+      chain.bass.gain.value =
+        (fx.eqBass || 0) + (vc === 'deep' ? 9 : vc === 'chipmunk' ? -8 : vc === 'lofi' ? 4 : 0);
+      chain.mid.gain.value =
+        (fx.eqMid || 0) + (vc === 'radio' ? 8 : vc === 'robot' ? 6 : 0);
+      chain.treble.gain.value =
+        (fx.eqTreble || 0) + (vc === 'deep' ? -7 : vc === 'chipmunk' ? 7 : vc === 'lofi' ? -9 : 0);
+
+      if (vc === 'radio') {
+        chain.vcFilter.type = 'bandpass';
+        chain.vcFilter.frequency.value = 1350;
+        chain.vcFilter.Q.value = 1.6;
+        chain.delayGain.gain.value = 0;
+      } else if (vc === 'lofi') {
+        chain.vcFilter.type = 'lowpass';
+        chain.vcFilter.frequency.value = 2200;
+        chain.vcFilter.Q.value = 0.8;
+        chain.delayGain.gain.value = 0;
+      } else if (vc === 'robot') {
+        chain.vcFilter.type = 'peaking';
+        chain.vcFilter.frequency.value = 900;
+        chain.vcFilter.Q.value = 4;
+        chain.delay.delayTime.value = 0.018;
+        chain.delayGain.gain.value = 0.65;
+      } else if (vc === 'echo_hall') {
+        chain.vcFilter.type = 'allpass';
+        chain.delay.delayTime.value = 0.24;
+        chain.delayGain.gain.value = 0.45;
+      } else {
+        chain.vcFilter.type = 'allpass';
+        chain.delayGain.gain.value = 0;
+      }
+
       chain.panner.pan.value = Math.max(-1, Math.min(1, fx.pan || 0));
-      chain.compressor.ratio.value = fx.compressor || clip.voiceEnhance ? 4 : 1;
+      chain.compressor.ratio.value = fx.compressor || clip.voiceEnhance || vc === 'radio' ? 4 : 1;
       const liveVol = evaluateClipVolume(clip, getPlayheadMs());
       chain.gain.gain.value = muted ? 0 : Math.max(0, Math.min(2, liveVol * fadeGain));
     };
@@ -446,22 +569,33 @@ export const PreviewStage: React.FC = () => {
       const st = useEditorStore.getState();
       let tMs = getPlayheadMs();
 
+      const trackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
+      const trackOrderMap = new Map(st.tracks.map((tr, idx) => [tr.id, idx]));
+      const poolKeyMap = mediaPoolKeyRef.current;
+
       if (st.isPlaying) {
         if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
           audioCtxRef.current.resume().catch(() => {});
         }
         const dur = st.getTimelineDurationMs();
 
-        // Hardware-clock assist: if a single active video clip is smoothly playing, sync gently to it
+        // Hardware-clock assist: prefer the bottom uninterrupted video track (e.g. V1) so
+        // cutting an overlay track (V2) above never causes the master timeline clock to jump!
         let masterClockApplied = false;
-        const primaryClip = st.clips.find(
-          (c) =>
-            c.kind === 'video' &&
-            tMs >= c.timelineStartMs &&
-            tMs < c.timelineStartMs + c.durationMs
-        );
-        if (primaryClip) {
-          const pv = videoPoolRef.current.get(primaryClip.id);
+        const primaryCandidates = st.clips
+          .filter(
+            (c) =>
+              c.kind === 'video' &&
+              !c.disabled &&
+              (!c.speedCurve || c.speedCurve === 'none') &&
+              tMs >= c.timelineStartMs &&
+              tMs < c.timelineStartMs + c.durationMs
+          )
+          .sort((a, b) => (trackOrderMap.get(b.trackId) ?? 0) - (trackOrderMap.get(a.trackId) ?? 0));
+
+        for (const primaryClip of primaryCandidates) {
+          const pKey = poolKeyMap.get(primaryClip.id) ?? primaryClip.id;
+          const pv = videoPoolRef.current.get(pKey);
           if (pv && !pv.paused && !pv.ended && !pv.seeking && pv.readyState >= 3) {
             const vidTlMs =
               primaryClip.timelineStartMs +
@@ -469,6 +603,7 @@ export const PreviewStage: React.FC = () => {
             if (Math.abs(vidTlMs - tMs) < 350 && vidTlMs >= primaryClip.timelineStartMs) {
               tMs = vidTlMs;
               masterClockApplied = true;
+              break;
             }
           }
         }
@@ -488,47 +623,95 @@ export const PreviewStage: React.FC = () => {
         setPlayheadClock(tMs);
       }
 
-      const trackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
       const anySoloAudio = st.tracks.some((tr) => tr.type !== 'text' && tr.solo);
+
+      interface ActiveMediaDrive {
+        clip: TimelineClip;
+        poolKey: string;
+        muted: boolean;
+        fadeGain: number;
+        expectedSrcSec: number;
+        targetRate: number;
+        inVisualOnlyTail: boolean;
+        isMasterClock: boolean;
+      }
+
+      const activeVidByPool = new Map<string, ActiveMediaDrive>();
+      const upcomingVidByPool = new Map<string, number>();
+      const activeAudByPool = new Map<string, ActiveMediaDrive>();
+      const upcomingAudByPool = new Map<string, number>();
+
       for (const clip of st.clips) {
+        if (clip.kind !== 'video' && clip.kind !== 'audio') continue;
         const track = trackMap.get(clip.trackId);
-        const inRange = !clip.disabled && tMs >= clip.timelineStartMs && tMs < clip.timelineStartMs + clip.durationMs;
+        const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
+        const outTail = findOutgoingTransitionTail(clip, st.clips);
+        const effEndMs = clip.timelineStartMs + clip.durationMs + (outTail ? outTail.durationMs : 0);
+        const inRange = !clip.disabled && tMs >= clip.timelineStartMs && tMs < effEndMs;
+        const inVisualOnlyTail = Boolean(outTail && tMs >= clip.timelineStartMs + clip.durationMs && tMs < effEndMs);
+
+        // Pre-warm upcoming non-continuous clips within 600ms of entering playhead
+        if (!inRange && !clip.disabled && st.isPlaying && clip.timelineStartMs > tMs && clip.timelineStartMs - tMs <= 600) {
+          const targetMap = clip.kind === 'video' ? upcomingVidByPool : upcomingAudByPool;
+          if (!targetMap.has(poolKey)) {
+            targetMap.set(poolKey, Math.max(0, clip.sourceStartMs / 1000));
+          }
+        }
+
+        const bladeSeamOut = Boolean(outTail && isContinuousBladeSeam(clip, outTail.nextClip));
+        const prevClip = clip.transitionIn && clip.transitionIn.type !== 'none' ? findAdjacentPrevClip(clip, st.clips) : null;
+        const bladeSeamIn = Boolean(prevClip && isContinuousBladeSeam(prevClip, clip));
+
         const clipPosMs = Math.max(0, tMs - clip.timelineStartMs);
-        const expectedSrcSec = Math.max(0, (clip.sourceStartMs + clipPosMs * clip.speed) / 1000);
-        const fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
+        const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
+        const clipU = clip.durationMs > 0 ? Math.max(0, Math.min(1, clipPosMs / clip.durationMs)) : 0;
+        const mappedPosMs = hasSpeedCurve
+          ? mapTimelineToSourceProgress(clipU, clip.speedCurve) * clip.durationMs
+          : clipPosMs;
+        const curveRateMul = hasSpeedCurve ? getSpeedCurveRate(clipU, clip.speedCurve) : 1;
+        const expectedSrcSec = Math.max(0, (clip.sourceStartMs + mappedPosMs * clip.speed) / 1000);
+        let fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
+        // Smooth constant-power audio crossfade ONLY between two DIFFERENT clips —
+        // on a continuous blade-split seam, hand off audio cleanly with zero overlap/echo/delay!
+        if (inVisualOnlyTail && outTail) {
+          if (bladeSeamOut) {
+            fadeGain = 0;
+          } else {
+            const u = Math.max(0, Math.min(1, (tMs - (clip.timelineStartMs + clip.durationMs)) / Math.max(1, outTail.durationMs)));
+            fadeGain *= Math.cos(u * Math.PI * 0.5);
+          }
+        } else if (
+          !bladeSeamIn &&
+          clip.transitionIn &&
+          clip.transitionIn.type !== 'none' &&
+          clip.transitionIn.durationMs > 30
+        ) {
+          const trDur = Math.max(40, Math.min(clip.durationMs * 0.85, clip.transitionIn.durationMs));
+          if (clipPosMs < trDur) {
+            const u = Math.max(0, Math.min(1, clipPosMs / trDur));
+            fadeGain *= Math.sin(u * Math.PI * 0.5);
+          }
+        }
         const soloBlocked = anySoloAudio && !track?.solo;
+        const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
+        const targetRate = Math.max(0.25, Math.min(4, clip.speed * curveRateMul * Math.abs(st.playbackRate)));
 
         if (clip.kind === 'video') {
-          const vid = videoPoolRef.current.get(clip.id);
-          if (!vid) continue;
-          const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
-          const hasWebAudio = audioNodesRef.current.has(clip.id);
-          vid.muted = hasWebAudio ? false : !st.isPlaying || muted;
-          if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, clip.volume * fadeGain));
-          else applyAudioNodes(clip.id, clip, !st.isPlaying || muted, fadeGain);
-
-          const targetRate = Math.max(0.25, Math.min(4, clip.speed * Math.abs(st.playbackRate)));
-          if (Math.abs(vid.playbackRate - targetRate) > 0.01) vid.playbackRate = targetRate;
-
           if (inRange && !track?.hidden) {
-            if (vid.readyState >= 1) {
-              const clampedSec = Number.isFinite(vid.duration)
-                ? Math.min(Math.max(0, vid.duration - 0.03), expectedSrcSec)
-                : expectedSrcSec;
-              const drift = Math.abs(vid.currentTime - clampedSec);
-              // Wider tolerance during playback (0.45s) prevents fighting hardware decoding!
-              if (drift > (st.isPlaying ? 0.45 : 0.035) && !vid.seeking) {
-                try {
-                  vid.currentTime = clampedSec;
-                } catch {
-                  // ignore
-                }
-              }
+            const existing = activeVidByPool.get(poolKey);
+            // Prefer the clip inside its main range over a shared blade-seam sibling's visual-only tail
+            if (!existing || (existing.inVisualOnlyTail && !inVisualOnlyTail)) {
+              activeVidByPool.set(poolKey, {
+                clip,
+                poolKey,
+                muted,
+                fadeGain,
+                expectedSrcSec,
+                targetRate,
+                inVisualOnlyTail,
+                isMasterClock: false,
+              });
             }
-            if (st.isPlaying && vid.paused && vid.readyState >= 2) vid.play().catch(() => {});
-            else if (!st.isPlaying && !vid.paused) vid.pause();
-          } else if (!vid.paused) {
-            vid.pause();
           }
 
           // Keep synced Original (Before) video locked in time during Before/After Compare
@@ -539,10 +722,10 @@ export const PreviewStage: React.FC = () => {
             if (st.beforeAfterEnabled && inRange && !track?.hidden) {
               if (bvid.readyState >= 1) {
                 const bClamped = Number.isFinite(bvid.duration)
-                  ? Math.min(Math.max(0, bvid.duration - 0.03), expectedSrcSec)
+                  ? Math.min(Math.max(0, bvid.duration - 0.005), expectedSrcSec)
                   : expectedSrcSec;
                 const bDrift = Math.abs(bvid.currentTime - bClamped);
-                if (bDrift > (st.isPlaying ? 0.35 : 0.03) && !bvid.seeking) {
+                if (bDrift > (st.isPlaying ? 0.14 : 0.004) && !bvid.seeking) {
                   try {
                     bvid.currentTime = bClamped;
                   } catch {
@@ -557,34 +740,155 @@ export const PreviewStage: React.FC = () => {
             }
           }
         } else if (clip.kind === 'audio') {
-          const aud = audioPoolRef.current.get(clip.id);
-          if (!aud) continue;
-          const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
-          const hasWebAudio = audioNodesRef.current.has(clip.id);
-          aud.muted = hasWebAudio ? false : !st.isPlaying || muted;
-          if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, clip.volume * fadeGain));
-          else applyAudioNodes(clip.id, clip, !st.isPlaying || muted, fadeGain);
+          if (inRange && !muted) {
+            const existing = activeAudByPool.get(poolKey);
+            if (!existing || (existing.inVisualOnlyTail && !inVisualOnlyTail)) {
+              activeAudByPool.set(poolKey, {
+                clip,
+                poolKey,
+                muted,
+                fadeGain,
+                expectedSrcSec,
+                targetRate,
+                inVisualOnlyTail,
+                isMasterClock: false,
+              });
+            }
+          }
+        }
+      }
 
-          const targetRate = Math.max(0.25, Math.min(4, clip.speed * Math.abs(st.playbackRate)));
-          if (Math.abs(aud.playbackRate - targetRate) > 0.01) aud.playbackRate = targetRate;
+      // Drive each unique pooled <video> element ONCE per tick with tight multi-track PLL phase-lock
+      for (const [poolKey, vid] of videoPoolRef.current.entries()) {
+        const drive = activeVidByPool.get(poolKey);
+        const hasWebAudio = audioNodesRef.current.has(poolKey);
+        if (drive) {
+          vid.muted = hasWebAudio ? false : !st.isPlaying || drive.muted;
+          if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
+          else applyAudioNodes(poolKey, drive.clip, !st.isPlaying || drive.muted, drive.fadeGain);
 
-          if (inRange && st.isPlaying && !muted) {
-            if (aud.readyState >= 1) {
-              const clampedSec = Number.isFinite(aud.duration)
-                ? Math.min(Math.max(0, aud.duration - 0.03), expectedSrcSec)
-                : expectedSrcSec;
-              const drift = Math.abs(aud.currentTime - clampedSec);
-              if (drift > 0.4 && !aud.seeking) {
+          let effectiveRate = drive.targetRate;
+          if (vid.readyState >= 1) {
+            const clampedSec = Number.isFinite(vid.duration)
+              ? Math.min(Math.max(0, vid.duration - 0.005), drive.expectedSrcSec)
+              : drive.expectedSrcSec;
+            const signedDrift = clampedSec - vid.currentTime;
+            const absDrift = Math.abs(signedDrift);
+
+            if (!st.isPlaying) {
+              // 4ms paused tolerance guarantees instant 1-frame stepping at 24/30/60/120fps
+              if (absDrift > 0.004 && !vid.seeking) {
+                try {
+                  vid.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              }
+            } else if (vid.paused) {
+              // Starting fresh playback: snap tightly before play() so multi-track clips launch in sync
+              if (absDrift > 0.015 && !vid.seeking) {
+                try {
+                  vid.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              }
+            } else if (!vid.seeking) {
+              // Playing: hard-seek if > 140ms off, or gently phase-lock via micro-rate PLL (20ms–140ms)
+              if (absDrift > 0.14) {
+                try {
+                  vid.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              } else if (absDrift > 0.02) {
+                const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
+                effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
+              }
+            }
+          }
+
+          if (Math.abs(vid.playbackRate - effectiveRate) > 0.008) {
+            vid.playbackRate = effectiveRate;
+          }
+          if (st.isPlaying && vid.paused && vid.readyState >= 2) vid.play().catch(() => {});
+          else if (!st.isPlaying && !vid.paused) vid.pause();
+        } else {
+          if (!vid.paused) vid.pause();
+          if (hasWebAudio) {
+            const chain = audioNodesRef.current.get(poolKey);
+            if (chain) chain.gain.gain.value = 0;
+          } else {
+            vid.muted = true;
+          }
+          // Pre-park upcoming non-continuous video element so it's warm before playhead arrives
+          const upcomingSec = upcomingVidByPool.get(poolKey);
+          if (upcomingSec !== undefined && vid.readyState >= 1 && !vid.seeking && Math.abs(vid.currentTime - upcomingSec) > 0.04) {
+            try {
+              vid.currentTime = upcomingSec;
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }
+
+      // Drive each unique pooled <audio> element ONCE per tick with matching PLL phase-lock
+      for (const [poolKey, aud] of audioPoolRef.current.entries()) {
+        const drive = activeAudByPool.get(poolKey);
+        const hasWebAudio = audioNodesRef.current.has(poolKey);
+        if (drive && st.isPlaying) {
+          aud.muted = hasWebAudio ? false : drive.muted;
+          if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
+          else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain);
+
+          let effectiveRate = drive.targetRate;
+          if (aud.readyState >= 1) {
+            const clampedSec = Number.isFinite(aud.duration)
+              ? Math.min(Math.max(0, aud.duration - 0.03), drive.expectedSrcSec)
+              : drive.expectedSrcSec;
+            const signedDrift = clampedSec - aud.currentTime;
+            const absDrift = Math.abs(signedDrift);
+            if (aud.paused) {
+              if (absDrift > 0.015 && !aud.seeking) {
                 try {
                   aud.currentTime = clampedSec;
                 } catch {
                   // ignore
                 }
               }
+            } else if (!aud.seeking) {
+              if (absDrift > 0.14) {
+                try {
+                  aud.currentTime = clampedSec;
+                } catch {
+                  // ignore
+                }
+              } else if (absDrift > 0.02) {
+                const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
+                effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
+              }
             }
-            if (aud.paused && aud.readyState >= 2) aud.play().catch(() => {});
-          } else if (!aud.paused) {
-            aud.pause();
+          }
+          if (Math.abs(aud.playbackRate - effectiveRate) > 0.008) {
+            aud.playbackRate = effectiveRate;
+          }
+          if (aud.paused && aud.readyState >= 2) aud.play().catch(() => {});
+        } else {
+          if (!aud.paused) aud.pause();
+          if (hasWebAudio) {
+            const chain = audioNodesRef.current.get(poolKey);
+            if (chain) chain.gain.gain.value = 0;
+          } else {
+            aud.muted = true;
+          }
+          const upcomingSec = upcomingAudByPool.get(poolKey);
+          if (upcomingSec !== undefined && aud.readyState >= 1 && !aud.seeking && Math.abs(aud.currentTime - upcomingSec) > 0.04) {
+            try {
+              aud.currentTime = upcomingSec;
+            } catch {
+              // ignore
+            }
           }
         }
       }
@@ -612,7 +916,7 @@ export const PreviewStage: React.FC = () => {
             beforeAfterPos: st.beforeAfterPos,
             aspectRatio: st.aspectRatio,
             snapCrosshair: snapCrossRef.current,
-            videoElements: videoPoolRef.current,
+            videoElements: clipVideoMapRef.current,
             frameCache: frameCacheRef.current,
             beforeVideoElements: beforeVideoPoolRef.current,
             beforeFrameCache: beforeFrameCacheRef.current,
@@ -713,14 +1017,105 @@ export const PreviewStage: React.FC = () => {
     if (!selectedClip || selectedClip.kind === 'audio') return;
     e.stopPropagation();
     commitHistorySnapshot();
-    const startX = e.clientX;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const cxPx = rect.left + (selectedRect ? selectedRect.cx : 0.5 + selectedClip.transform.x * 0.5) * rect.width;
+    const cyPx = rect.top + (selectedRect ? selectedRect.cy : 0.5 + selectedClip.transform.y * 0.5) * rect.height;
+    const origDist = Math.max(16, Math.hypot(e.clientX - cxPx, e.clientY - cyPx));
     const origScale = selectedClip.transform.scale;
+    const origBoxX = selectedClip.transform.boxScaleX;
+    const origBoxY = selectedClip.transform.boxScaleY;
 
     const onMove = (ev: PointerEvent) => {
-      const delta = (ev.clientX - startX) / 220;
-      updateClipTransform(selectedClip.id, {
-        scale: Math.max(0.2, Math.min(2.5, Math.round((origScale + delta) * 100) / 100)),
-      });
+      const curDist = Math.max(8, Math.hypot(ev.clientX - cxPx, ev.clientY - cyPx));
+      const factor = curDist / origDist;
+      const nextScale = Math.max(0.12, Math.min(2.5, Math.round(origScale * factor * 100) / 100));
+      if (origBoxX !== undefined || origBoxY !== undefined) {
+        const baseX = origBoxX ?? origScale;
+        const baseY = origBoxY ?? origScale;
+        updateClipTransform(selectedClip.id, {
+          scale: nextScale,
+          boxScaleX: Math.max(0.1, Math.min(2.5, Math.round(baseX * factor * 100) / 100)),
+          boxScaleY: Math.max(0.1, Math.min(2.5, Math.round(baseY * factor * 100) / 100)),
+        });
+      } else {
+        updateClipTransform(selectedClip.id, { scale: nextScale });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Edge Resize Handles (Top-Middle, Bottom-Middle, Left-Middle, Right-Middle) — anchors opposite edge cleanly!
+  const startEdgeResizeHandle = (edge: 'top' | 'bottom' | 'left' | 'right') => (e: React.PointerEvent) => {
+    if (!selectedClip || (selectedClip.kind !== 'video' && selectedClip.kind !== 'image')) return;
+    e.stopPropagation();
+    commitHistorySnapshot();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    const initW = selectedRect ? selectedRect.w : selectedClip.transform.boxScaleX ?? selectedClip.transform.scale;
+    const initH = selectedRect ? selectedRect.h : selectedClip.transform.boxScaleY ?? selectedClip.transform.scale;
+    const initCx = selectedRect ? selectedRect.cx : 0.5 + selectedClip.transform.x * 0.5;
+    const initCy = selectedRect ? selectedRect.cy : 0.5 + selectedClip.transform.y * 0.5;
+    const origTop = initCy - initH / 2;
+    const origBot = initCy + initH / 2;
+    const origLeft = initCx - initW / 2;
+    const origRight = initCx + initW / 2;
+
+    const onMove = (ev: PointerEvent) => {
+      const dxNorm = (ev.clientX - startX) / Math.max(1, rect.width);
+      const dyNorm = (ev.clientY - startY) / Math.max(1, rect.height);
+
+      if (edge === 'top') {
+        const nextTop = Math.max(-0.5, Math.min(origBot - 0.08, origTop + dyNorm));
+        const nextH = Math.max(0.08, Math.min(2.5, origBot - nextTop));
+        const nextCy = origBot - nextH / 2;
+        updateClipTransform(selectedClip.id, {
+          fit: 'cover',
+          boxScaleX: Math.round(initW * 1000) / 1000,
+          boxScaleY: Math.round(nextH * 1000) / 1000,
+          y: Math.round((nextCy - 0.5) * 2000) / 1000,
+        });
+      } else if (edge === 'bottom') {
+        const nextBot = Math.min(1.5, Math.max(origTop + 0.08, origBot + dyNorm));
+        const nextH = Math.max(0.08, Math.min(2.5, nextBot - origTop));
+        const nextCy = origTop + nextH / 2;
+        updateClipTransform(selectedClip.id, {
+          fit: 'cover',
+          boxScaleX: Math.round(initW * 1000) / 1000,
+          boxScaleY: Math.round(nextH * 1000) / 1000,
+          y: Math.round((nextCy - 0.5) * 2000) / 1000,
+        });
+      } else if (edge === 'left') {
+        const nextLeft = Math.max(-0.5, Math.min(origRight - 0.08, origLeft + dxNorm));
+        const nextW = Math.max(0.08, Math.min(2.5, origRight - nextLeft));
+        const nextCx = origRight - nextW / 2;
+        updateClipTransform(selectedClip.id, {
+          fit: 'cover',
+          boxScaleX: Math.round(nextW * 1000) / 1000,
+          boxScaleY: Math.round(initH * 1000) / 1000,
+          x: Math.round((nextCx - 0.5) * 2000) / 1000,
+        });
+      } else {
+        const nextRight = Math.min(1.5, Math.max(origLeft + 0.08, origRight + dxNorm));
+        const nextW = Math.max(0.08, Math.min(2.5, nextRight - origLeft));
+        const nextCx = origLeft + nextW / 2;
+        updateClipTransform(selectedClip.id, {
+          fit: 'cover',
+          boxScaleX: Math.round(nextW * 1000) / 1000,
+          boxScaleY: Math.round(initH * 1000) / 1000,
+          x: Math.round((nextCx - 0.5) * 2000) / 1000,
+        });
+      }
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -960,15 +1355,46 @@ export const PreviewStage: React.FC = () => {
                 height: `${selectedRect.h * 100}%`,
               }}
             >
-              {['-top-1 -left-1', '-top-1 -right-1', '-bottom-1 -left-1', '-bottom-1 -right-1'].map(
-                (pos, i) => (
+              {(
+                [
+                  { pos: '-top-1.5 -left-1.5', cur: 'cursor-nwse-resize' },
+                  { pos: '-top-1.5 -right-1.5', cur: 'cursor-nesw-resize' },
+                  { pos: '-bottom-1.5 -left-1.5', cur: 'cursor-nesw-resize' },
+                  { pos: '-bottom-1.5 -right-1.5', cur: 'cursor-nwse-resize' },
+                ] as const
+              ).map((h, i) => (
+                <div
+                  key={i}
+                  onPointerDown={startScaleHandle}
+                  className={`absolute ${h.pos} w-3 h-3 rounded-full bg-white border-[1.5px] border-signal-500 ${h.cur} shadow z-20`}
+                  title="Drag corner outward/inward to scale proportionally"
+                />
+              ))}
+
+              {/* Edge Resize Handles (Top-Middle, Bottom-Middle, Left-Middle, Right-Middle) for Video/Image */}
+              {(selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
+                <>
                   <div
-                    key={i}
-                    onPointerDown={startScaleHandle}
-                    className={`absolute ${pos} w-2.5 h-2.5 rounded-full bg-white border-[1.5px] border-signal-500 cursor-nwse-resize shadow`}
-                    title="Drag to scale"
+                    onPointerDown={startEdgeResizeHandle('top')}
+                    className="absolute -top-1 left-1/2 -translate-x-1/2 w-6 h-2 rounded-full bg-white border border-signal-500 cursor-ns-resize shadow z-20"
+                    title="Drag top edge to resize height"
                   />
-                )
+                  <div
+                    onPointerDown={startEdgeResizeHandle('bottom')}
+                    className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-6 h-2 rounded-full bg-white border border-signal-500 cursor-ns-resize shadow z-20"
+                    title="Drag bottom edge to resize height"
+                  />
+                  <div
+                    onPointerDown={startEdgeResizeHandle('left')}
+                    className="absolute top-1/2 -left-1 -translate-y-1/2 w-2 h-6 rounded-full bg-white border border-signal-500 cursor-ew-resize shadow z-20"
+                    title="Drag left edge to resize width"
+                  />
+                  <div
+                    onPointerDown={startEdgeResizeHandle('right')}
+                    className="absolute top-1/2 -right-1 -translate-y-1/2 w-2 h-6 rounded-full bg-white border border-signal-500 cursor-ew-resize shadow z-20"
+                    title="Drag right edge to resize width"
+                  />
+                </>
               )}
 
               {selectedClip.kind === 'text' && selectedClip.textStyle && (
@@ -1014,7 +1440,7 @@ export const PreviewStage: React.FC = () => {
                         CAPTION_CYCLE[
                           (CAPTION_CYCLE.indexOf(selectedClip.textStyle!.preset) + 1) % CAPTION_CYCLE.length
                         ];
-                      updateSelectedTextStyle({ ...CAPTION_PRESETS[nextPreset] });
+                      updateSelectedTextStyle(getCaptionStyleLook(nextPreset));
                     }}
                     className="p-1 rounded text-white/80 hover:text-signal-400 hover:bg-white/10"
                     title="Cycle Caption Style"
@@ -1106,7 +1532,10 @@ export const PreviewStage: React.FC = () => {
             <SkipBack className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => setPlayheadMs(Math.max(0, getPlayheadMs() - Math.round(1000 / 30)))}
+            onClick={() => {
+              const stepMs = 1000 / Math.max(1, useEditorStore.getState().fps || 30);
+              setPlayheadMs(Math.max(0, getPlayheadMs() - stepMs));
+            }}
             className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
             title="Previous frame (←)"
           >
@@ -1124,7 +1553,10 @@ export const PreviewStage: React.FC = () => {
             )}
           </button>
           <button
-            onClick={() => setPlayheadMs(getPlayheadMs() + Math.round(1000 / 30))}
+            onClick={() => {
+              const stepMs = 1000 / Math.max(1, useEditorStore.getState().fps || 30);
+              setPlayheadMs(getPlayheadMs() + stepMs);
+            }}
             className="p-1 rounded text-[#9AA0AC] hover:text-[#F1F3F5] hover:bg-carbon-800"
             title="Next frame (→)"
           >

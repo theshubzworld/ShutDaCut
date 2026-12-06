@@ -1,4 +1,10 @@
+import { evaluateClipAnimation } from '../../shared/animations';
 import { evaluateClipTransform } from '../../shared/keyframes';
+import {
+  findAdjacentPrevClip,
+  findOutgoingTransitionTail,
+  type OutgoingTransitionTail,
+} from '../../shared/transitions';
 import type { BlendModeId, ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
 import { ensureCustomFontLoaded } from './fontLoader';
 import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
@@ -168,8 +174,10 @@ function drawVisualClip(
   clip: TimelineClip,
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   timeMs: number,
-  rawBeforeMode: boolean
-): void {
+  rawBeforeMode: boolean,
+  outgoingTail: OutgoingTransitionTail | null = null,
+  hasAdjacentPrev = false
+): ClipOverlayRect | null {
   const srcW =
     source instanceof HTMLVideoElement
       ? source.videoWidth
@@ -182,7 +190,7 @@ function drawVisualClip(
       : source instanceof HTMLImageElement
         ? source.naturalHeight
         : source.height;
-  if (!srcW || !srcH) return;
+  if (!srcW || !srcH) return null;
 
   const evalT = evaluateClipTransform(clip, timeMs);
   const {
@@ -233,39 +241,117 @@ function drawVisualClip(
 
   const fadeAlpha = computeClipFadeAlpha(clip, timeMs);
 
-  // Built-in Transition In evaluation (live 60fps preview matching FFmpeg export)
+  // Built-in Transition In + Outgoing Cross-Transition Tail evaluation (live 60fps preview matching FFmpeg export)
+  const clipEndMs = clip.timelineStartMs + clip.durationMs;
+  const inOutgoingTail = Boolean(outgoingTail && timeMs >= clipEndMs && timeMs < clipEndMs + outgoingTail.durationMs);
+
   const tr = clip.transitionIn;
   let trProgress = 1;
   let trAlpha = 1;
   let trOffsetX = 0;
   let trScaleMul = 1;
-  if (tr && tr.type !== 'none' && tr.durationMs > 30) {
+  let trCompositeOverride: GlobalCompositeOperation | null = null;
+  let postWashWhiteAlpha = 0;
+  let postFilmGlowAlpha = 0;
+
+  if (inOutgoingTail && outgoingTail) {
+    const u = Math.max(0, Math.min(1, (timeMs - clipEndMs) / Math.max(1, outgoingTail.durationMs)));
+    if (outgoingTail.type === 'dip_black') {
+      if (u >= 0.5) return null; // Second half belongs to incoming clip rising from black
+      const p = u * 2;
+      trAlpha = 1 - p * p * (3 - 2 * p);
+    } else if (outgoingTail.type === 'dip_white') {
+      if (u >= 0.5) return null; // Second half belongs to incoming clip emerging from white
+      const p = u * 2;
+      postWashWhiteAlpha = p * p * (3 - 2 * p);
+    } else if (outgoingTail.type === 'additive_dissolve') {
+      const s = u * u * (3 - 2 * u);
+      trAlpha = Math.max(0, 1 - s * 1.12);
+    }
+    // For dissolve / film_dissolve / wipe / slide / zoomin / circleopen, outgoing clip stays full underneath!
+  } else if (tr && tr.type !== 'none' && tr.durationMs > 30) {
+    const effDur = Math.max(40, Math.min(clip.durationMs * 0.85, tr.durationMs));
     const localMs = Math.max(0, timeMs - clip.timelineStartMs);
-    if (localMs < tr.durationMs) {
-      const u = Math.max(0, Math.min(1, localMs / tr.durationMs));
+    if (localMs < effDur) {
+      const u = Math.max(0, Math.min(1, localMs / effDur));
       trProgress = u * u * (3 - 2 * u);
       if (tr.type === 'fade' || tr.type === 'dissolve') {
         trAlpha = trProgress;
+      } else if (tr.type === 'film_dissolve') {
+        trAlpha = trProgress;
+        postFilmGlowAlpha = Math.sin(u * Math.PI) * 0.16;
+      } else if (tr.type === 'additive_dissolve') {
+        if (u < 0.82) {
+          trCompositeOverride = 'lighter';
+          trAlpha = Math.min(1, u * 1.45);
+        } else {
+          trAlpha = 1;
+        }
+      } else if (tr.type === 'dip_black') {
+        if (hasAdjacentPrev) {
+          if (u < 0.5) return null; // First half belongs to outgoing dip-to-black
+          const p = (u - 0.5) * 2;
+          trAlpha = p * p * (3 - 2 * p);
+        } else {
+          trAlpha = trProgress;
+        }
+      } else if (tr.type === 'dip_white') {
+        if (hasAdjacentPrev) {
+          if (u < 0.5) return null; // First half belongs to outgoing dip-to-white
+          const p = (u - 0.5) * 2;
+          postWashWhiteAlpha = 1 - p * p * (3 - 2 * p);
+        } else {
+          postWashWhiteAlpha = 1 - trProgress;
+        }
       } else if (tr.type === 'slideleft') {
         trOffsetX = canvasW * (1 - trProgress);
       } else if (tr.type === 'slideright') {
         trOffsetX = -canvasW * (1 - trProgress);
       } else if (tr.type === 'zoomin') {
-        trScaleMul = 0.65 + 0.35 * trProgress;
-        trAlpha = Math.min(1, trProgress * 1.35);
+        trScaleMul = 0.68 + 0.32 * trProgress;
+        trAlpha = Math.min(1, trProgress * 1.3);
       }
     }
   }
 
+  const anim = evaluateClipAnimation(clip.animation, timeMs - clip.timelineStartMs, clip.durationMs);
+
+  // Optional Blurred Video Background Fill (e.g. 16:9 clip inside 9:16 Shorts canvas — zero black bars!)
+  if (clip.videoFx?.blurBg && !rawBeforeMode) {
+    const blurAmt = Math.max(8, Math.round((clip.videoFx.blurBgStrength ?? 0.65) * 34));
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha * anim.alphaMul));
+    ctx.filter = `blur(${blurAmt}px) brightness(0.76) saturate(1.12)`;
+    const bgAspect = canvasW / canvasH;
+    let bsx = effSrcX;
+    let bsy = effSrcY;
+    let bsw = effSrcW;
+    let bsh = effSrcH;
+    if (srcAspect > bgAspect) {
+      bsw = effSrcH * bgAspect;
+      bsx = effSrcX + (effSrcW - bsw) / 2;
+    } else {
+      bsh = effSrcW / bgAspect;
+      bsy = effSrcY + (effSrcH - bsh) / 2;
+    }
+    ctx.drawImage(source, bsx, bsy, bsw, bsh, -blurAmt, -blurAmt, canvasW + blurAmt * 2, canvasH + blurAmt * 2);
+    ctx.filter = 'none';
+    ctx.restore();
+  }
+
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha));
-  const blendOp = canvasCompositeForBlend(evalT.blendMode);
+  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha * anim.alphaMul));
+  const blendOp = trCompositeOverride ?? canvasCompositeForBlend(evalT.blendMode);
   if (blendOp !== 'source-over') {
     ctx.globalCompositeOperation = blendOp;
   }
-  ctx.translate(cx + trOffsetX, cy);
-  if (Math.abs(rotation) > 0.1) ctx.rotate((rotation * Math.PI) / 180);
-  if (trScaleMul !== 1) ctx.scale(trScaleMul, trScaleMul);
+  const finalCx = cx + trOffsetX + anim.dxNorm * canvasW;
+  const finalCy = cy + anim.dyNorm * canvasH;
+  const finalRot = rotation + anim.rotDeg;
+  const finalScaleMul = trScaleMul * anim.scaleMul;
+  ctx.translate(finalCx, finalCy);
+  if (Math.abs(finalRot) > 0.1) ctx.rotate((finalRot * Math.PI) / 180);
+  if (finalScaleMul !== 1) ctx.scale(finalScaleMul, finalScaleMul);
   if (flipH || flipV) ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
 
   const scaledRadius = (borderRadius / 1080) * canvasW;
@@ -293,7 +379,12 @@ function drawVisualClip(
     }
   }
 
-  ctx.filter = rawBeforeMode ? 'none' : cssFilterForColor(clip.color);
+  const baseColorFilter = rawBeforeMode ? 'none' : cssFilterForColor(clip.color);
+  const animBlurFilter = anim.blurPx > 0.4 ? `blur(${anim.blurPx.toFixed(1)}px)` : '';
+  ctx.filter =
+    animBlurFilter && baseColorFilter !== 'none'
+      ? `${baseColorFilter} ${animBlurFilter}`
+      : animBlurFilter || baseColorFilter;
 
   // Optional 3D .CUBE LUT (cached async load -> live trilinear pass)
   const parsedLut =
@@ -402,7 +493,28 @@ function drawVisualClip(
     }
   }
 
+  // Dip-to-White & Film Dissolve optical mid-blend washes
+  if (postFilmGlowAlpha > 0.005) {
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = `rgba(255, 246, 232, ${postFilmGlowAlpha.toFixed(3)})`;
+    ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  if (postWashWhiteAlpha > 0.005) {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = Math.max(0, Math.min(1, postWashWhiteAlpha));
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
+  }
+
   ctx.restore();
+
+  return {
+    cx: finalCx / canvasW,
+    cy: finalCy / canvasH,
+    w: (clipW * finalScaleMul) / canvasW,
+    h: (clipH * finalScaleMul) / canvasH,
+  };
 }
 
 function drawTextClip(
@@ -448,10 +560,21 @@ function drawTextClip(
 
   if (rawTimedWords.length === 0) return null;
 
+  const textAnim = evaluateClipAnimation(clip.animation, timeMs - clip.timelineStartMs, clip.durationMs);
+
   ctx.save();
-  ctx.translate(cx, cy);
-  if (st.preset === 'hormozi' || st.preset === 'karaoke') {
-    ctx.scale(popScale, popScale);
+  ctx.globalAlpha = Math.max(0, Math.min(1, textAnim.alphaMul));
+  if (textAnim.blurPx > 0.4) {
+    ctx.filter = `blur(${textAnim.blurPx.toFixed(1)}px)`;
+  }
+  ctx.translate(cx + textAnim.dxNorm * canvasW, cy + textAnim.dyNorm * canvasH);
+  if (Math.abs(textAnim.rotDeg) > 0.1) {
+    ctx.rotate((textAnim.rotDeg * Math.PI) / 180);
+  }
+  const baseTextScale = st.preset === 'hormozi' || st.preset === 'karaoke' ? popScale : 1;
+  const totalTextScale = baseTextScale * textAnim.scaleMul;
+  if (Math.abs(totalTextScale - 1) > 0.005) {
+    ctx.scale(totalTextScale, totalTextScale);
   }
   ensureCustomFontLoaded(st.fontFamily, st.fontFilePath);
   const familyPrefix = st.fontFamily ? `"${st.fontFamily}", ` : '';
@@ -653,12 +776,21 @@ export function renderCompositeFrame(params: RenderFrameParams): {
 
   const clipIndexMap = new Map(clips.map((c, idx) => [c.id, idx]));
 
+  const outgoingTailMap = new Map<string, OutgoingTransitionTail>();
+  for (const c of clips) {
+    if (c.disabled || (c.kind !== 'video' && c.kind !== 'image')) continue;
+    const tail = findOutgoingTransitionTail(c, clips);
+    if (tail) outgoingTailMap.set(c.id, tail);
+  }
+
   const visibleNow = clips
     .filter((c) => {
       if (c.disabled) return false;
       const info = trackOrder.get(c.trackId);
       if (!info || info.track.hidden) return false;
-      return timeMs >= c.timelineStartMs && timeMs < c.timelineStartMs + c.durationMs;
+      const tail = outgoingTailMap.get(c.id);
+      const effEnd = c.timelineStartMs + c.durationMs + (tail ? tail.durationMs : 0);
+      return timeMs >= c.timelineStartMs && timeMs < effEnd;
     })
     .sort((a, b) => {
       const oa = trackOrder.get(a.trackId)?.idx ?? 0;
@@ -713,6 +845,8 @@ export function renderCompositeFrame(params: RenderFrameParams): {
     }
   }
 
+  const drawnRects = new Map<string, ClipOverlayRect>();
+
   const drawVisualPass = (rawBefore: boolean) => {
     for (const clip of visibleNow) {
       if (clip.kind === 'video' && clip.assetId) {
@@ -728,12 +862,34 @@ export function renderCompositeFrame(params: RenderFrameParams): {
           source = readyVid || frameCache.get(clip.id) || null;
         }
         if (source) {
-          drawVisualClip(ctx, width, height, clip, source, timeMs, rawBefore);
+          const r = drawVisualClip(
+            ctx,
+            width,
+            height,
+            clip,
+            source,
+            timeMs,
+            rawBefore,
+            outgoingTailMap.get(clip.id) ?? null,
+            Boolean(findAdjacentPrevClip(clip, clips))
+          );
+          if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
       } else if (clip.kind === 'image' && clip.assetId) {
         const img = imageElements.get(clip.assetId);
         if (img && img.complete && img.naturalWidth > 0) {
-          drawVisualClip(ctx, width, height, clip, img, timeMs, rawBefore);
+          const r = drawVisualClip(
+            ctx,
+            width,
+            height,
+            clip,
+            img,
+            timeMs,
+            rawBefore,
+            outgoingTailMap.get(clip.id) ?? null,
+            Boolean(findAdjacentPrevClip(clip, clips))
+          );
+          if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
       }
     }
@@ -762,13 +918,18 @@ export function renderCompositeFrame(params: RenderFrameParams): {
 
   for (const clip of visibleNow) {
     if (clip.id === selectedClipId && (clip.kind === 'video' || clip.kind === 'image')) {
-      const et = evaluateClipTransform(clip, timeMs);
-      selectedRect = {
-        cx: 0.5 + et.x * 0.5,
-        cy: 0.5 + et.y * 0.5,
-        w: Math.min(1, et.boxScaleX ?? et.scale),
-        h: Math.min(1, et.boxScaleY ?? et.scale),
-      };
+      const exact = drawnRects.get(clip.id);
+      if (exact) {
+        selectedRect = exact;
+      } else {
+        const et = evaluateClipTransform(clip, timeMs);
+        selectedRect = {
+          cx: 0.5 + et.x * 0.5,
+          cy: 0.5 + et.y * 0.5,
+          w: et.boxScaleX ?? et.scale,
+          h: et.boxScaleY ?? et.scale,
+        };
+      }
     }
     if (clip.kind === 'text') {
       const rect = drawTextClip(ctx, width, height, clip, timeMs);

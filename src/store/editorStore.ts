@@ -15,12 +15,14 @@ import {
   type BlendModeId,
   type CaptionPresetId,
   type CaptionWord,
+  type ClipAnimation,
   type ClipAudioFx,
   type ClipColor,
   type ClipKeyframes,
   type ClipTextStyle,
   type ClipTransform,
   type ClipTransition,
+  type ClipVideoFx,
   type GroqTranscribeWord,
   type KeyframePoint,
   type KeyframeProperty,
@@ -32,6 +34,7 @@ import {
   type TimelineMarker,
   type TimelineTool,
   type Track,
+  type TrackType,
   type TranscriptWord,
   type TransitionTypeId,
   type WorkspaceMode,
@@ -40,6 +43,68 @@ import {
 export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
 export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
 export type StudioThemeId = 'dark' | 'espresso' | 'paper' | 'matcha';
+
+function hasOverlapOnTrack(
+  clips: TimelineClip[],
+  trackId: string,
+  startMs: number,
+  durationMs: number,
+  ignoreIds?: Set<string>
+): boolean {
+  const endMs = startMs + durationMs;
+  for (const c of clips) {
+    if (c.trackId !== trackId) continue;
+    if (ignoreIds && ignoreIds.has(c.id)) continue;
+    const cEnd = c.timelineStartMs + c.durationMs;
+    // Allow touching seams (<=15ms) without flagging as overlap
+    if (startMs < cEnd - 15 && endMs > c.timelineStartMs + 15) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function createNextTrackOfType(tracks: Track[], type: TrackType): { track: Track; tracks: Track[] } {
+  const prefix = type === 'video' ? 'V' : type === 'text' ? 'T' : 'A';
+  const sameType = tracks.filter((t) => t.type === type);
+  const maxNum = sameType.reduce((acc, t) => {
+    const m = t.shortLabel.match(/\d+$/);
+    const n = m ? parseInt(m[0], 10) : 0;
+    return Math.max(acc, Number.isFinite(n) ? n : 0);
+  }, sameType.length);
+  const nextNum = maxNum + 1;
+
+  const track: Track = {
+    id: makeId(`track-${prefix.toLowerCase()}`),
+    name: type === 'video' ? `Video ${nextNum}` : type === 'text' ? `Text ${nextNum}` : `Audio ${nextNum}`,
+    shortLabel: `${prefix}${nextNum}`,
+    type,
+    muted: false,
+    hidden: false,
+    locked: false,
+  };
+
+  let nextTracks: Track[];
+  if (type === 'video') {
+    nextTracks = [track, ...tracks];
+  } else if (type === 'text') {
+    // Insert new text track directly above the top-most existing text track (below video tracks)
+    const firstTextIdx = tracks.findIndex((t) => t.type === 'text');
+    if (firstTextIdx >= 0) {
+      nextTracks = [...tracks.slice(0, firstTextIdx), track, ...tracks.slice(firstTextIdx)];
+    } else {
+      const firstAudioIdx = tracks.findIndex((t) => t.type === 'audio');
+      nextTracks =
+        firstAudioIdx >= 0
+          ? [...tracks.slice(0, firstAudioIdx), track, ...tracks.slice(firstAudioIdx)]
+          : [...tracks, track];
+    }
+  } else {
+    nextTracks = [...tracks, track];
+  }
+
+  return { track, tracks: nextTracks };
+}
 
 function loadSavedTheme(): StudioThemeId {
   try {
@@ -75,6 +140,8 @@ export interface CopiedClipAttributes {
   fadeOutMs: number;
   voiceEnhance: boolean;
   transitionIn?: ClipTransition;
+  videoFx?: ClipVideoFx;
+  animation?: ClipAnimation;
   textStyle?: Omit<ClipTextStyle, 'text' | 'words'>;
 }
 
@@ -144,6 +211,23 @@ export const CAPTION_PRESETS: Record<CaptionPresetId, Omit<ClipTextStyle, 'text'
   },
 };
 
+/**
+ * Extracts only the visual look of a caption preset so switching styles
+ * (Minimal / Bold / Karaoke / Neon / Cinema) preserves the user's custom
+ * Y Position, Font Size, Alignment, and Font Family!
+ */
+export function getCaptionStyleLook(preset: CaptionPresetId): Partial<ClipTextStyle> {
+  const p = CAPTION_PRESETS[preset];
+  return {
+    preset: p.preset,
+    color: p.color,
+    bgColor: p.bgColor,
+    accentColor: p.accentColor,
+    uppercase: p.uppercase,
+    bold: p.bold,
+  };
+}
+
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
@@ -187,6 +271,7 @@ interface EditorState {
   beforeAfterPos: number; // 0.1..0.9
   snapEnabled: boolean;
   rippleMode: boolean;
+  syncCaptionsWithSpeed: boolean;
   pxPerSec: number;
   exportModalOpen: boolean;
   capabilities: SystemCapabilities;
@@ -233,6 +318,7 @@ interface EditorState {
   setBeforeAfterPos: (pos: number) => void;
   setSnapEnabled: (v: boolean) => void;
   setRippleMode: (v: boolean) => void;
+  setSyncCaptionsWithSpeed: (v: boolean) => void;
   setPxPerSec: (v: number) => void;
   setExportModalOpen: (v: boolean) => void;
   setCapabilities: (caps: SystemCapabilities) => void;
@@ -261,9 +347,10 @@ interface EditorState {
   selectAllClips: () => void;
   clearSelection: () => void;
 
-  addTrack: (type: 'video' | 'audio') => void;
+  addTrack: (type: TrackType) => string;
   removeTrack: (trackId: string) => void;
-  removeLastTrackOfType: (type: 'video' | 'audio') => void;
+  removeLastTrackOfType: (type: TrackType) => void;
+  spawnTrackAndMoveClip: (clipId: string, newStartMs: number, type: TrackType, pushHistory?: boolean) => string | null;
   toggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden' | 'locked' | 'solo') => void;
   addMarker: (label?: string, atMs?: number) => void;
   deleteMarker: (markerId: string) => void;
@@ -284,6 +371,8 @@ interface EditorState {
   updateSelectedTransform: (patch: Partial<ClipTransform>) => void;
   updateSelectedColor: (patch: Partial<ClipColor>) => void;
   updateSelectedAudioFx: (patch: Partial<ClipAudioFx>) => void;
+  updateSelectedVideoFx: (patch: Partial<ClipVideoFx>) => void;
+  updateSelectedAnimation: (patch: Partial<ClipAnimation>) => void;
   updateSelectedTextStyle: (patch: Partial<ClipTextStyle>) => void;
 
   splitAtPlayhead: () => void;
@@ -291,6 +380,7 @@ interface EditorState {
   rippleTrimStartToPlayhead: () => void;
   rippleTrimEndToPlayhead: () => void;
   extractAudioFromClips: (clipIds?: string[]) => number;
+  syncSelectedClipsByAudio: () => Promise<boolean>;
   swapClipAsset: (clipId: string, newAsset: MediaAsset, aiEnhancedTag: string) => void;
   placeEnhancedClipOnCompareTrack: (
     sourceClipId: string,
@@ -355,6 +445,97 @@ interface EditorState {
   loadProjectJson: (json: string) => boolean;
 }
 
+function scaleClipKeyframesByRatio(
+  keyframes: ClipKeyframes | undefined,
+  ratio: number,
+  newDurMs: number
+): ClipKeyframes | undefined {
+  if (!keyframes) return undefined;
+  const out: ClipKeyframes = {};
+  let hasAny = false;
+  for (const prop of Object.keys(keyframes) as KeyframeProperty[]) {
+    const list = keyframes[prop];
+    if (!list || list.length === 0) continue;
+    out[prop] = list.map((pt) => ({
+      ...pt,
+      timeMs: Math.max(0, Math.min(newDurMs, Math.round(pt.timeMs * ratio))),
+    }));
+    hasAny = true;
+  }
+  return hasAny ? out : undefined;
+}
+
+function retimeClipsAndLyricsForSpeed(
+  clips: TimelineClip[],
+  transcriptWords: TranscriptWord[],
+  speedTargets: Array<{ clip: TimelineClip; newSpeed: number }>,
+  syncCaptions: boolean
+): { clips: TimelineClip[]; transcriptWords: TranscriptWord[] } {
+  if (speedTargets.length === 0) return { clips, transcriptWords };
+
+  const targetMap = new Map(speedTargets.map((t) => [t.clip.id, t]));
+  const speedZones = speedTargets.map(({ clip, newSpeed }) => ({
+    clipId: clip.id,
+    anchor: clip.timelineStartMs,
+    oldEnd: clip.timelineStartMs + clip.durationMs,
+    ratio: clip.speed / newSpeed,
+  }));
+
+  const nextClips = clips.map((c) => {
+    const hit = targetMap.get(c.id);
+    if (hit) {
+      const clampedSpeed = hit.newSpeed;
+      const ratio = c.speed / clampedSpeed;
+      const newDur = Math.max(35, Math.round((c.durationMs * c.speed) / clampedSpeed));
+      return {
+        ...c,
+        speed: clampedSpeed,
+        durationMs: newDur,
+        keyframes: scaleClipKeyframesByRatio(c.keyframes, ratio, newDur),
+      };
+    }
+
+    if (syncCaptions && c.kind === 'text') {
+      const mid = c.timelineStartMs + c.durationMs * 0.5;
+      const zone = speedZones.find((z) => mid >= z.anchor - 40 && mid <= z.oldEnd + 40);
+      if (zone) {
+        const nextStart = Math.max(0, Math.round(zone.anchor + (c.timelineStartMs - zone.anchor) * zone.ratio));
+        const nextDur = Math.max(60, Math.round(c.durationMs * zone.ratio));
+        const nextWords = c.textStyle?.words?.map((w) => {
+          const ws = Math.max(0, Math.round(zone.anchor + (w.startMs - zone.anchor) * zone.ratio));
+          const we = Math.max(ws + 40, Math.round(zone.anchor + (w.endMs - zone.anchor) * zone.ratio));
+          return { ...w, startMs: ws, endMs: we };
+        });
+        return {
+          ...c,
+          timelineStartMs: nextStart,
+          durationMs: nextDur,
+          sourceDurationMs: nextDur,
+          textStyle: c.textStyle
+            ? {
+                ...c.textStyle,
+                ...(nextWords ? { words: nextWords } : {}),
+              }
+            : undefined,
+        };
+      }
+    }
+    return c;
+  });
+
+  const nextTranscript = syncCaptions
+    ? transcriptWords.map((w) => {
+        const zone = speedZones.find((z) => z.clipId === w.clipId);
+        if (!zone) return w;
+        const ws = Math.max(0, Math.round(zone.anchor + (w.startMs - zone.anchor) * zone.ratio));
+        const we = Math.max(ws + 40, Math.round(zone.anchor + (w.endMs - zone.anchor) * zone.ratio));
+        return { ...w, startMs: ws, endMs: we };
+      })
+    : transcriptWords;
+
+  return { clips: nextClips, transcriptWords: nextTranscript };
+}
+
 function upsertKeyframePoint(
   clip: TimelineClip,
   prop: KeyframeProperty,
@@ -414,6 +595,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   beforeAfterPos: 0.5,
   snapEnabled: true,
   rippleMode: true,
+  syncCaptionsWithSpeed: true,
   pxPerSec: 72,
   exportModalOpen: false,
   capabilities: {
@@ -500,7 +682,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setBeforeAfterPos: (pos) => set({ beforeAfterPos: Math.max(0.08, Math.min(0.92, pos)) }),
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
   setRippleMode: (rippleMode) => set({ rippleMode }),
-  setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(18, Math.min(260, pxPerSec)) }),
+  setSyncCaptionsWithSpeed: (syncCaptionsWithSpeed) => set({ syncCaptionsWithSpeed }),
+  setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(18, Math.min(1400, pxPerSec)) }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setCapabilities: (capabilities) => set({ capabilities }),
   setCurrentProjectPath: (currentProjectPath) => set({ currentProjectPath }),
@@ -594,6 +777,38 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ? Math.max(0, Math.round(atMs))
         : trackClips.reduce((acc, c) => Math.max(acc, c.timelineStartMs + c.durationMs), 0);
 
+    const isFirstVisual =
+      s.clips.filter((c) => c.kind === 'video' || c.kind === 'image').length === 0 &&
+      (asset.kind === 'video' || asset.kind === 'image') &&
+      asset.width > 0 &&
+      asset.height > 0;
+
+    let detectedAspect: AspectRatioId = s.aspectRatio;
+    if (isFirstVisual) {
+      const ratio = asset.width / asset.height;
+      if (ratio >= 1.32) detectedAspect = '16:9';
+      else if (ratio <= 0.72) detectedAspect = '9:16';
+      else if (ratio <= 0.9) detectedAspect = '4:5';
+      else detectedAspect = '1:1';
+    }
+
+    // Smart Fit vs Fill for newly added clips:
+    // If a clip has a mismatched aspect ratio (e.g. 16:9 clip onto a 9:16 canvas, or 9:16 onto 16:9)
+    // or is an image graphic, start with 'contain' (Fit) at full 100% scale so nothing is secretly cropped
+    // or mysteriously shrunk to 55% with rounded corners! User can 1-click Fill or drag any corner/edge!
+    const canvasDims =
+      detectedAspect === '16:9'
+        ? { w: 16, h: 9 }
+        : detectedAspect === '9:16'
+          ? { w: 9, h: 16 }
+          : detectedAspect === '4:5'
+            ? { w: 4, h: 5 }
+            : { w: 1, h: 1 };
+    const canvasRatio = canvasDims.w / canvasDims.h;
+    const assetRatio = asset.width > 0 && asset.height > 0 ? asset.width / asset.height : canvasRatio;
+    const aspectMismatch =
+      !isFirstVisual && (assetRatio / canvasRatio > 1.25 || canvasRatio / assetRatio > 1.25);
+
     const newClip: TimelineClip = {
       id: makeId('clip'),
       trackId: targetTrackId,
@@ -613,26 +828,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       audioFx: { ...DEFAULT_AUDIO_FX },
       transform: {
         ...DEFAULT_TRANSFORM,
-        scale: targetTrackId === 'track-v2' ? 0.55 : 1,
-        borderRadius: targetTrackId === 'track-v2' ? 18 : 0,
+        fit: aspectMismatch || asset.kind === 'image' ? 'contain' : 'cover',
+        scale: 1,
+        borderRadius: 0,
       },
       color: { ...DEFAULT_COLOR },
     };
-
-    const isFirstVisual =
-      s.clips.filter((c) => c.kind === 'video' || c.kind === 'image').length === 0 &&
-      (asset.kind === 'video' || asset.kind === 'image') &&
-      asset.width > 0 &&
-      asset.height > 0;
-
-    let detectedAspect: AspectRatioId = s.aspectRatio;
-    if (isFirstVisual) {
-      const ratio = asset.width / asset.height;
-      if (ratio >= 1.32) detectedAspect = '16:9';
-      else if (ratio <= 0.72) detectedAspect = '9:16';
-      else if (ratio <= 0.9) detectedAspect = '4:5';
-      else detectedAspect = '1:1';
-    }
 
     set({
       ...pushUndoSnapshot(s),
@@ -657,9 +858,29 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const s = get();
     const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
     const style = CAPTION_PRESETS[preset];
+
+    // Smart non-overlapping placement: scan text tracks bottom-up (T1, then T2, T3...)
+    // If T1 already has subtitles at this playhead time, auto-place on a free upper text track or spawn T2!
+    const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
+    let targetTrack = textTracksBottomUp.find(
+      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
+    );
+    let nextTracks = s.tracks;
+    let stackedAboveSubtitles = false;
+
+    if (!targetTrack) {
+      const created = createNextTrackOfType(s.tracks, 'text');
+      targetTrack = created.track;
+      nextTracks = created.tracks;
+      stackedAboveSubtitles = textTracksBottomUp.length > 0;
+    } else if (textTracksBottomUp[0] && targetTrack.id !== textTracksBottomUp[0].id) {
+      // Placed on T2/T3 because T1 was busy at this timestamp
+      stackedAboveSubtitles = hasOverlapOnTrack(s.clips, textTracksBottomUp[0].id, startMs, durationMs);
+    }
+
     const newClip: TimelineClip = {
       id: makeId('txt'),
-      trackId: 'track-t1',
+      trackId: targetTrack.id,
       assetId: null,
       kind: 'text',
       name: text.slice(0, 28) || 'Caption',
@@ -676,16 +897,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       audioFx: { ...DEFAULT_AUDIO_FX },
       transform: { ...DEFAULT_TRANSFORM },
       color: { ...DEFAULT_COLOR },
-      textStyle: { ...style, text },
+      textStyle: {
+        ...style,
+        // Lift newly stacked title cleanly above bottom subtitles so both are immediately visible!
+        yPos: stackedAboveSubtitles && style.yPos > 0.65 ? 0.24 : style.yPos,
+        text,
+      },
     };
 
     set({
       ...pushUndoSnapshot(s),
+      tracks: nextTracks,
       clips: [...s.clips, newClip],
       selectedClipId: newClip.id,
       selectedClipIds: [newClip.id],
       inspectorTab: 'text',
     });
+    if (stackedAboveSubtitles) {
+      s.pushToast(`Added caption on ${targetTrack.shortLabel} (above existing subtitles)`, 'info');
+    }
   },
 
   selectClip: (clipId, mode = 'replace') =>
@@ -806,37 +1036,40 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   clearSelection: () => set({ selectedClipId: null, selectedClipIds: [] }),
 
-  addTrack: (type) =>
-    set((s) => {
-      const count = s.tracks.filter((t) => t.type === type).length + 1;
-      const newTrack: Track =
-        type === 'video'
-          ? {
-              id: makeId('track-v'),
-              name: `Video ${count}`,
-              shortLabel: `V${count}`,
-              type: 'video',
-              muted: false,
-              hidden: false,
-              locked: false,
-            }
-          : {
-              id: makeId('track-a'),
-              name: `Audio ${count}`,
-              shortLabel: `A${count}`,
-              type: 'audio',
-              muted: false,
-              hidden: false,
-              locked: false,
-            };
-      const nextTracks = type === 'video' ? [newTrack, ...s.tracks] : [...s.tracks, newTrack];
-      return { ...pushUndoSnapshot(s), tracks: nextTracks };
-    }),
+  addTrack: (type) => {
+    const s = get();
+    const { track, tracks } = createNextTrackOfType(s.tracks, type);
+    set({ ...pushUndoSnapshot(s), tracks });
+    return track.id;
+  },
+
+  spawnTrackAndMoveClip: (clipId, newStartMs, type, pushHistory = false) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return null;
+    const validKind =
+      (clip.kind === 'text' && type === 'text') ||
+      (clip.kind === 'audio' && type === 'audio') ||
+      ((clip.kind === 'video' || clip.kind === 'image') && type === 'video');
+    if (!validKind) return null;
+
+    const { track, tracks } = createNextTrackOfType(s.tracks, type);
+    const clampedStart = Math.max(0, Math.round(newStartMs));
+    set({
+      ...(pushHistory ? pushUndoSnapshot(s) : {}),
+      tracks,
+      clips: s.clips.map((c) =>
+        c.id === clipId ? { ...c, timelineStartMs: clampedStart, trackId: track.id } : c
+      ),
+    });
+    s.pushToast(`Created track ${track.shortLabel}`, 'info');
+    return track.id;
+  },
 
   removeTrack: (trackId) => {
     const s = get();
     const target = s.tracks.find((t) => t.id === trackId);
-    if (!target || target.type === 'text') return;
+    if (!target) return;
     const sameType = s.tracks.filter((t) => t.type === target.type);
     if (sameType.length <= 1) {
       s.pushToast(`Keep at least one ${target.type} track`, 'info');
@@ -861,8 +1094,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.pushToast(`Keep at least one ${type} track`, 'info');
       return;
     }
-    // Video tracks stack top-down (topmost is newest); audio tracks stack bottom-up (bottommost is newest)
-    const candidate = type === 'video' ? sameType[0] : sameType[sameType.length - 1];
+    // Video & Text tracks stack top-down (topmost is newest); audio tracks stack bottom-up (bottommost is newest)
+    const candidate = type === 'audio' ? sameType[sameType.length - 1] : sameType[0];
     get().removeTrack(candidate.id);
     s.pushToast(`Removed track ${candidate.shortLabel}`, 'info');
   },
@@ -1017,16 +1250,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const clip = s.clips.find((c) => c.id === clipId);
       if (!clip) return s;
-      const next: TimelineClip = { ...clip, ...patch };
-      if (patch.speed !== undefined && patch.speed !== clip.speed) {
+      const baseClips = s.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c));
+      let nextClips = baseClips;
+      let nextTranscript = s.transcriptWords;
+      if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
         const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
-        const mediaSpan = clip.durationMs * clip.speed;
-        next.speed = clampedSpeed;
-        next.durationMs = Math.max(150, Math.round(mediaSpan / clampedSpeed));
+        const retimed = retimeClipsAndLyricsForSpeed(
+          baseClips.map((c) => (c.id === clipId ? { ...c, speed: clip.speed } : c)),
+          s.transcriptWords,
+          [{ clip, newSpeed: clampedSpeed }],
+          s.syncCaptionsWithSpeed
+        );
+        nextClips = retimed.clips;
+        nextTranscript = retimed.transcriptWords;
       }
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
-        clips: s.clips.map((c) => (c.id === clipId ? next : c)),
+        clips: nextClips,
+        transcriptWords: nextTranscript,
       };
     }),
 
@@ -1074,22 +1315,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
       if (targetIds.size === 0) return s;
       const nowMs = getPlayheadMs();
+      const speedTargets: Array<{ clip: TimelineClip; newSpeed: number }> = [];
+      const patchedClips = s.clips.map((clip) => {
+        if (!targetIds.has(clip.id)) return clip;
+        const next: TimelineClip = { ...clip, ...patch };
+        if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
+          const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
+          speedTargets.push({ clip, newSpeed: clampedSpeed });
+          next.speed = clip.speed; // Applied cleanly with lyrics & keyframes sync below
+        }
+        if (patch.volume !== undefined && clip.keyframes?.volume && clip.keyframes.volume.length > 0) {
+          next.keyframes = upsertKeyframePoint(next, 'volume', nowMs - clip.timelineStartMs, patch.volume);
+        }
+        return next;
+      });
+
+      const retimed =
+        speedTargets.length > 0
+          ? retimeClipsAndLyricsForSpeed(patchedClips, s.transcriptWords, speedTargets, s.syncCaptionsWithSpeed)
+          : { clips: patchedClips, transcriptWords: s.transcriptWords };
+
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
-        clips: s.clips.map((clip) => {
-          if (!targetIds.has(clip.id)) return clip;
-          const next: TimelineClip = { ...clip, ...patch };
-          if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
-            const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
-            const mediaSpan = clip.durationMs * clip.speed;
-            next.speed = clampedSpeed;
-            next.durationMs = Math.max(150, Math.round(mediaSpan / clampedSpeed));
-          }
-          if (patch.volume !== undefined && clip.keyframes?.volume && clip.keyframes.volume.length > 0) {
-            next.keyframes = upsertKeyframePoint(next, 'volume', nowMs - clip.timelineStartMs, patch.volume);
-          }
-          return next;
-        }),
+        clips: retimed.clips,
+        transcriptWords: retimed.transcriptWords,
       };
     }),
 
@@ -1145,6 +1394,32 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         clips: s.clips.map((c) =>
           targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'audio')
             ? { ...c, audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedVideoFx: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+            ? { ...c, videoFx: { ...(c.videoFx || {}), ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedAnimation: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && c.kind !== 'audio'
+            ? { ...c, animation: { ...(c.animation || {}), ...patch } }
             : c
         ),
       };
@@ -1476,6 +1751,97 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return audioClipsCreated.length;
   },
 
+  syncSelectedClipsByAudio: async () => {
+    const s = get();
+    if (!window.shutdacut) {
+      s.pushToast('Audio Waveform Sync runs inside the ShutDaCut desktop app', 'info');
+      return false;
+    }
+    const selIds = s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+    const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+    const audioCandidates = s.clips.filter((c) => {
+      if (!selIds.includes(c.id) || !c.assetId) return false;
+      const a = assetMap.get(c.assetId);
+      if (!a) return false;
+      return c.kind === 'audio' || (c.kind === 'video' && a.hasAudio);
+    });
+
+    if (audioCandidates.length < 2) {
+      s.pushToast('Select 2+ video/audio clips with sound (Ctrl+Click) to sync by audio', 'info');
+      return false;
+    }
+
+    // Prefer an audio track (e.g. studio music bed) as master reference, else V1 / bottom-most video track
+    const trackIdxMap = new Map(s.tracks.map((t, i) => [t.id, i]));
+    const refClip =
+      audioCandidates.find((c) => c.kind === 'audio') ||
+      audioCandidates.find((c) => c.trackId === 'track-v1') ||
+      [...audioCandidates].sort((a, b) => (trackIdxMap.get(b.trackId) ?? 0) - (trackIdxMap.get(a.trackId) ?? 0))[0];
+    const refAsset = assetMap.get(refClip.assetId!)!;
+    const targets = audioCandidates.filter((c) => c.id !== refClip.id);
+
+    s.pushToast(`Analyzing audio waveforms across ${audioCandidates.length} clips…`, 'info');
+
+    const results = await Promise.all(
+      targets.map(async (tgt) => {
+        const tgtAsset = assetMap.get(tgt.assetId!)!;
+        const res = await window.shutdacut!.syncAudioClips({
+          reference: {
+            filePath: refAsset.filePath,
+            sourceStartMs: refClip.sourceStartMs,
+            durationMs: refClip.durationMs * refClip.speed,
+          },
+          target: {
+            filePath: tgtAsset.filePath,
+            sourceStartMs: tgt.sourceStartMs,
+            durationMs: tgt.durationMs * tgt.speed,
+          },
+        });
+        return { tgt, res };
+      })
+    );
+
+    const failed = results.find((r) => !r.res.ok);
+    if (failed) {
+      s.pushToast(`Audio sync failed: ${failed.res.error || 'Could not match waveforms'}`, 'error');
+      return false;
+    }
+
+    // Compute exact aligned start times; if any lands < 0, shift the entire synced group right so 0 frames are lost!
+    const desired = new Map<string, number>();
+    desired.set(refClip.id, refClip.timelineStartMs);
+    let minStart = refClip.timelineStartMs;
+    let avgConf = 0;
+
+    for (const { tgt, res } of results) {
+      const scaledOffsetMs = Math.round(res.offsetMs / Math.max(0.25, refClip.speed));
+      const nextStart = refClip.timelineStartMs + scaledOffsetMs;
+      desired.set(tgt.id, nextStart);
+      minStart = Math.min(minStart, nextStart);
+      avgConf += res.confidence;
+    }
+    avgConf /= Math.max(1, results.length);
+
+    const shiftRight = minStart < 0 ? Math.abs(minStart) : 0;
+    const latest = get();
+    set({
+      ...pushUndoSnapshot(latest),
+      clips: latest.clips.map((c) => {
+        const d = desired.get(c.id);
+        if (d === undefined) return c;
+        return { ...c, timelineStartMs: Math.max(0, Math.round(d + shiftRight)) };
+      }),
+    });
+
+    const firstShiftSec = ((results[0].res.offsetMs || 0) / 1000).toFixed(2);
+    const confPct = Math.round(avgConf * 100);
+    get().pushToast(
+      `Synced ${audioCandidates.length} clips to "${refClip.name}" (${Number(firstShiftSec) >= 0 ? '+' : ''}${firstShiftSec}s · ${confPct}% match)`,
+      confPct >= 35 ? 'success' : 'info'
+    );
+    return true;
+  },
+
   swapClipAsset: (clipId, newAsset, aiEnhancedTag) => {
     const s = get();
     const target = s.clips.find((c) => c.id === clipId);
@@ -1713,17 +2079,48 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     const baseStart = Math.min(...s.clipboardClips.map((c) => c.timelineStartMs));
     const pasteAt = getPlayheadMs();
-    const validTracks = new Set(s.tracks.map((t) => t.id));
-    const pasted: TimelineClip[] = s.clipboardClips.map((src) => ({
-      ...structuredClone(src),
-      id: makeId('clip'),
-      trackId: validTracks.has(src.trackId) ? src.trackId : s.tracks[0]?.id || 'track-v1',
-      timelineStartMs: Math.max(0, Math.round(pasteAt + (src.timelineStartMs - baseStart))),
-    }));
+    let nextTracks = s.tracks;
+    const workingClips = [...s.clips];
+    const pasted: TimelineClip[] = [];
+
+    for (const src of s.clipboardClips) {
+      const targetStart = Math.max(0, Math.round(pasteAt + (src.timelineStartMs - baseStart)));
+      const needType: TrackType =
+        src.kind === 'text' ? 'text' : src.kind === 'audio' ? 'audio' : 'video';
+      let chosenTrackId = nextTracks.some((t) => t.id === src.trackId && !t.locked)
+        ? src.trackId
+        : nextTracks.find((t) => t.type === needType && !t.locked)?.id || src.trackId;
+
+      // Avoid burying pasted clip on top of an existing clip on the same track
+      if (hasOverlapOnTrack(workingClips, chosenTrackId, targetStart, src.durationMs)) {
+        const sameTypeCandidates = nextTracks.filter((t) => t.type === needType && !t.locked);
+        const freeTrack = sameTypeCandidates.find(
+          (t) => !hasOverlapOnTrack(workingClips, t.id, targetStart, src.durationMs)
+        );
+        if (freeTrack) {
+          chosenTrackId = freeTrack.id;
+        } else {
+          const created = createNextTrackOfType(nextTracks, needType);
+          nextTracks = created.tracks;
+          chosenTrackId = created.track.id;
+        }
+      }
+
+      const clone: TimelineClip = {
+        ...structuredClone(src),
+        id: makeId('clip'),
+        trackId: chosenTrackId,
+        timelineStartMs: targetStart,
+      };
+      workingClips.push(clone);
+      pasted.push(clone);
+    }
+
     const pastedIds = pasted.map((c) => c.id);
     set({
       ...pushUndoSnapshot(s),
-      clips: [...s.clips, ...pasted],
+      tracks: nextTracks,
+      clips: workingClips,
       selectedClipIds: pastedIds,
       selectedClipId: pastedIds[pastedIds.length - 1] ?? null,
     });
@@ -1753,6 +2150,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         fadeOutMs: src.fadeOutMs,
         voiceEnhance: src.voiceEnhance,
         transitionIn: src.transitionIn ? structuredClone(src.transitionIn) : undefined,
+        videoFx: src.videoFx ? structuredClone(src.videoFx) : undefined,
+        animation: src.animation ? structuredClone(src.animation) : undefined,
         textStyle: textStyleAttr,
       },
     });
@@ -1780,6 +2179,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           next.transform = structuredClone(attrs.transform);
           next.color = structuredClone(attrs.color);
           next.transitionIn = attrs.transitionIn ? structuredClone(attrs.transitionIn) : undefined;
+          next.videoFx = attrs.videoFx ? structuredClone(attrs.videoFx) : undefined;
+          next.animation = attrs.animation ? structuredClone(attrs.animation) : undefined;
         }
         if (c.kind === 'video' || c.kind === 'audio') {
           next.audioFx = structuredClone(attrs.audioFx);
