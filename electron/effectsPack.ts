@@ -6,6 +6,7 @@ import type {
   LocalEffectCategory,
   LocalEffectItem,
   LocalEffectsScanResult,
+  LocalFontItem,
 } from '../shared/types';
 
 function settingsFilePath(): string {
@@ -39,7 +40,7 @@ export function saveEffectsPackFolder(folderPath: string): void {
 }
 
 function toMediaUrl(filePath: string): string {
-  return `sdc-media://local?path=${encodeURIComponent(filePath)}`;
+  return `sdc-media://local/?path=${encodeURIComponent(path.resolve(filePath))}`;
 }
 
 function prettifyName(raw: string): string {
@@ -50,7 +51,80 @@ function prettifyName(raw: string): string {
     .trim();
 }
 
+function prettifyFontFamily(baseName: string): string {
+  return baseName
+    .replace(/[-_]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Reads the real internal TrueType/OpenType Family Name (sfnt `name` table, nameID 1)
+ * so Canvas2D and FFmpeg libass (`fontsdir=...`) match the exact same font family 1:1.
+ */
+function readTrueTypeFamilyName(filePath: string): string | null {
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.length < 12) return null;
+    const numTables = buf.readUInt16BE(4);
+    let nameOffset = 0;
+    let nameLength = 0;
+    for (let i = 0; i < numTables; i++) {
+      const off = 12 + i * 16;
+      if (off + 16 > buf.length) break;
+      const tag = buf.toString('ascii', off, off + 4);
+      if (tag === 'name') {
+        nameOffset = buf.readUInt32BE(off + 8);
+        nameLength = buf.readUInt32BE(off + 12);
+        break;
+      }
+    }
+    if (!nameOffset || nameOffset + 6 > buf.length) return null;
+    const count = buf.readUInt16BE(nameOffset + 2);
+    const stringStorage = nameOffset + buf.readUInt16BE(nameOffset + 4);
+
+    let fallbackName: string | null = null;
+    for (let i = 0; i < count; i++) {
+      const rec = nameOffset + 6 + i * 12;
+      if (rec + 12 > buf.length) break;
+      const platformID = buf.readUInt16BE(rec);
+      const nameID = buf.readUInt16BE(rec + 6);
+      const len = buf.readUInt16BE(rec + 8);
+      const strOff = stringStorage + buf.readUInt16BE(rec + 10);
+      if (nameID !== 1 || len <= 0 || strOff + len > Math.min(buf.length, nameOffset + nameLength)) continue;
+
+      if (platformID === 3) {
+        // Windows UTF-16BE
+        const swapped = Buffer.alloc(len);
+        for (let j = 0; j + 1 < len; j += 2) {
+          swapped[j] = buf[strOff + j + 1];
+          swapped[j + 1] = buf[strOff + j];
+        }
+        const decoded = swapped.toString('utf16le').replace(/\0/g, '').trim();
+        if (decoded) return decoded;
+      } else if (platformID === 1 && !fallbackName) {
+        const decoded = buf.toString('latin1', strOff, strOff + len).replace(/\0/g, '').trim();
+        if (decoded) fallbackName = decoded;
+      }
+    }
+    return fallbackName;
+  } catch {
+    return null;
+  }
+}
+
 function detectBlendModeFromDir(dirPath: string): BlendModeId {
+  // 1. Check clean folder name (e.g. Overlays\Screen, Overlays\Multiply, Overlays\Normal)
+  const dirName = path.basename(dirPath).toLowerCase();
+  if (dirName === 'screen') return 'screen';
+  if (dirName === 'add' || dirName === 'addition' || dirName === 'linear dodge') return 'add';
+  if (dirName === 'multiply') return 'multiply';
+  if (dirName === 'overlay') return 'overlay';
+  if (dirName === 'lighten') return 'lighten';
+  if (dirName === 'normal') return 'normal';
+
+  // 2. Fallback: parse sibling filter.xml (<BlendType>) for legacy packs
   try {
     const filterXml = path.join(dirPath, 'filter.xml');
     if (fs.existsSync(filterXml)) {
@@ -70,11 +144,23 @@ function detectBlendModeFromDir(dirPath: string): BlendModeId {
   return 'screen';
 }
 
-function findThumbnailInFolderOrParent(fileDir: string, rootDir: string): string | null {
+function findThumbnailForAsset(fileDir: string, baseName: string, rootDir: string): string | null {
+  // 1. Exact same-basename thumbnail right next to the file (clean flat folders: "Handdrawn 01.jpg" <-> "Handdrawn 01.webm")
+  for (const ext of ['.jpg', '.jpeg', '.png', '.webp']) {
+    const exact = path.join(fileDir, `${baseName}${ext}`);
+    if (fs.existsSync(exact)) {
+      return toMediaUrl(exact);
+    }
+  }
+
+  // 2. Legacy nested folder fallback (e.g. Data\..\snapshot1.jpg) — only if folder is NOT a shared flat folder
+  const lowerDir = path.basename(fileDir).toLowerCase();
+  const isSharedFlatFolder = ['luts', 'stickers', 'overlays', 'screen', 'multiply', 'add', 'normal', 'overlay', 'lighten'].includes(lowerDir);
+  if (isSharedFlatFolder) return null;
+
   const checkDir = (d: string): string | null => {
     try {
       const entries = fs.readdirSync(d, { withFileTypes: true });
-      // Prefer jpg/jpeg/webp/png preview thumbnails (skip tiny <2KB alpha masks)
       const candidates = entries
         .filter((e) => e.isFile() && /\.(jpe?g|png|webp)$/i.test(e.name))
         .map((e) => path.join(d, e.name))
@@ -85,8 +171,7 @@ function findThumbnailInFolderOrParent(fileDir: string, rootDir: string): string
         });
       for (const c of candidates) {
         try {
-          const st = fs.statSync(c);
-          if (st.size >= 1500) return toMediaUrl(c);
+          if (fs.statSync(c).size >= 1500) return toMediaUrl(c);
         } catch {
           // ignore
         }
@@ -100,7 +185,7 @@ function findThumbnailInFolderOrParent(fileDir: string, rootDir: string): string
   const parent = path.dirname(fileDir);
   if (
     parent !== fileDir &&
-    path.basename(fileDir).toLowerCase() === 'data' &&
+    lowerDir === 'data' &&
     parent.toLowerCase().startsWith(rootDir.toLowerCase())
   ) {
     const parentThumb = checkDir(parent);
@@ -123,6 +208,8 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       ok: false,
       folderPath: target,
       items: [],
+      fonts: [],
+      fontsDir: null,
       counts,
       error: target ? 'Linked effects folder no longer exists.' : 'No local effects folder linked.',
     };
@@ -130,7 +217,10 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
 
   const rootResolved = path.resolve(target);
   const items: LocalEffectItem[] = [];
+  const fonts: LocalFontItem[] = [];
   const seenKey = new Set<string>();
+  const seenFonts = new Set<string>();
+  let fontsDir: string | null = null;
 
   const walk = (dir: string, depth: number) => {
     if (depth > 4 || items.length >= 2500) return;
@@ -147,7 +237,6 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       if (items.length >= 2500) break;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        // Skip Filmora title/split-screen/transition XML-only folders when scanning large packs
         const lower = entry.name.toLowerCase();
         if (depth === 0 && (lower.startsWith('1_') || lower.startsWith('2_') || lower.startsWith('5_'))) {
           continue;
@@ -161,6 +250,35 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       const ext = rawExt.toLowerCase();
       const base = path.basename(entry.name, rawExt);
 
+      // Collect .ttf / .otf fonts into dedicated fonts list (deduplicated by real TrueType family!)
+      if (ext === '.ttf' || ext === '.otf') {
+        const realFamily = readTrueTypeFamilyName(full) || prettifyFontFamily(base);
+        const key = realFamily.toLowerCase();
+        const isPreferredWeight = /regular|bold(?!italic)/i.test(base);
+        if (!fontsDir) fontsDir = dir;
+        if (!seenFonts.has(key)) {
+          seenFonts.add(key);
+          fonts.push({
+            id: `font-${fonts.length + 1}`,
+            name: realFamily,
+            family: realFamily,
+            filePath: full,
+            mediaUrl: toMediaUrl(full),
+          });
+        } else if (isPreferredWeight) {
+          // Prefer Regular/Bold primary file over Thin/Italic when multiple weights share one family name
+          const existingIdx = fonts.findIndex((f) => f.family.toLowerCase() === key);
+          if (existingIdx >= 0 && !/regular/i.test(path.basename(fonts[existingIdx].filePath))) {
+            fonts[existingIdx] = {
+              ...fonts[existingIdx],
+              filePath: full,
+              mediaUrl: toMediaUrl(full),
+            };
+          }
+        }
+        continue;
+      }
+
       // Skip low-res duplicate preview streams (*_L0.mp4) when full .mp4 exists
       if (ext === '.mp4' && /_l0$/i.test(base)) {
         const mainName = `${base.replace(/_l0$/i, '')}.mp4`.toLowerCase();
@@ -169,6 +287,7 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
 
       let category: LocalEffectCategory | null = null;
       let blendMode: BlendModeId | undefined;
+      let subLabel: string | undefined;
 
       if (ext === '.cube') {
         category = 'lut';
@@ -176,14 +295,17 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
         category = 'sticker';
       } else if (ext === '.mp3' || ext === '.wav' || ext === '.m4a' || ext === '.ogg') {
         category = 'audio';
+        const dirLower = path.basename(dir).toLowerCase();
+        if (dirLower === 'sfx') subLabel = 'SFX';
+        else if (dirLower === 'music') subLabel = 'Music';
       } else if (ext === '.mp4' || ext === '.mov') {
         category = 'overlay';
         blendMode = detectBlendModeFromDir(dir);
+        subLabel = blendMode;
       }
 
       if (!category) continue;
 
-      // Derive clean display name (use parent folder if file is numeric like 006.cube)
       let displayName = prettifyName(base);
       if (/^\d+$/.test(displayName)) {
         const parentName =
@@ -206,12 +328,13 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       if (sizeBytes < 256) continue;
 
       const thumbnailUrl =
-        category === 'audio' ? null : findThumbnailInFolderOrParent(dir, rootResolved);
+        category === 'audio' ? null : findThumbnailForAsset(dir, base, rootResolved);
 
       items.push({
         id: `efx-${items.length + 1}`,
         name: displayName,
         category,
+        subLabel,
         filePath: full,
         mediaUrl: toMediaUrl(full),
         thumbnailUrl,
@@ -225,11 +348,14 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
   walk(rootResolved, 0);
 
   items.sort((a, b) => a.name.localeCompare(b.name));
+  fonts.sort((a, b) => a.name.localeCompare(b.name));
 
   return {
     ok: true,
     folderPath: rootResolved,
     items,
+    fonts,
+    fontsDir,
     counts,
   };
 }

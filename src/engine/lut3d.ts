@@ -244,6 +244,12 @@ export function renderDrawableWithCubeLut(
   const d = lut.data;
   const inv255 = 1 / 255;
   const invK = 1 - k;
+  const dMinR = lut.domainMin[0];
+  const dMinG = lut.domainMin[1];
+  const dMinB = lut.domainMin[2];
+  const invSpanR = 1 / Math.max(1e-6, lut.domainMax[0] - dMinR);
+  const invSpanG = 1 / Math.max(1e-6, lut.domainMax[1] - dMinG);
+  const invSpanB = 1 / Math.max(1e-6, lut.domainMax[2] - dMinB);
 
   // Fast inline trilinear pass (avoids per-pixel tuple allocation for silky 60fps!)
   for (let i = 0; i < px.length; i += 4) {
@@ -252,9 +258,13 @@ export function renderDrawableWithCubeLut(
     const g01 = px[i + 1] * inv255;
     const b01 = px[i + 2] * inv255;
 
-    const rf = r01 * maxIdx;
-    const gf = g01 * maxIdx;
-    const bf = b01 * maxIdx;
+    const nr = Math.max(0, Math.min(1, (r01 - dMinR) * invSpanR));
+    const ng = Math.max(0, Math.min(1, (g01 - dMinG) * invSpanG));
+    const nb = Math.max(0, Math.min(1, (b01 - dMinB) * invSpanB));
+
+    const rf = nr * maxIdx;
+    const gf = ng * maxIdx;
+    const bf = nb * maxIdx;
 
     const r0 = rf | 0;
     const g0 = gf | 0;

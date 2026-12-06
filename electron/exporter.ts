@@ -102,6 +102,8 @@ function buildAssSubtitleFile(
       Array.isArray(st.words) &&
       st.words.length > 0;
 
+    const fnTag = st.fontFamily ? `\\fn${st.fontFamily.replace(/[{}]/g, '')}` : '';
+
     if (useKaraokeWords) {
       // Emit true ASS \k karaoke timing synced to exact Groq word timestamps!
       let cursorMs = clip.timelineStartMs;
@@ -116,12 +118,12 @@ function buildAssSubtitleFile(
         parts.push(`{\\k${durCs}}${wordTxt}${sep}`);
         cursorMs = Math.max(wStart + 80, w.endMs);
       });
-      const tag = `{\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\1c${accentCol}\\2c${baseCol}\\3c${outlineCol}${borderTag}}`;
+      const tag = `{${fnTag}\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\1c${accentCol}\\2c${baseCol}\\3c${outlineCol}${borderTag}}`;
       lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tag}${parts.join('')}`);
     } else {
       const rawText = st.uppercase ? st.text.toUpperCase() : st.text;
       const text = escapeAssText(rawText);
-      const tag = `{\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\c${baseCol}\\3c${outlineCol}${borderTag}}`;
+      const tag = `{${fnTag}\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\c${baseCol}\\3c${outlineCol}${borderTag}}`;
       lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tag}${text}`);
     }
   }
@@ -420,6 +422,12 @@ export async function runProjectExport(
     if (clip.kind === 'image') {
       args.push('-loop', '1', '-t', (clip.durationMs / 1000).toFixed(3), '-i', asset.filePath);
     } else {
+      // Force libvpx / libvpx-vp9 decoder for .webm clips so FFmpeg preserves alpha transparency (yuva420p)
+      const ext = path.extname(asset.filePath).toLowerCase();
+      if (ext === '.webm') {
+        const codecLower = (asset.codec || '').toLowerCase();
+        args.push('-c:v', codecLower === 'vp9' ? 'libvpx-vp9' : 'libvpx');
+      }
       args.push('-i', asset.filePath);
     }
     const vidIdx = nextInputIdx++;
@@ -462,11 +470,13 @@ export async function runProjectExport(
     const tlEnd = ((clip.timelineStartMs + clip.durationMs) / 1000).toFixed(3);
 
     const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1);
+    const effScaleX = clip.transform.boxScaleX ?? clip.transform.scale;
+    const effScaleY = clip.transform.boxScaleY ?? clip.transform.scale;
     const maxScale = hasScaleKf
       ? Math.max(clip.transform.scale, ...clip.keyframes!.scale!.map((p) => p.value))
-      : clip.transform.scale;
-    const targetW = Math.max(2, Math.round((outW * (hasScaleKf ? 1 : clip.transform.scale)) / 2) * 2);
-    const targetH = Math.max(2, Math.round((outH * (hasScaleKf ? 1 : clip.transform.scale)) / 2) * 2);
+      : Math.max(effScaleX, effScaleY);
+    const targetW = Math.max(2, Math.round((outW * (hasScaleKf ? 1 : effScaleX)) / 2) * 2);
+    const targetH = Math.max(2, Math.round((outH * (hasScaleKf ? 1 : effScaleY)) / 2) * 2);
     const scaleExpr = hasScaleKf
       ? clip.transform.fit === 'cover'
         ? `scale=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)}:force_original_aspect_ratio=increase,crop=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)},scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':eval=frame`
@@ -633,13 +643,16 @@ export async function runProjectExport(
     const ffBlend = ffmpegBlendMode(clip.transform.blendMode);
 
     if (ffBlend) {
-      // Composite onto an outW×outH black frame so blend receives identical geometry & pixel format
+      // Composite onto an outW×outH mathematically neutral frame so blend is a no-op outside the clip bounds:
+      // screen/addition/lighten -> black, multiply -> white, overlay -> neutral 50% gray
       const blkLabel = `vblk${idx}`;
       const layLabel = `vlay${idx}`;
       const baseRgbLabel = `vbrgb${idx}`;
       const blendOp = Math.max(0.02, Math.min(1, clip.transform.opacity)).toFixed(3);
+      const neutralBg =
+        ffBlend === 'multiply' ? 'white' : ffBlend === 'overlay' ? '0x808080' : 'black';
       filterParts.push(
-        `color=c=black:s=${outW}x${outH}:r=${fps}:d=${totalSec.toFixed(3)},format=rgb24[${blkLabel}]`
+        `color=c=${neutralBg}:s=${outW}x${outH}:r=${fps}:d=${totalSec.toFixed(3)},format=rgb24[${blkLabel}]`
       );
       filterParts.push(
         `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})',format=rgb24[${layLabel}]`
@@ -656,10 +669,16 @@ export async function runProjectExport(
     currentVideoLabel = nextBase;
   });
 
-  // Burn in ASS subtitles/captions if present
+  // Burn in ASS subtitles/captions if present (with optional custom fontsdir for .TTF/.OTF parity!)
   if (assPath) {
     const escapedAss = escapeFfmpegFilterPath(assPath);
-    filterParts.push(`[${currentVideoLabel}]ass='${escapedAss}',format=yuv420p[vout]`);
+    const customFontClip = textClips.find(
+      (c) => c.textStyle?.fontFilePath && fs.existsSync(c.textStyle.fontFilePath)
+    );
+    const fontsDirOpt = customFontClip?.textStyle?.fontFilePath
+      ? `:fontsdir='${escapeFfmpegFilterPath(path.dirname(customFontClip.textStyle.fontFilePath))}'`
+      : '';
+    filterParts.push(`[${currentVideoLabel}]ass='${escapedAss}'${fontsDirOpt},format=yuv420p[vout]`);
     currentVideoLabel = 'vout';
   } else {
     filterParts.push(`[${currentVideoLabel}]format=yuv420p[vout]`);

@@ -4,6 +4,8 @@ import {
   evaluateClipTransform,
   evaluateClipVolume,
   getKeyframeAtTime,
+  shiftAndClampKeyframes,
+  splitKeyframesAt,
 } from '../../shared/keyframes';
 import {
   DEFAULT_AUDIO_FX,
@@ -316,7 +318,11 @@ interface EditorState {
   applyTranslatedCaptions: (translations: Array<{ id: string; text: string }>, targetLabel: string) => number;
 
   // Pack 3 Universal Effects Engine: 3D .CUBE LUTs, Blend Modes, Transitions & Split-Screen
-  applyCubeLutToSelected: (lutPath: string | null, lutName?: string) => void;
+  applyCubeLutToSelected: (
+    lutPath: string | null,
+    lutName?: string,
+    options?: { preferMainFootage?: boolean }
+  ) => void;
   setSelectedClipTransition: (type: TransitionTypeId, durationMs?: number) => void;
   applySplitScreenLayout: (preset: SplitScreenPresetId) => void;
   addEffectAssetToTimeline: (
@@ -961,6 +967,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         nextSourceStart = 0;
       }
       const nextDuration = Math.max(150, endMs - targetStart);
+      const actualDelta = targetStart - clip.timelineStartMs;
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
         clips: s.clips.map((c) =>
@@ -970,6 +977,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
                 timelineStartMs: targetStart,
                 durationMs: nextDuration,
                 sourceStartMs: Math.max(0, Math.round(nextSourceStart)),
+                keyframes: shiftAndClampKeyframes(c, actualDelta, nextDuration),
               }
             : c
         ),
@@ -987,7 +995,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const clampedDur = Math.max(150, Math.min(maxMediaDur, Math.round(newDurationMs)));
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
-        clips: s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: clampedDur } : c)),
+        clips: s.clips.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                durationMs: clampedDur,
+                keyframes: shiftAndClampKeyframes(c, 0, clampedDur),
+              }
+            : c
+        ),
       };
     }),
 
@@ -1089,9 +1105,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               nextKf = upsertKeyframePoint({ ...c, keyframes: nextKf }, key, nowMs - c.timelineStartMs, v);
             }
           }
+          const clearBoxScale =
+            patch.scale !== undefined && patch.boxScaleX === undefined && patch.boxScaleY === undefined
+              ? { boxScaleX: undefined, boxScaleY: undefined }
+              : {};
           return {
             ...c,
-            transform: { ...c.transform, ...patch },
+            transform: { ...c.transform, ...clearBoxScale, ...patch },
             ...(nextKf !== c.keyframes ? { keyframes: nextKf } : {}),
           };
         }),
@@ -1163,7 +1183,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const leftDur = t - c.timelineStartMs;
     const rightDur = c.durationMs - leftDur;
     const rightId = makeId('clip');
-    const leftClip: TimelineClip = { ...c, durationMs: leftDur };
+    const splitKfs = splitKeyframesAt(c, leftDur);
+    const leftClip: TimelineClip = {
+      ...c,
+      durationMs: leftDur,
+      keyframes: splitKfs.left,
+    };
     const rightClip: TimelineClip = {
       ...structuredClone(c),
       id: rightId,
@@ -1173,6 +1198,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         c.kind === 'image' || c.kind === 'text'
           ? 0
           : Math.round(c.sourceStartMs + leftDur * c.speed),
+      keyframes: splitKfs.right,
+      transitionIn: undefined,
     };
 
     set({
@@ -1212,8 +1239,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const rightDur = c.durationMs - leftDur;
       const rightId = makeId('clip');
       newRightIds.push(rightId);
+      const splitKfs = splitKeyframesAt(c, leftDur);
       nextClips.push(
-        { ...c, durationMs: leftDur },
+        { ...c, durationMs: leftDur, keyframes: splitKfs.left },
         {
           ...structuredClone(c),
           id: rightId,
@@ -1223,6 +1251,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             c.kind === 'image' || c.kind === 'text'
               ? 0
               : Math.round(c.sourceStartMs + leftDur * c.speed),
+          keyframes: splitKfs.right,
+          transitionIn: undefined,
         }
       );
     }
@@ -1263,13 +1293,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const nextClips = s.clips.map((c) => {
       if (targetIds.has(c.id)) {
         const removed = t - c.timelineStartMs;
+        const nextDur = Math.max(150, c.durationMs - removed);
         return {
           ...c,
-          durationMs: Math.max(150, c.durationMs - removed),
+          durationMs: nextDur,
           sourceStartMs:
             c.kind === 'image' || c.kind === 'text'
               ? 0
               : Math.round(c.sourceStartMs + removed * c.speed),
+          keyframes: shiftAndClampKeyframes(c, removed, nextDur),
         };
       }
       const sh = shiftsByTrack.get(c.trackId);
@@ -1315,7 +1347,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     const nextClips = s.clips.map((c) => {
       if (targetIds.has(c.id)) {
-        return { ...c, durationMs: Math.max(150, t - c.timelineStartMs) };
+        const nextDur = Math.max(150, t - c.timelineStartMs);
+        return {
+          ...c,
+          durationMs: nextDur,
+          keyframes: shiftAndClampKeyframes(c, 0, nextDur),
+        };
       }
       const sh = shiftsByTrack.get(c.trackId);
       if (sh && c.timelineStartMs >= sh.origEndMs - 10) {
@@ -2090,7 +2127,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         arr.push({ afterMs: c.timelineStartMs + c.durationMs, deltaMs: delta });
         deltasByTrack.set(c.trackId, arr);
       }
-      return { ...c, durationMs: nextDur };
+      return {
+        ...c,
+        durationMs: nextDur,
+        keyframes: shiftAndClampKeyframes(c, 0, nextDur),
+      };
     });
 
     const finalClips = ripple
@@ -2128,6 +2169,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const neededMs = Math.max(500, targetEndMs - clip.timelineStartMs);
     const maxSingleMs = Math.max(250, Math.floor((clip.sourceDurationMs - clip.sourceStartMs) / Math.max(0.1, clip.speed)));
 
+    // Clean up any previously auto-generated loop clones of this clip on the same track
+    const baseClipName = clip.name.replace(/\s*\(Loop \d+\)$/, '');
+    const isOldLoopClone = (c: TimelineClip) =>
+      c.id !== clipId &&
+      c.trackId === clip.trackId &&
+      c.assetId === clip.assetId &&
+      c.timelineStartMs >= clip.timelineStartMs &&
+      c.name.startsWith(`${baseClipName} (Loop `);
+    const cleanedClips = s.clips.filter((c) => !isOldLoopClone(c));
+
     if (mode === 'stretch') {
       const availSource = Math.max(250, clip.sourceDurationMs - clip.sourceStartMs);
       const rawSpeed = availSource / neededMs;
@@ -2136,7 +2187,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const fadeOut = Math.min(1200, Math.round(nextDur * 0.25));
       set({
         ...pushUndoSnapshot(s),
-        clips: s.clips.map((c) =>
+        clips: cleanedClips.map((c) =>
           c.id === clipId ? { ...c, speed: clampedSpeed, durationMs: nextDur, fadeOutMs: fadeOut } : c
         ),
       });
@@ -2152,7 +2203,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const fadeOut = Math.min(1200, Math.round(neededMs * 0.25));
       set({
         ...pushUndoSnapshot(s),
-        clips: s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: neededMs, fadeOutMs: fadeOut } : c)),
+        clips: cleanedClips.map((c) => (c.id === clipId ? { ...c, durationMs: neededMs, fadeOutMs: fadeOut } : c)),
       });
       s.pushToast(`Trimmed audio to fit ${(targetEndMs / 1000).toFixed(1)}s timeline + fade-out`, 'success');
       return;
@@ -2169,7 +2220,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       addedLoops.push({
         ...structuredClone(clip),
         id: makeId('clip'),
-        name: `${clip.name} (Loop ${loopNum++})`,
+        name: `${baseClipName} (Loop ${loopNum++})`,
         timelineStartMs: Math.round(cursorMs),
         sourceStartMs: 0,
         durationMs: Math.round(segDur),
@@ -2182,7 +2233,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({
       ...pushUndoSnapshot(s),
       clips: [
-        ...s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: maxSingleMs, fadeOutMs: 120 } : c)),
+        ...cleanedClips.map((c) => (c.id === clipId ? { ...c, durationMs: maxSingleMs, fadeOutMs: 120 } : c)),
         ...addedLoops,
       ],
     });
@@ -2300,35 +2351,84 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return updated;
   },
 
-  applyCubeLutToSelected: (lutPath, lutName) => {
+  applyCubeLutToSelected: (lutPath, lutName, options) => {
     const s = get();
-    let targetIds = new Set(
-      s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []
+    const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+    const isOverlayOrSticker = (c: TimelineClip): boolean => {
+      if (c.transform.blendMode && c.transform.blendMode !== 'normal') return true;
+      const a = c.assetId ? assetMap.get(c.assetId) : undefined;
+      if (a && /\.webm$/i.test(a.filePath)) return true;
+      return false;
+    };
+
+    const rawSelIds =
+      s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+    const selectedVisuals = s.clips.filter(
+      (c) => rawSelIds.includes(c.id) && (c.kind === 'video' || c.kind === 'image')
     );
-    const hasVisual = s.clips.some(
-      (c) => targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
-    );
-    if (!hasVisual) {
-      const now = getPlayheadMs();
-      const under =
+
+    const now = getPlayheadMs();
+    const findMainFootage = (): TimelineClip | undefined => {
+      // Prefer V1 visual clip under playhead, then any non-overlay clip under playhead, then first V1 clip
+      return (
         s.clips.find(
           (c) =>
+            c.trackId === 'track-v1' &&
             (c.kind === 'video' || c.kind === 'image') &&
             now >= c.timelineStartMs &&
             now <= c.timelineStartMs + c.durationMs
-        ) || s.clips.find((c) => c.kind === 'video' || c.kind === 'image');
-      if (!under) {
-        s.pushToast('Add a video or image clip first to apply a 3D LUT.', 'info');
-        return;
-      }
-      targetIds = new Set([under.id]);
+        ) ||
+        s.clips.find(
+          (c) =>
+            (c.kind === 'video' || c.kind === 'image') &&
+            !isOverlayOrSticker(c) &&
+            now >= c.timelineStartMs &&
+            now <= c.timelineStartMs + c.durationMs
+        ) ||
+        s.clips.find(
+          (c) => c.trackId === 'track-v1' && (c.kind === 'video' || c.kind === 'image')
+        ) ||
+        s.clips.find((c) => (c.kind === 'video' || c.kind === 'image') && !isOverlayOrSticker(c))
+      );
+    };
+
+    let targetClips: TimelineClip[] = selectedVisuals;
+    // When clicking a LUT from Effects Library while an overlay/sticker (V2+) is selected,
+    // route the LUT to the main footage on V1 instead of grading the bokeh overlay or sticker!
+    if (
+      options?.preferMainFootage &&
+      (targetClips.length === 0 || targetClips.every((c) => isOverlayOrSticker(c)))
+    ) {
+      const main = findMainFootage();
+      if (main) targetClips = [main];
+    } else if (targetClips.length === 0) {
+      const main = findMainFootage() || s.clips.find((c) => c.kind === 'video' || c.kind === 'image');
+      if (main) targetClips = [main];
     }
+
+    if (targetClips.length === 0) {
+      s.pushToast('Add a video or image clip first to apply a 3D LUT.', 'info');
+      return;
+    }
+
+    const targetIds = new Set(targetClips.map((c) => c.id));
+    // Toggle off if user clicks the exact same already-active LUT from Effects Library
+    const allAlreadyHaveSameLut =
+      Boolean(lutPath) &&
+      options?.preferMainFootage &&
+      targetClips.every((c) => c.color.lutPath === lutPath);
+
+    const nextLutPath = allAlreadyHaveSameLut ? undefined : lutPath || undefined;
+    const resolvedName =
+      nextLutPath
+        ? lutName || nextLutPath.split(/[\\/]/).pop()?.replace(/\.cube$/i, '') || '3D LUT'
+        : undefined;
 
     set({
       ...pushUndoSnapshot(s),
       clips: s.clips.map((c) => {
-        if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image')) return c;
-        if (!lutPath) {
+        if (!targetIds.has(c.id)) return c;
+        if (!nextLutPath) {
           return { ...c, color: { ...c.color, lutPath: undefined, lutName: undefined } };
         }
         return {
@@ -2336,13 +2436,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           color: {
             ...c.color,
             enabled: true,
-            lutPath,
-            lutName: lutName || lutPath.split(/[\\/]/).pop()?.replace(/\.cube$/i, '') || '3D LUT',
+            look: 'none', // Prevent built-in look from double-grading on top of 3D LUT
+            lutPath: nextLutPath,
+            lutName: resolvedName,
           },
         };
       }),
     });
-    s.pushToast(lutPath ? `Applied 3D LUT: ${lutName || 'Custom .CUBE'}` : 'Cleared 3D LUT', 'success');
+
+    const targetLabel =
+      targetClips.length === 1 ? `"${targetClips[0].name}"` : `${targetClips.length} clips`;
+    s.pushToast(
+      nextLutPath
+        ? `Applied 3D LUT "${resolvedName}" to ${targetLabel}`
+        : `Cleared 3D LUT on ${targetLabel}`,
+      'success'
+    );
   },
 
   setSelectedClipTransition: (type, durationMs = 500) => {
@@ -2411,31 +2520,31 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     type Slot = Partial<ClipTransform>;
     const layouts: Record<SplitScreenPresetId, Slot[]> = {
       '2_side': [
-        { scale: 0.5, x: -0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
-        { scale: 0.5, x: 0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: 0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
       ],
       '2_stack': [
-        { scale: 0.5, x: 0, y: -0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
-        { scale: 0.5, x: 0, y: 0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: -0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: 0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
       ],
       '3_grid': [
-        { scale: 0.5, x: -0.5, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
       ],
       '4_grid': [
-        { scale: 0.5, x: -0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, x: -0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
       ],
       pip_br: [
-        { scale: 1, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.34, x: 0.56, y: 0.56, fit: 'cover', borderRadius: 24 },
+        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: 0.56, fit: 'cover', borderRadius: 24 },
       ],
       pip_tr: [
-        { scale: 1, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.34, x: 0.56, y: -0.56, fit: 'cover', borderRadius: 24 },
+        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: -0.56, fit: 'cover', borderRadius: 24 },
       ],
     };
 
@@ -2471,11 +2580,87 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.addAssets([asset]);
     }
 
-    const now = getPlayheadMs();
-    const targetTrack =
-      options?.trackId ||
-      (chosenAsset.kind === 'audio' ? 'track-a2' : 'track-v2');
+    const curState = get();
+    const startMs = Math.max(0, Math.round(getPlayheadMs()));
     const dur = Math.max(400, chosenAsset.durationMs || 4000);
+    const endMs = startMs + dur;
+    const isAudio = chosenAsset.kind === 'audio';
+    const preferredTrackId = options?.trackId || (isAudio ? 'track-a2' : 'track-v2');
+
+    // Find an unoccupied overlay/audio track at [startMs, endMs] so stacked overlays,
+    // stickers, and SFX NEVER collide invisibly on the same timeline row!
+    const hasCollision = (trackId: string): boolean =>
+      curState.clips.some(
+        (c) =>
+          c.trackId === trackId &&
+          startMs + 20 < c.timelineStartMs + c.durationMs &&
+          endMs - 20 > c.timelineStartMs
+      );
+
+    let nextTracks = curState.tracks;
+    let targetTrack = preferredTrackId;
+
+    if (isAudio) {
+      // Candidate audio tracks: preferred (A2), then A3, A4... (skip A1 voice unless explicitly preferred)
+      const audioTracks = curState.tracks.filter(
+        (t) => t.type === 'audio' && !t.locked && (t.id !== 'track-a1' || preferredTrackId === 'track-a1')
+      );
+      const ordered = [
+        ...audioTracks.filter((t) => t.id === preferredTrackId),
+        ...audioTracks.filter((t) => t.id !== preferredTrackId),
+      ];
+      const free = ordered.find((t) => !hasCollision(t.id));
+      if (free) {
+        targetTrack = free.id;
+      } else {
+        const existingNums = curState.tracks
+          .filter((t) => t.type === 'audio')
+          .map((t) => parseInt(t.shortLabel.replace(/\D/g, ''), 10) || 0);
+        const nextNum = Math.max(2, ...existingNums) + 1;
+        const newTrack: Track = {
+          id: `track-a${nextNum}`,
+          name: `SFX / Audio ${nextNum}`,
+          shortLabel: `A${nextNum}`,
+          type: 'audio',
+          muted: false,
+          hidden: false,
+          locked: false,
+        };
+        nextTracks = [...curState.tracks, newTrack];
+        targetTrack = newTrack.id;
+      }
+    } else {
+      // Candidate overlay video tracks: V2, V3, V4... (ordered bottom-to-top, never V1 main footage!)
+      const videoTracksBottomUp = curState.tracks
+        .filter((t) => t.type === 'video' && !t.locked && (t.id !== 'track-v1' || preferredTrackId === 'track-v1'))
+        .reverse();
+      const ordered = [
+        ...videoTracksBottomUp.filter((t) => t.id === preferredTrackId),
+        ...videoTracksBottomUp.filter((t) => t.id !== preferredTrackId),
+      ];
+      const free = ordered.find((t) => !hasCollision(t.id));
+      if (free) {
+        targetTrack = free.id;
+      } else {
+        const existingNums = curState.tracks
+          .filter((t) => t.type === 'video')
+          .map((t) => parseInt(t.shortLabel.replace(/\D/g, ''), 10) || 0);
+        const nextNum = Math.max(2, ...existingNums) + 1;
+        const newTrack: Track = {
+          id: `track-v${nextNum}`,
+          name: `Overlay ${nextNum}`,
+          shortLabel: `V${nextNum}`,
+          type: 'video',
+          muted: false,
+          hidden: false,
+          locked: false,
+        };
+        // Prepend above V2 so higher track number renders on top in Z-order!
+        nextTracks = [newTrack, ...curState.tracks];
+        targetTrack = newTrack.id;
+      }
+    }
+
     const clipId = makeId('efx');
     const newClip: TimelineClip = {
       id: clipId,
@@ -2483,13 +2668,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       assetId: chosenAsset.id,
       kind: chosenAsset.kind,
       name: chosenAsset.name,
-      timelineStartMs: Math.max(0, Math.round(now)),
+      timelineStartMs: startMs,
       durationMs: dur,
       sourceStartMs: 0,
       sourceDurationMs: dur,
       speed: 1,
-      volume: chosenAsset.kind === 'audio' ? 0.85 : 0,
-      muted: chosenAsset.kind !== 'audio',
+      volume: isAudio ? 0.85 : 0,
+      muted: !isAudio,
       fadeInMs: 0,
       fadeOutMs: 0,
       voiceEnhance: false,
@@ -2503,14 +2688,19 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       color: { ...DEFAULT_COLOR },
     };
 
+    const trackLabel =
+      nextTracks.find((t) => t.id === targetTrack)?.shortLabel ||
+      targetTrack.replace('track-', '').toUpperCase();
+
     set((st) => ({
       ...pushUndoSnapshot(st),
+      tracks: nextTracks,
       clips: [...st.clips, newClip],
       selectedClipId: clipId,
       selectedClipIds: [clipId],
     }));
     s.pushToast(
-      `Added "${chosenAsset.name}" on ${targetTrack.replace('track-', '').toUpperCase()}${options?.blendMode && options.blendMode !== 'normal' ? ` (${options.blendMode})` : ''}`,
+      `Stacked "${chosenAsset.name}" on ${trackLabel}${options?.blendMode && options.blendMode !== 'normal' ? ` (${options.blendMode})` : ''}`,
       'success'
     );
   },

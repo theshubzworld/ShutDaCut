@@ -44,10 +44,19 @@ export interface ClipTransition {
   durationMs: number;
 }
 
+export interface LocalFontItem {
+  id: string;
+  name: string;
+  family: string;
+  filePath: string;
+  mediaUrl: string;
+}
+
 export interface LocalEffectItem {
   id: string;
   name: string;
   category: LocalEffectCategory;
+  subLabel?: string; // e.g. 'SFX', 'Music', 'Screen', 'Multiply'
   filePath: string;
   mediaUrl: string;
   thumbnailUrl?: string | null;
@@ -59,6 +68,8 @@ export interface LocalEffectsScanResult {
   ok: boolean;
   folderPath: string;
   items: LocalEffectItem[];
+  fonts?: LocalFontItem[];
+  fontsDir?: string | null;
   counts: Record<LocalEffectCategory, number>;
   error?: string;
 }
@@ -109,6 +120,8 @@ export interface ClipTransform {
   x: number; // -1..1 relative to canvas width
   y: number; // -1..1 relative to canvas height
   scale: number; // 0.1..4
+  boxScaleX?: number; // Optional independent width ratio (used by gapless split-screen presets)
+  boxScaleY?: number; // Optional independent height ratio (used by gapless split-screen presets)
   rotation: number; // degrees
   fit: 'cover' | 'contain';
   flipH: boolean;
@@ -161,6 +174,8 @@ export interface CaptionWord {
 export interface ClipTextStyle {
   text: string;
   words?: CaptionWord[]; // Exact per-word Groq timestamps (timeline ms) for true karaoke sync
+  fontFamily?: string; // Built-in or custom .TTF/.OTF family name
+  fontFilePath?: string; // Local .TTF/.OTF file path for live FontFace + FFmpeg ASS fontsdir export
   fontSize: number; // px at 1080 width ref
   color: string;
   bgColor: string;

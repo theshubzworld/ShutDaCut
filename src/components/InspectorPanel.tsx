@@ -38,6 +38,7 @@ import {
   type ColorLookId,
   type GradientOverlayId,
   type KeyframeProperty,
+  type LocalFontItem,
   type MediaAsset,
   type NgxInstallProgressEvent,
   type TimelineClip,
@@ -275,7 +276,18 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [durationRipple, setDurationRipple] = useState(false);
   const [colorMatchStrength, setColorMatchStrength] = useState(0.85);
   const [matchedSwatches, setMatchedSwatches] = useState<string[]>([]);
+  const [packFonts, setPackFonts] = useState<LocalFontItem[]>([]);
   const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (inspectorTab !== 'text' || !window.shutdacut) return;
+    window.shutdacut
+      .scanEffectsPack()
+      .then((res) => {
+        if (res.ok && Array.isArray(res.fonts)) setPackFonts(res.fonts);
+      })
+      .catch(() => {});
+  }, [inspectorTab]);
 
   useEffect(() => {
     let lastUi = 0;
@@ -1968,6 +1980,40 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     {pid.slice(0, 4)}
                   </button>
                 ))}
+              </div>
+
+              <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                <span className="text-[11px] text-[#9AA0AC] truncate">Font</span>
+                <select
+                  value={textClip.textStyle.fontFamily || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const custom = packFonts.find((f) => f.family === val);
+                    commitHistorySnapshot();
+                    updateSelectedTextStyle({
+                      fontFamily: val || undefined,
+                      fontFilePath: custom?.filePath || undefined,
+                    });
+                  }}
+                  className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
+                >
+                  <optgroup label="Built-in Fonts">
+                    <option value="">Inter (Default)</option>
+                    <option value="Impact">Impact</option>
+                    <option value="Segoe UI">Segoe UI</option>
+                    <option value="Georgia">Georgia</option>
+                    <option value="Consolas">Consolas Mono</option>
+                  </optgroup>
+                  {packFonts.length > 0 && (
+                    <optgroup label={`Local Pack Fonts (${packFonts.length})`}>
+                      {packFonts.map((f) => (
+                        <option key={f.id} value={f.family}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
               </div>
 
               <ProSliderRow

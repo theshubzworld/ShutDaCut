@@ -81,6 +81,8 @@ function mimeForExt(filePath: string): string {
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
     '.gif': 'image/gif',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
   };
   return map[ext] || 'application/octet-stream';
 }

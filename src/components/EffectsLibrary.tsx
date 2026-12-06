@@ -110,6 +110,16 @@ export const EffectsLibrary: React.FC = () => {
   const [transitionDurMs, setTransitionDurMs] = useState(500);
 
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
+  const activeLutClip =
+    (selectedClip &&
+    (selectedClip.kind === 'video' || selectedClip.kind === 'image') &&
+    (!selectedClip.transform.blendMode || selectedClip.transform.blendMode === 'normal')
+      ? selectedClip
+      : null) ||
+    clips.find((c) => c.trackId === 'track-v1' && (c.kind === 'video' || c.kind === 'image')) ||
+    clips.find((c) => c.kind === 'video' || c.kind === 'image') ||
+    null;
+  const activeLutPath = activeLutClip?.color.lutPath || null;
 
   useEffect(() => {
     if (!window.shutdacut) return;
@@ -172,7 +182,7 @@ export const EffectsLibrary: React.FC = () => {
 
   const handleApplyEffectItem = async (item: LocalEffectItem) => {
     if (item.category === 'lut') {
-      applyCubeLutToSelected(item.filePath, item.name);
+      applyCubeLutToSelected(item.filePath, item.name, { preferMainFootage: true });
       return;
     }
     if (!window.shutdacut) return;
@@ -378,6 +388,20 @@ export const EffectsLibrary: React.FC = () => {
                     </button>
                   ))}
                 </div>
+                {activeLutPath && (
+                  <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-signal-500/12 border border-signal-500/35 text-[9px]">
+                    <span className="text-signal-500 font-semibold truncate">
+                      LUT: {activeLutClip?.color.lutName || 'Active'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => applyCubeLutToSelected(null, undefined, { preferMainFootage: true })}
+                      className="text-rose-400 hover:text-rose-300 font-mono shrink-0"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -404,6 +428,7 @@ export const EffectsLibrary: React.FC = () => {
                 <div className="grid grid-cols-2 gap-1.5">
                   {filteredItems.slice(0, visibleLimit).map((item) => {
                     const isBusy = busyId === item.id;
+                    const isActiveLut = item.category === 'lut' && activeLutPath === item.filePath;
                     const Icon =
                       item.category === 'lut'
                         ? Palette
@@ -419,9 +444,17 @@ export const EffectsLibrary: React.FC = () => {
                         disabled={isBusy}
                         onClick={() => handleApplyEffectItem(item)}
                         title={`${item.name} — click to ${
-                          item.category === 'lut' ? 'apply 3D LUT' : 'add to timeline'
+                          isActiveLut
+                            ? 'remove 3D LUT'
+                            : item.category === 'lut'
+                              ? 'apply 3D LUT to footage'
+                              : 'stack onto timeline'
                         }`}
-                        className="group rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden text-left transition-colors"
+                        className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors ${
+                          isActiveLut
+                            ? 'border-signal-500 ring-1 ring-signal-500/40'
+                            : 'border-[var(--hairline)] hover:border-signal-500/60'
+                        }`}
                       >
                         <div className="h-14 bg-[#08090B] relative flex items-center justify-center overflow-hidden">
                           {item.thumbnailUrl ? (
@@ -434,10 +467,20 @@ export const EffectsLibrary: React.FC = () => {
                           ) : (
                             <Icon className="w-4 h-4 text-signal-500/80" />
                           )}
-                          <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/75 text-[8px] font-mono uppercase text-[#F1F3F5]">
-                            {item.category === 'overlay' && item.blendMode
-                              ? item.blendMode
-                              : item.category}
+                          <span
+                            className={`absolute top-1 left-1 px-1 py-0.5 rounded text-[8px] font-mono uppercase ${
+                              isActiveLut
+                                ? 'bg-signal-500 text-[#0C0D0F] font-bold'
+                                : 'bg-black/75 text-[#F1F3F5]'
+                            }`}
+                          >
+                            {isActiveLut
+                              ? 'ACTIVE'
+                              : item.subLabel
+                                ? item.subLabel
+                                : item.category === 'overlay' && item.blendMode
+                                  ? item.blendMode
+                                  : item.category}
                           </span>
                           {isBusy && (
                             <div className="absolute inset-0 bg-black/60 flex items-center justify-center">

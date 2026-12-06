@@ -148,8 +148,10 @@ function needsPreviewProxy(
   const pf = pixFmt.toLowerCase();
 
   if (!['.mp4', '.webm', '.m4v'].includes(ext)) return true;
+  // Never proxy VP8/VP9 .webm assets — Chromium decodes them natively AND proxying to H.264 strips alpha transparency!
+  if (ext === '.webm' && ['vp8', 'vp9'].includes(c)) return false;
   if (!['h264', 'vp8', 'vp9', 'av1'].includes(c)) return true;
-  if (pf && !['yuv420p', 'yuvj420p', 'nv12'].includes(pf)) return true;
+  if (pf && !['yuv420p', 'yuvj420p', 'nv12', 'yuva420p'].includes(pf)) return true;
   if (Math.max(width, height) > 2560) return true;
   return false;
 }
@@ -160,6 +162,10 @@ export async function createPreviewProxy(
   filePath: string
 ): Promise<{ previewUrl: string; proxyPath: string }> {
   const resolved = path.resolve(filePath);
+  // Never transcode .webm files into opaque H.264 .mp4 proxies — preserves alpha transparency on stickers!
+  if (path.extname(resolved).toLowerCase() === '.webm') {
+    return { previewUrl: buildMediaUrl(resolved), proxyPath: resolved };
+  }
   const existing = activeProxyPromises.get(resolved);
   if (existing) return existing;
 

@@ -1,5 +1,6 @@
 import { evaluateClipTransform } from '../../shared/keyframes';
 import type { BlendModeId, ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import { ensureCustomFontLoaded } from './fontLoader';
 import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
 
 function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
@@ -210,8 +211,8 @@ function drawVisualClip(
   const effSrcW = Math.max(4, srcW * (1 - cl - cr));
   const effSrcH = Math.max(4, srcH * (1 - ct - cb));
 
-  const boxW = canvasW * scale;
-  const boxH = canvasH * scale;
+  const boxW = canvasW * (evalT.boxScaleX ?? scale);
+  const boxH = canvasH * (evalT.boxScaleY ?? scale);
   const cx = canvasW / 2 + x * (canvasW / 2);
   const cy = canvasH / 2 + y * (canvasH / 2);
 
@@ -342,7 +343,9 @@ function drawVisualClip(
   ctx.filter = 'none';
 
   // Premiere-style Temperature, Tint, Teal&Orange split tone, Faded Film lift, Gradient Wash, Vignette
-  if (!rawBeforeMode && clip.color.enabled) {
+  // When using a non-normal Blend Mode (Screen/Add/Multiply/Overlay), skip composite-mode washes
+  // so they don't clobber the blend mode or paint directly onto the underlying tracks.
+  if (!rawBeforeMode && clip.color.enabled && blendOp === 'source-over') {
     const k = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
     const temp = clip.color.temperature || 0;
     if (Math.abs(temp) > 0.02) {
@@ -450,7 +453,9 @@ function drawTextClip(
   if (st.preset === 'hormozi' || st.preset === 'karaoke') {
     ctx.scale(popScale, popScale);
   }
-  ctx.font = `${st.bold ? 700 : 500} ${fontSize}px "Inter", "Segoe UI", sans-serif`;
+  ensureCustomFontLoaded(st.fontFamily, st.fontFilePath);
+  const familyPrefix = st.fontFamily ? `"${st.fontFamily}", ` : '';
+  ctx.font = `${st.bold ? 700 : 500} ${fontSize}px ${familyPrefix}"Inter", "Segoe UI", sans-serif`;
   ctx.textBaseline = 'middle';
 
   const spaceW = ctx.measureText(' ').width;
@@ -646,6 +651,8 @@ export function renderCompositeFrame(params: RenderFrameParams): {
 
   const trackOrder = new Map(tracks.map((t, idx) => [t.id, { track: t, idx }]));
 
+  const clipIndexMap = new Map(clips.map((c, idx) => [c.id, idx]));
+
   const visibleNow = clips
     .filter((c) => {
       if (c.disabled) return false;
@@ -656,7 +663,9 @@ export function renderCompositeFrame(params: RenderFrameParams): {
     .sort((a, b) => {
       const oa = trackOrder.get(a.trackId)?.idx ?? 0;
       const ob = trackOrder.get(b.trackId)?.idx ?? 0;
-      return ob - oa;
+      if (oa !== ob) return ob - oa;
+      if (a.timelineStartMs !== b.timelineStartMs) return a.timelineStartMs - b.timelineStartMs;
+      return (clipIndexMap.get(a.id) ?? 0) - (clipIndexMap.get(b.id) ?? 0);
     });
 
   // Update per-clip last-good-frame cache ONLY when requested (throttled/paused, never 60fps during playback!)
@@ -677,6 +686,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             cached.height = ch;
           }
           const cctx = cached.getContext('2d');
+          cctx?.clearRect(0, 0, cw, ch);
           cctx?.drawImage(vid, 0, 0, cw, ch);
         }
         // Cache Original (Before) video frame when comparing AI-upscaled clips
@@ -694,7 +704,9 @@ export function renderCompositeFrame(params: RenderFrameParams): {
               bcached.width = bcw;
               bcached.height = bch;
             }
-            bcached.getContext('2d')?.drawImage(bvid, 0, 0, bcw, bch);
+            const bctx = bcached.getContext('2d');
+            bctx?.clearRect(0, 0, bcw, bch);
+            bctx?.drawImage(bvid, 0, 0, bcw, bch);
           }
         }
       }
@@ -754,8 +766,8 @@ export function renderCompositeFrame(params: RenderFrameParams): {
       selectedRect = {
         cx: 0.5 + et.x * 0.5,
         cy: 0.5 + et.y * 0.5,
-        w: Math.min(1, et.scale),
-        h: Math.min(1, et.scale),
+        w: Math.min(1, et.boxScaleX ?? et.scale),
+        h: Math.min(1, et.boxScaleY ?? et.scale),
       };
     }
     if (clip.kind === 'text') {

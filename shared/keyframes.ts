@@ -1,4 +1,5 @@
 import type {
+  ClipKeyframes,
   ClipTransform,
   KeyframePoint,
   KeyframeProperty,
@@ -140,4 +141,127 @@ export function buildFfmpegKeyframeExpr(
   const firstT = timeOffsetSec + sorted[0].timeMs / 1000;
   const firstV = f(mapVal(sorted[0].value));
   return `if(lt(${timeVar},${f(firstT)}),${firstV},${expr})`;
+}
+
+/**
+ * Splits a clip's keyframes cleanly at `splitLocalMs` (0 < splitLocalMs < clip.durationMs),
+ * inserting an exact interpolated boundary point at the split edge for both halves.
+ */
+export function splitKeyframesAt(
+  clip: TimelineClip,
+  splitLocalMs: number
+): { left?: ClipKeyframes; right?: ClipKeyframes } {
+  const kf = clip.keyframes;
+  if (!kf) return { left: undefined, right: undefined };
+
+  const leftKf: ClipKeyframes = {};
+  const rightKf: ClipKeyframes = {};
+  const rightDur = Math.max(1, clip.durationMs - splitLocalMs);
+
+  for (const prop of Object.keys(kf) as KeyframeProperty[]) {
+    const pts = kf[prop];
+    if (!pts || pts.length === 0) continue;
+
+    const fallback =
+      prop === 'volume' ? clip.volume : clip.transform[prop];
+    const boundaryVal = evaluateKeyframeTrack(pts, splitLocalMs, fallback);
+
+    const leftPts = pts
+      .filter((p) => p.timeMs < splitLocalMs - 20)
+      .map((p) => ({ ...p }));
+    const rightPts = pts
+      .filter((p) => p.timeMs > splitLocalMs + 20)
+      .map((p) => ({
+        ...p,
+        id: `${p.id}-r`,
+        timeMs: Math.max(0, Math.min(rightDur, Math.round(p.timeMs - splitLocalMs))),
+      }));
+
+    if (leftPts.length > 0 || pts.some((p) => Math.abs(p.timeMs - splitLocalMs) <= 20)) {
+      leftPts.push({
+        id: `kf-sp-l-${prop}-${Math.round(splitLocalMs)}`,
+        timeMs: Math.round(splitLocalMs),
+        value: boundaryVal,
+        easing: 'easeInOut',
+      });
+      leftKf[prop] = leftPts;
+    }
+
+    if (rightPts.length > 0 || pts.some((p) => Math.abs(p.timeMs - splitLocalMs) <= 20)) {
+      rightPts.unshift({
+        id: `kf-sp-r-${prop}-0`,
+        timeMs: 0,
+        value: boundaryVal,
+        easing: 'easeInOut',
+      });
+      rightKf[prop] = rightPts;
+    }
+  }
+
+  return {
+    left: Object.keys(leftKf).length > 0 ? leftKf : undefined,
+    right: Object.keys(rightKf).length > 0 ? rightKf : undefined,
+  };
+}
+
+/**
+ * Shifts a clip's keyframes when left-trimmed by `trimDeltaLocalMs` (>0 = trimmed inward, <0 = extended left)
+ * and clamps all points cleanly inside `[0, newDurationMs]`.
+ */
+export function shiftAndClampKeyframes(
+  clip: TimelineClip,
+  trimDeltaLocalMs: number,
+  newDurationMs: number
+): ClipKeyframes | undefined {
+  const kf = clip.keyframes;
+  if (!kf) return undefined;
+
+  const next: ClipKeyframes = {};
+  for (const prop of Object.keys(kf) as KeyframeProperty[]) {
+    const pts = kf[prop];
+    if (!pts || pts.length === 0) continue;
+
+    const shifted = pts
+      .map((p) => ({
+        ...p,
+        timeMs: Math.round(p.timeMs - trimDeltaLocalMs),
+      }))
+      .filter((p) => p.timeMs >= 0 && p.timeMs <= newDurationMs);
+
+    // If trimming inward removed earlier points while later points survive, pin boundary at 0
+    if (trimDeltaLocalMs > 20 && pts.some((p) => p.timeMs < trimDeltaLocalMs)) {
+      const fallback = prop === 'volume' ? clip.volume : clip.transform[prop];
+      const valAtZero = evaluateKeyframeTrack(pts, trimDeltaLocalMs, fallback);
+      if (!shifted.some((p) => p.timeMs <= 25)) {
+        shifted.unshift({
+          id: `kf-tr-${prop}-0`,
+          timeMs: 0,
+          value: valAtZero,
+          easing: 'easeInOut',
+        });
+      }
+    }
+
+    // If shortening right edge removed tail points while earlier points survive, pin boundary at newDurationMs
+    const oldEndLocal = trimDeltaLocalMs + newDurationMs;
+    if (pts.some((p) => p.timeMs > oldEndLocal + 20)) {
+      const fallback = prop === 'volume' ? clip.volume : clip.transform[prop];
+      const valAtEnd = evaluateKeyframeTrack(pts, oldEndLocal, fallback);
+      if (!shifted.some((p) => Math.abs(p.timeMs - newDurationMs) <= 25)) {
+        shifted.push({
+          id: `kf-tr-${prop}-end`,
+          timeMs: Math.round(newDurationMs),
+          value: valAtEnd,
+          easing: 'easeInOut',
+        });
+      }
+    }
+
+    if (shifted.length > 0) {
+      shifted.sort((a, b) => a.timeMs - b.timeMs);
+      next[prop] = shifted;
+    }
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
 }

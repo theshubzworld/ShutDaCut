@@ -230,6 +230,9 @@ export const PreviewStage: React.FC = () => {
         let vid = videoPoolRef.current.get(clip.id);
         if (!vid || vid.dataset.src !== playableUrl) {
           if (vid) {
+            vid.onerror = null;
+            vid.onloadedmetadata = null;
+            vid.onloadeddata = null;
             vid.pause();
             vid.removeAttribute('src');
             vid.load();
@@ -271,6 +274,15 @@ export const PreviewStage: React.FC = () => {
           };
           vid.onloadeddata = () => setDecodeNotice(null);
           vid.onerror = async () => {
+            // Ignore synthetic errors fired on detached/cleaned-up <video> elements
+            if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(cid) !== vid) {
+              return;
+            }
+            // Never transcode .webm clips to H.264 .mp4 proxy — H.264 strips alpha transparency!
+            if (/\.webm$/i.test(fpath)) {
+              setDecodeNotice({ kind: 'error', text: `Could not decode WebM sticker ${aname}` });
+              return;
+            }
             if (!window.shutdacut || proxyAttemptedRef.current.has(aid)) {
               setDecodeNotice({ kind: 'error', text: `Preview decode error for ${aname}` });
               return;
@@ -369,6 +381,9 @@ export const PreviewStage: React.FC = () => {
 
     for (const [id, el] of videoPoolRef.current.entries()) {
       if (!activeV.has(id)) {
+        el.onerror = null;
+        el.onloadedmetadata = null;
+        el.onloadeddata = null;
         el.pause();
         el.removeAttribute('src');
         el.load();
@@ -379,6 +394,9 @@ export const PreviewStage: React.FC = () => {
     }
     for (const [id, el] of beforeVideoPoolRef.current.entries()) {
       if (!activeBeforeV.has(id)) {
+        el.onerror = null;
+        el.onloadedmetadata = null;
+        el.onloadeddata = null;
         el.pause();
         el.removeAttribute('src');
         el.load();
