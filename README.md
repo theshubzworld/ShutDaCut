@@ -162,7 +162,7 @@ ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API k
 
 ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on **any** Windows PC (AMD, Intel, or NVIDIA — no extra download needed).
 
-If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVIDIA drivers) and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–120fps`)**, and **DLSS 5 Neural Remaster**:
+If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVIDIA drivers) and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–240fps`)**, and **DLSS 5 Neural Remaster**:
 
 ### Option A — 1-Click Install Inside ShutDaCut *(Recommended)*
 1. Select any video clip and open **Inspector → AI Upscale & Remaster**.

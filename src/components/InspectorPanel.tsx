@@ -1074,19 +1074,19 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     {(aiTask === 'dlssg' || aiTask === 'combined_vsr_fps') && (
                       <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                         <span className="text-[11px] text-[#9AA0AC] truncate">Target FPS</span>
-                        <div className="grid grid-cols-3 gap-1">
-                          {[60, 90, 120].map((f) => (
+                        <div className="grid grid-cols-5 gap-1">
+                          {[60, 90, 120, 144, 240].map((f) => (
                             <button
                               key={f}
                               disabled={upscaling}
                               onClick={() => setTargetFps(f)}
-                              className={`h-6 rounded text-[10px] font-mono border ${
+                              className={`h-6 rounded text-[9px] font-mono border ${
                                 targetFps === f
                                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
                                   : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
                               }`}
                             >
-                              {f}fps
+                              {f}
                             </button>
                           ))}
                         </div>
@@ -1236,7 +1236,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           <span className="text-[9px] font-mono text-[#636976]">Optional Add-on</span>
                         </div>
                         <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
-                          Unlock <strong>RTX VSR 4K</strong>, <strong>DLSS Frame Gen (60–120fps)</strong> &amp;{' '}
+                          Unlock <strong>RTX VSR 4K</strong>, <strong>DLSS Frame Gen (60–240fps)</strong> &amp;{' '}
                           <strong>DLSS 5 Neural Remaster</strong>. Installs once into AppData and survives updates.
                         </p>
 

@@ -879,6 +879,10 @@ export async function runProjectExport(
         ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'ngx_vsr', vsrScale: 4, vsrQuality: 4 }
         : config.aiEnhance === 'dlssg_60'
           ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 60 }
+          : config.aiEnhance === 'dlssg_120'
+            ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 120 }
+            : config.aiEnhance === 'dlssg_240'
+              ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 240 }
           : config.aiEnhance === 'dlss5_natural'
             ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'nr', nrStyle: 'Natural', nrIntensity: 0.65 }
             : config.aiEnhance === 'dlss5_cinematic'

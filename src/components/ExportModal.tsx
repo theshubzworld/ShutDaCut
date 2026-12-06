@@ -312,6 +312,8 @@ export const ExportModal: React.FC = () => {
                   {ngxCaps.vsrAvailable && <option value="vsr_2x">RTX VSR 2× Upscale</option>}
                   {ngxCaps.vsrAvailable && <option value="vsr_4x">RTX VSR 4× Upscale</option>}
                   {ngxCaps.dlssgAvailable && <option value="dlssg_60">DLSS Frame Gen 60fps</option>}
+                  {ngxCaps.dlssgAvailable && <option value="dlssg_120">DLSS Frame Gen 120fps</option>}
+                  {ngxCaps.dlssgAvailable && <option value="dlssg_240">DLSS Frame Gen 240fps</option>}
                   {ngxCaps.nrAvailable && <option value="dlss5_natural">DLSS 5 Natural Remaster</option>}
                   {ngxCaps.nrAvailable && <option value="dlss5_cinematic">DLSS 5 Cinematic Remaster</option>}
                 </select>

@@ -101,7 +101,15 @@ export type AiUpscaleTask =
   | 'nr'
   | 'combined_vsr_fps'
   | 'combined_nr_vsr';
-export type ExportAiEnhanceId = 'none' | 'vsr_2x' | 'vsr_4x' | 'dlssg_60' | 'dlss5_natural' | 'dlss5_cinematic';
+export type ExportAiEnhanceId =
+  | 'none'
+  | 'vsr_2x'
+  | 'vsr_4x'
+  | 'dlssg_60'
+  | 'dlssg_120'
+  | 'dlssg_240'
+  | 'dlss5_natural'
+  | 'dlss5_cinematic';
 
 export interface MediaAsset {
   id: string;
@@ -348,7 +356,7 @@ export interface AiUpscaleRequest {
   vsrScale?: number; // 1 | 1.5 | 2 | 3 | 4
   vsrQuality?: number; // 1..4
   vsrHdr?: boolean;
-  targetFps?: number; // 60 | 90 | 120
+  targetFps?: number; // 60 | 90 | 120 | 144 | 165 | 180 | 240
   nrStyle?: 'Natural' | 'Cinematic';
   nrIntensity?: number; // 0.2..1.0
 }

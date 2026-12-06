@@ -92,7 +92,7 @@
   // 4. Interactive Hero Studio Modes (exact aligned text on Before/After so dragging wipe sharpens & grades in place!)
   const HERO_MODES = {
     ngx: {
-      title: 'ShutDaCut · 4K 60 FPS · NVENC + NGX',
+      title: 'ShutDaCut · 4K · up to 240 FPS · NVENC + NGX',
       afterBg:
         'radial-gradient(circle at 70% 42%, rgba(249, 115, 22, 0.56), transparent 52%), radial-gradient(circle at 26% 74%, rgba(56, 189, 248, 0.25), transparent 50%), linear-gradient(135deg, #0d1626 0%, #1d2b44 45%, #4a2312 100%)',
       leftBadge: 'Before · Original 720p',
