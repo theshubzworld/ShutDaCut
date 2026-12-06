@@ -88,8 +88,11 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **Marquee & Multi-Clip Workflow:** `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, Exact Duration control (with optional ripple shift), and batch Inspector styling.
 - **Premiere Editing Tools:** Select (`V`), Blade (`B`/`C`), **Slip / Slide (`Y` or `Alt+Drag` / `Shift+Y`)**, Ripple Trim (`Q`/`W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame (2s), Monitor Snapshot PNG, smooth logarithmic zoom, and Auto-Scroll Follow Playhead.
 
-### 🎨 1:1 WYSIWYG Color Grading, AI Color Palette & Split-Wipe Compare
+### 🎨 1:1 WYSIWYG Color Grading, 3D `.CUBE` LUTs, AI Color Palette & Split-Wipe Compare
+- **Universal 3D `.CUBE` LUT Engine:** Load any standard `.CUBE` 3D LUT file with real-time trilinear preview, adjustable intensity, and exact 1:1 FFmpeg `lut3d` export parity.
 - **AI Color Palette (100% Local Match):** Pick any movie still or reference image to extract a 5-swatch palette and auto-match exposure, contrast, warmth, tint & saturation locally with 1:1 export parity.
+- **Clip Blend Modes, Native Transitions & Split-Screen:** `Screen`, `Add`, `Lighten`, `Multiply`, and `Overlay` blend modes for light leaks/bokeh on `V2`, 8 built-in entrance transitions (`Fade`, `Dissolve`, `Slide L/R`, `Wipe L/R`, `Zoom In`, `Iris Open`), and 1-click Split-Screen / PiP layouts (`2-Up`, `3-Up`, `4-Grid`, `PiP`) — all 100% local and exported 1:1.
+- **Local Effects Pack Browser (`Media | Effects`):** Link any local folder on your PC containing `.CUBE` LUTs, `.MP4` overlays, alpha `.WEBM` stickers, or `.MP3` SFX/music for instant visual thumbnail browsing and 1-click timeline drops.
 - **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
 - **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
 

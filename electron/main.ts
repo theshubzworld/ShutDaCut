@@ -11,6 +11,12 @@ import type {
 } from '../shared/types';
 import { cancelActiveExport, runProjectExport } from './exporter';
 import {
+  loadEffectsPackFolder,
+  readCubeLutFile,
+  saveEffectsPackFolder,
+  scanLocalEffectsFolder,
+} from './effectsPack';
+import {
   loadSavedGroqKey,
   saveGroqKey,
   transcribeWithGroq,
@@ -375,6 +381,51 @@ function registerIpc(): void {
       shell.showItemInFolder(filePath);
     }
   });
+
+  ipcMain.handle('sdc:effects-get-folder', () => loadEffectsPackFolder());
+  ipcMain.handle('sdc:effects-choose-folder', async () => {
+    if (!mainWindow) {
+      return {
+        ok: false,
+        folderPath: '',
+        items: [],
+        counts: { lut: 0, overlay: 0, sticker: 0, audio: 0 },
+        error: 'Window unavailable',
+      };
+    }
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Local Effects / Asset Pack Folder (.cube, .webm, .mp4, .mp3)',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) {
+      return {
+        ok: false,
+        folderPath: loadEffectsPackFolder(),
+        items: [],
+        counts: { lut: 0, overlay: 0, sticker: 0, audio: 0 },
+        error: 'Cancelled',
+      };
+    }
+    const chosen = res.filePaths[0];
+    saveEffectsPackFolder(chosen);
+    return scanLocalEffectsFolder(chosen);
+  });
+  ipcMain.handle('sdc:effects-scan', (_ev, folderPath?: string) => {
+    const target = (folderPath || '').trim() || loadEffectsPackFolder();
+    return scanLocalEffectsFolder(target);
+  });
+  ipcMain.handle('sdc:pick-cube-lut', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select 3D LUT (.CUBE)',
+      properties: ['openFile'],
+      filters: [{ name: '3D LUT (.CUBE)', extensions: ['cube', 'CUBE'] }],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const fp = res.filePaths[0];
+    return { filePath: fp, name: path.basename(fp, path.extname(fp)) };
+  });
+  ipcMain.handle('sdc:read-lut-file', (_ev, filePath: string) => readCubeLutFile(filePath));
 
   ipcMain.handle('sdc:save-project', async (_ev, json: string, defaultName: string) => {
     if (!mainWindow) return null;

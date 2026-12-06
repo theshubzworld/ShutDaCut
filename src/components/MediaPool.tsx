@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { MediaKind } from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
+import { EffectsLibrary } from './EffectsLibrary';
 
 function formatDur(ms: number): string {
   const s = Math.max(0, ms / 1000);
@@ -23,6 +24,7 @@ function formatDur(ms: number): string {
 
 export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
   const { assets, addAssets, removeAsset, addAssetToTimeline, addTextClip, pushToast } = useEditorStore();
+  const [poolTab, setPoolTab] = useState<'media' | 'effects'>('media');
   const [filter, setFilter] = useState<'all' | MediaKind>('all');
   const [search, setSearch] = useState('');
   const [importing, setImporting] = useState(false);
@@ -125,30 +127,60 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
       }`}
     >
       {/* Header */}
-      <div className="h-9 px-3 border-b border-[var(--hairline)] flex items-center justify-between shrink-0">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9AA0AC]">Media</span>
-        <div className="flex items-center gap-1">
+      <div className="h-9 px-2.5 border-b border-[var(--hairline)] flex items-center justify-between gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 min-w-0">
           <button
-            onClick={handleImportClick}
-            disabled={importing}
-            className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-medium text-[#F1F3F5] flex items-center gap-1 transition-colors"
-            title="Import files from PC"
+            type="button"
+            onClick={() => setPoolTab('media')}
+            className={`h-6 px-2 rounded text-[11px] font-semibold transition-colors ${
+              poolTab === 'media'
+                ? 'bg-carbon-800 text-[#F1F3F5] border border-[var(--hairline-strong)]'
+                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+            }`}
           >
-            {importing ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Upload className="w-3 h-3 text-signal-500" />}
-            <span>Import</span>
+            Media
           </button>
           <button
-            onClick={handleSampleKit}
-            disabled={generating}
-            className="h-6 px-1.5 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors"
-            title="Generate test footage + beat via FFmpeg"
+            type="button"
+            onClick={() => setPoolTab('effects')}
+            className={`h-6 px-2 rounded text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+              poolTab === 'effects'
+                ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
+                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+            }`}
           >
-            {generating ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Sparkles className="w-3 h-3 text-signal-500" />}
-            <span>Demo</span>
+            <Sparkles className="w-3 h-3" />
+            <span>Effects</span>
           </button>
         </div>
+        {poolTab === 'media' && (
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={handleImportClick}
+              disabled={importing}
+              className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-medium text-[#F1F3F5] flex items-center gap-1 transition-colors"
+              title="Import files from PC"
+            >
+              {importing ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Upload className="w-3 h-3 text-signal-500" />}
+              <span>Import</span>
+            </button>
+            <button
+              onClick={handleSampleKit}
+              disabled={generating}
+              className="h-6 px-1.5 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors"
+              title="Generate test footage + beat via FFmpeg"
+            >
+              {generating ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Sparkles className="w-3 h-3 text-signal-500" />}
+              <span>Demo</span>
+            </button>
+          </div>
+        )}
       </div>
 
+      {poolTab === 'effects' ? (
+        <EffectsLibrary />
+      ) : (
+        <>
       {/* Search + Folder Bins */}
       <div className="p-2.5 space-y-2 border-b border-[var(--hairline)] shrink-0">
         <div className="relative">
@@ -289,6 +321,8 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           </div>
         )}
       </div>
+        </>
+      )}
     </aside>
   );
 };

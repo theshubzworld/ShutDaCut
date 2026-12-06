@@ -33,6 +33,7 @@ import {
   DEFAULT_TRANSFORM,
   type AiUpscaleProgressEvent,
   type AiUpscaleTask,
+  type BlendModeId,
   type CaptionPresetId,
   type ColorLookId,
   type GradientOverlayId,
@@ -40,6 +41,7 @@ import {
   type MediaAsset,
   type NgxInstallProgressEvent,
   type TimelineClip,
+  type TransitionTypeId,
   type UpscaleCapabilities,
 } from '../../shared/types';
 import {
@@ -259,6 +261,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     jumpToAdjacentKeyframe,
     setSelectedClipsDuration,
     autoFitAudioClipToTimeline,
+    applyCubeLutToSelected,
+    setSelectedClipTransition,
     pushToast,
   } = useEditorStore();
 
@@ -671,6 +675,47 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onStart={commitHistorySnapshot}
                     onChange={(borderRadius) => updateSelectedTransform({ borderRadius })}
                   />
+                  <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-[#9AA0AC] truncate">Blend Mode</span>
+                    <select
+                      value={visualClip.transform.blendMode || 'normal'}
+                      onChange={(e) => {
+                        commitHistorySnapshot();
+                        updateSelectedTransform({ blendMode: e.target.value as BlendModeId });
+                      }}
+                      className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="screen">Screen (Light Leaks / Bokeh)</option>
+                      <option value="add">Add (Linear Dodge)</option>
+                      <option value="lighten">Lighten</option>
+                      <option value="multiply">Multiply</option>
+                      <option value="overlay">Overlay</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                    <span className="text-[11px] text-[#9AA0AC] truncate">Transition In</span>
+                    <select
+                      value={visualClip.transitionIn?.type || 'none'}
+                      onChange={(e) =>
+                        setSelectedClipTransition(
+                          e.target.value as TransitionTypeId,
+                          visualClip.transitionIn?.durationMs || 500
+                        )
+                      }
+                      className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
+                    >
+                      <option value="none">None</option>
+                      <option value="fade">Fade In</option>
+                      <option value="dissolve">Dissolve</option>
+                      <option value="slideleft">Slide Left</option>
+                      <option value="slideright">Slide Right</option>
+                      <option value="wipeleft">Wipe Left</option>
+                      <option value="wiperight">Wipe Right</option>
+                      <option value="zoomin">Zoom In</option>
+                      <option value="circleopen">Iris Open</option>
+                    </select>
+                  </div>
                 </Accordion>
 
                 <Accordion title="Crop" defaultOpen={false}>
@@ -1412,6 +1457,40 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   onStart={commitHistorySnapshot}
                   onChange={(intensity) => updateSelectedColor({ intensity, enabled: true })}
                 />
+
+                {/* Universal 3D .CUBE LUT loader */}
+                <div className="pt-1 border-t border-[var(--hairline)] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-medium text-[#9AA0AC]">3D LUT (.CUBE)</span>
+                    {visualClip.color.lutPath && (
+                      <button
+                        type="button"
+                        onClick={() => applyCubeLutToSelected(null)}
+                        className="text-[9px] font-mono text-rose-400 hover:text-rose-300"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!window.shutdacut) return;
+                      const picked = await window.shutdacut.pickCubeLutFile();
+                      if (picked) {
+                        applyCubeLutToSelected(picked.filePath, picked.name);
+                      }
+                    }}
+                    className="w-full h-7 px-2 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-between gap-1.5 transition-colors"
+                  >
+                    <span className="truncate">
+                      {visualClip.color.lutName
+                        ? `LUT: ${visualClip.color.lutName}`
+                        : 'Load .CUBE 3D LUT…'}
+                    </span>
+                    <FolderOpen className="w-3 h-3 text-signal-500 shrink-0" />
+                  </button>
+                </div>
 
                 <button
                   onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}

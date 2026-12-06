@@ -25,6 +25,43 @@ export type ColorLookId =
   | 'film_fade'
   | 'bw';
 export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom' | 'amber_glow';
+export type BlendModeId = 'normal' | 'screen' | 'add' | 'multiply' | 'overlay' | 'lighten';
+export type TransitionTypeId =
+  | 'none'
+  | 'fade'
+  | 'wipeleft'
+  | 'wiperight'
+  | 'slideleft'
+  | 'slideright'
+  | 'zoomin'
+  | 'circleopen'
+  | 'dissolve';
+export type SplitScreenPresetId = '2_side' | '2_stack' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
+export type LocalEffectCategory = 'lut' | 'overlay' | 'sticker' | 'audio';
+
+export interface ClipTransition {
+  type: TransitionTypeId;
+  durationMs: number;
+}
+
+export interface LocalEffectItem {
+  id: string;
+  name: string;
+  category: LocalEffectCategory;
+  filePath: string;
+  mediaUrl: string;
+  thumbnailUrl?: string | null;
+  blendMode?: BlendModeId;
+  sizeBytes?: number;
+}
+
+export interface LocalEffectsScanResult {
+  ok: boolean;
+  folderPath: string;
+  items: LocalEffectItem[];
+  counts: Record<LocalEffectCategory, number>;
+  error?: string;
+}
 export type ExportPresetId = 'source' | 'reels' | 'youtube_1080' | 'youtube_4k' | 'square' | 'compact';
 export type GroqWhisperModel = 'whisper-large-v3-turbo' | 'whisper-large-v3';
 export type AiUpscaleTask =
@@ -82,6 +119,7 @@ export interface ClipTransform {
   cropRight: number; // 0..0.45
   borderRadius: number; // px at 1080 reference
   opacity: number; // 0..1
+  blendMode?: BlendModeId;
 }
 
 export interface ClipColor {
@@ -101,6 +139,8 @@ export interface ClipColor {
   intensity: number; // 0..1
   gradientOverlay: GradientOverlayId;
   gradientOpacity: number; // 0..1
+  lutPath?: string; // Local .CUBE 3D LUT file path
+  lutName?: string;
 }
 
 export interface ClipAudioFx {
@@ -156,6 +196,7 @@ export interface TimelineClip {
   transform: ClipTransform;
   color: ClipColor;
   keyframes?: ClipKeyframes;
+  transitionIn?: ClipTransition;
   textStyle?: ClipTextStyle;
 }
 
@@ -336,6 +377,7 @@ export const DEFAULT_TRANSFORM: ClipTransform = {
   cropRight: 0,
   borderRadius: 0,
   opacity: 1,
+  blendMode: 'normal',
 };
 
 export const DEFAULT_COLOR: ClipColor = {
@@ -397,6 +439,11 @@ export interface ShutDaCutBridge {
   cancelExport: () => Promise<void>;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
   revealInFolder: (filePath: string) => Promise<void>;
+  getEffectsPackFolder: () => Promise<string>;
+  chooseEffectsPackFolder: () => Promise<LocalEffectsScanResult>;
+  scanEffectsPack: (folderPath?: string) => Promise<LocalEffectsScanResult>;
+  pickCubeLutFile: () => Promise<{ filePath: string; name: string } | null>;
+  readLutFile: (filePath: string) => Promise<string | null>;
   saveProjectFile: (json: string, defaultName: string) => Promise<string | null>;
   openProjectFile: () => Promise<{ filePath: string; json: string } | null>;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;

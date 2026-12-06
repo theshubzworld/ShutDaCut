@@ -10,6 +10,7 @@ import {
   DEFAULT_COLOR,
   DEFAULT_TRANSFORM,
   type AspectRatioId,
+  type BlendModeId,
   type CaptionPresetId,
   type CaptionWord,
   type ClipAudioFx,
@@ -22,12 +23,14 @@ import {
   type KeyframeProperty,
   type MediaAsset,
   type ProjectPayload,
+  type SplitScreenPresetId,
   type SystemCapabilities,
   type TimelineClip,
   type TimelineMarker,
   type TimelineTool,
   type Track,
   type TranscriptWord,
+  type TransitionTypeId,
   type WorkspaceMode,
 } from '../../shared/types';
 
@@ -311,6 +314,15 @@ interface EditorState {
   slipClipSource: (clipId: string, newSourceStartMs: number, pushHistory?: boolean) => void;
   slideClipBetweenNeighbors: (clipId: string, newStartMs: number, pushHistory?: boolean) => void;
   applyTranslatedCaptions: (translations: Array<{ id: string; text: string }>, targetLabel: string) => number;
+
+  // Pack 3 Universal Effects Engine: 3D .CUBE LUTs, Blend Modes, Transitions & Split-Screen
+  applyCubeLutToSelected: (lutPath: string | null, lutName?: string) => void;
+  setSelectedClipTransition: (type: TransitionTypeId, durationMs?: number) => void;
+  applySplitScreenLayout: (preset: SplitScreenPresetId) => void;
+  addEffectAssetToTimeline: (
+    asset: MediaAsset,
+    options?: { trackId?: string; blendMode?: BlendModeId; scale?: number; fit?: 'cover' | 'contain' }
+  ) => void;
 
   generateDemoTranscriptForClip: (clipId: string) => void;
   setTranscriptWordsFromGroq: (
@@ -2286,6 +2298,221 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.pushToast(`Translated ${updated} caption${updated > 1 ? 's' : ''} to ${targetLabel}`, 'success');
     }
     return updated;
+  },
+
+  applyCubeLutToSelected: (lutPath, lutName) => {
+    const s = get();
+    let targetIds = new Set(
+      s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []
+    );
+    const hasVisual = s.clips.some(
+      (c) => targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+    );
+    if (!hasVisual) {
+      const now = getPlayheadMs();
+      const under =
+        s.clips.find(
+          (c) =>
+            (c.kind === 'video' || c.kind === 'image') &&
+            now >= c.timelineStartMs &&
+            now <= c.timelineStartMs + c.durationMs
+        ) || s.clips.find((c) => c.kind === 'video' || c.kind === 'image');
+      if (!under) {
+        s.pushToast('Add a video or image clip first to apply a 3D LUT.', 'info');
+        return;
+      }
+      targetIds = new Set([under.id]);
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image')) return c;
+        if (!lutPath) {
+          return { ...c, color: { ...c.color, lutPath: undefined, lutName: undefined } };
+        }
+        return {
+          ...c,
+          color: {
+            ...c.color,
+            enabled: true,
+            lutPath,
+            lutName: lutName || lutPath.split(/[\\/]/).pop()?.replace(/\.cube$/i, '') || '3D LUT',
+          },
+        };
+      }),
+    });
+    s.pushToast(lutPath ? `Applied 3D LUT: ${lutName || 'Custom .CUBE'}` : 'Cleared 3D LUT', 'success');
+  },
+
+  setSelectedClipTransition: (type, durationMs = 500) => {
+    const s = get();
+    let targetIds = new Set(
+      s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []
+    );
+    if (targetIds.size === 0) {
+      const now = getPlayheadMs();
+      const under = s.clips.find(
+        (c) =>
+          (c.kind === 'video' || c.kind === 'image') &&
+          now >= c.timelineStartMs &&
+          now <= c.timelineStartMs + c.durationMs
+      );
+      if (!under) {
+        s.pushToast('Select a video or image clip to apply a transition.', 'info');
+        return;
+      }
+      targetIds = new Set([under.id]);
+    }
+    const clampedDur = Math.max(150, Math.min(2500, Math.round(durationMs)));
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image')) return c;
+        return {
+          ...c,
+          transitionIn:
+            type === 'none'
+              ? undefined
+              : { type, durationMs: Math.min(clampedDur, Math.floor(c.durationMs * 0.8)) },
+        };
+      }),
+    });
+    s.pushToast(
+      type === 'none'
+        ? 'Removed clip transition'
+        : `Applied "${type}" transition (${(clampedDur / 1000).toFixed(2)}s)`,
+      'success'
+    );
+  },
+
+  applySplitScreenLayout: (preset) => {
+    const s = get();
+    const now = getPlayheadMs();
+    const selectedVisual = s.clips.filter(
+      (c) => s.selectedClipIds.includes(c.id) && (c.kind === 'video' || c.kind === 'image')
+    );
+    const activeVisual =
+      selectedVisual.length >= 2
+        ? selectedVisual
+        : s.clips.filter(
+            (c) =>
+              (c.kind === 'video' || c.kind === 'image') &&
+              now >= c.timelineStartMs &&
+              now <= c.timelineStartMs + c.durationMs
+          );
+
+    const targets = activeVisual.length > 0 ? activeVisual : selectedVisual;
+    if (targets.length === 0) {
+      s.pushToast('Select or stack 2+ visual clips on V1/V2 to apply Split-Screen.', 'info');
+      return;
+    }
+
+    type Slot = Partial<ClipTransform>;
+    const layouts: Record<SplitScreenPresetId, Slot[]> = {
+      '2_side': [
+        { scale: 0.5, x: -0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 0.5, x: 0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+      ],
+      '2_stack': [
+        { scale: 0.5, x: 0, y: -0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 0.5, x: 0, y: 0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+      ],
+      '3_grid': [
+        { scale: 0.5, x: -0.5, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+      ],
+      '4_grid': [
+        { scale: 0.5, x: -0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, x: -0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+      ],
+      pip_br: [
+        { scale: 1, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.34, x: 0.56, y: 0.56, fit: 'cover', borderRadius: 24 },
+      ],
+      pip_tr: [
+        { scale: 1, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
+        { scale: 0.34, x: 0.56, y: -0.56, fit: 'cover', borderRadius: 24 },
+      ],
+    };
+
+    const slots = layouts[preset];
+    const trackOrder = new Map(s.tracks.map((t, i) => [t.id, i]));
+    const orderedTargets = [...targets].sort(
+      (a, b) => (trackOrder.get(b.trackId) ?? 0) - (trackOrder.get(a.trackId) ?? 0)
+    );
+
+    const patchMap = new Map<string, Slot>();
+    orderedTargets.forEach((clip, idx) => {
+      patchMap.set(clip.id, slots[idx % slots.length]);
+    });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        const slot = patchMap.get(c.id);
+        return slot ? { ...c, transform: { ...c.transform, ...slot } } : c;
+      }),
+    });
+    s.pushToast(
+      `Applied Split-Screen (${preset.replace('_', ' ')}) to ${orderedTargets.length} clip${orderedTargets.length > 1 ? 's' : ''}`,
+      'success'
+    );
+  },
+
+  addEffectAssetToTimeline: (asset, options) => {
+    const s = get();
+    const existing = s.assets.find((a) => a.filePath === asset.filePath);
+    const chosenAsset = existing || asset;
+    if (!existing) {
+      s.addAssets([asset]);
+    }
+
+    const now = getPlayheadMs();
+    const targetTrack =
+      options?.trackId ||
+      (chosenAsset.kind === 'audio' ? 'track-a2' : 'track-v2');
+    const dur = Math.max(400, chosenAsset.durationMs || 4000);
+    const clipId = makeId('efx');
+    const newClip: TimelineClip = {
+      id: clipId,
+      trackId: targetTrack,
+      assetId: chosenAsset.id,
+      kind: chosenAsset.kind,
+      name: chosenAsset.name,
+      timelineStartMs: Math.max(0, Math.round(now)),
+      durationMs: dur,
+      sourceStartMs: 0,
+      sourceDurationMs: dur,
+      speed: 1,
+      volume: chosenAsset.kind === 'audio' ? 0.85 : 0,
+      muted: chosenAsset.kind !== 'audio',
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: {
+        ...DEFAULT_TRANSFORM,
+        blendMode: options?.blendMode || 'normal',
+        scale: options?.scale ?? 1,
+        fit: options?.fit ?? 'cover',
+      },
+      color: { ...DEFAULT_COLOR },
+    };
+
+    set((st) => ({
+      ...pushUndoSnapshot(st),
+      clips: [...st.clips, newClip],
+      selectedClipId: clipId,
+      selectedClipIds: [clipId],
+    }));
+    s.pushToast(
+      `Added "${chosenAsset.name}" on ${targetTrack.replace('track-', '').toUpperCase()}${options?.blendMode && options.blendMode !== 'normal' ? ` (${options.blendMode})` : ''}`,
+      'success'
+    );
   },
 
   toggleTranscriptWordDeleted: (wordId) =>

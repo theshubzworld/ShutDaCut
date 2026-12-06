@@ -150,6 +150,23 @@ function buildAtempoChain(speed: number): string {
   return filters.join(',');
 }
 
+function ffmpegBlendMode(mode?: string): string | null {
+  switch (mode) {
+    case 'screen':
+      return 'screen';
+    case 'add':
+      return 'addition';
+    case 'multiply':
+      return 'multiply';
+    case 'overlay':
+      return 'overlay';
+    case 'lighten':
+      return 'lighten';
+    default:
+      return null;
+  }
+}
+
 function buildColorFilters(color: ClipColor): string[] {
   if (!color.enabled) return [];
   const k = Math.max(0, Math.min(1, color.intensity ?? 1));
@@ -482,6 +499,14 @@ export async function runProjectExport(
 
     const colorFilters = buildColorFilters(clip.color);
     for (const cf of colorFilters) preChain.push(cf);
+    const hasCubeLut = Boolean(
+      clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath)
+    );
+    const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
+    if (hasCubeLut && lutIntensity >= 0.95) {
+      const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+      preChain.push('format=rgb24', `lut3d=file='${escapedLut}':interp=trilinear`);
+    }
     preChain.push('format=rgba');
 
     const postChain: string[] = [];
@@ -513,16 +538,53 @@ export async function runProjectExport(
     if (clip.fadeInMs > 30) {
       postChain.push(`fade=t=in:st=${tlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
     }
+    const tr = clip.transitionIn;
+    const trDurSecNum = tr && tr.type !== 'none' && tr.durationMs > 30 ? Math.min(clip.durationMs * 0.8, tr.durationMs) / 1000 : 0;
+    if (
+      tr &&
+      trDurSecNum > 0.03 &&
+      (tr.type === 'fade' ||
+        tr.type === 'dissolve' ||
+        tr.type === 'zoomin' ||
+        tr.type === 'circleopen' ||
+        tr.type === 'wipeleft' ||
+        tr.type === 'wiperight')
+    ) {
+      postChain.push(`fade=t=in:st=${tlStart}:d=${trDurSecNum.toFixed(3)}:alpha=1`);
+    }
     if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
       const fOutStart = ((clip.timelineStartMs + clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
       postChain.push(`fade=t=out:st=${fOutStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:alpha=1`);
     }
 
     const clipLabel = `vc${idx}`;
+    const needPartialLut = hasCubeLut && lutIntensity > 0.02 && lutIntensity < 0.95;
+
+    let baseSrcLabel = `${inputIdx}:v`;
+    if (needPartialLut) {
+      const preLutLabel = `vpl${idx}`;
+      const lutSrcA = `vla${idx}`;
+      const lutSrcB = `vlb${idx}`;
+      const lutOut = `vlc${idx}`;
+      const lutMix = `vlm${idx}`;
+      const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+      filterParts.push(`[${inputIdx}:v]${preChain.join(',')},format=rgb24[${preLutLabel}]`);
+      filterParts.push(`[${preLutLabel}]split=2[${lutSrcA}][${lutSrcB}]`);
+      filterParts.push(`[${lutSrcB}]lut3d=file='${escapedLut}':interp=trilinear[${lutOut}]`);
+      filterParts.push(
+        `[${lutSrcA}][${lutOut}]blend=all_expr='A*${(1 - lutIntensity).toFixed(3)}+B*${lutIntensity.toFixed(3)}',format=rgba[${lutMix}]`
+      );
+      baseSrcLabel = lutMix;
+    }
+
     if (gradInputIdx !== undefined) {
       const preLabel = `vcpre${idx}`;
       const gradLabel = `vg${idx}`;
-      filterParts.push(`[${inputIdx}:v]${preChain.join(',')}[${preLabel}]`);
+      if (needPartialLut) {
+        filterParts.push(`[${baseSrcLabel}]null[${preLabel}]`);
+      } else {
+        filterParts.push(`[${inputIdx}:v]${preChain.join(',')}[${preLabel}]`);
+      }
       const gradW = Math.max(targetW, Math.round((outW * maxScale) / 2) * 2);
       const gradH = Math.max(targetH, Math.round((outH * maxScale) / 2) * 2);
       filterParts.push(
@@ -537,6 +599,12 @@ export async function runProjectExport(
           `[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto[${clipLabel}]`
         );
       }
+    } else if (needPartialLut) {
+      if (postChain.length > 0) {
+        filterParts.push(`[${baseSrcLabel}]${postChain.join(',')}[${clipLabel}]`);
+      } else {
+        filterParts.push(`[${baseSrcLabel}]null[${clipLabel}]`);
+      }
     } else {
       const fullChain = [...preChain, ...postChain];
       filterParts.push(`[${inputIdx}:v]${fullChain.join(',')}[${clipLabel}]`);
@@ -550,12 +618,41 @@ export async function runProjectExport(
       clip.keyframes?.y && clip.keyframes.y.length > 0
         ? buildFfmpegKeyframeExpr(clip.keyframes.y, tlStartNum, clip.transform.y, (v) => v * (outH / 2))
         : null;
-    const oxExpr = xKfExpr ? `'(W-w)/2+(${xKfExpr})'` : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})`;
+    let slideTerm = '';
+    if (tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright')) {
+      const trEndStr = (tlStartNum + trDurSecNum).toFixed(3);
+      const sign = tr.type === 'slideleft' ? '+' : '-';
+      slideTerm = `${sign}if(lt(t,${trEndStr}),W*(1-(t-${tlStart})/${trDurSecNum.toFixed(3)}),0)`;
+    }
+    const baseOxInner = xKfExpr
+      ? `(W-w)/2+(${xKfExpr})${slideTerm}`
+      : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})${slideTerm}`;
+    const oxExpr = xKfExpr || slideTerm ? `'${baseOxInner}'` : baseOxInner;
     const oyExpr = yKfExpr ? `'(H-h)/2+(${yKfExpr})'` : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})`;
     const nextBase = `vb${idx}`;
-    filterParts.push(
-      `[${currentVideoLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
-    );
+    const ffBlend = ffmpegBlendMode(clip.transform.blendMode);
+
+    if (ffBlend) {
+      // Composite onto an outW×outH black frame so blend receives identical geometry & pixel format
+      const blkLabel = `vblk${idx}`;
+      const layLabel = `vlay${idx}`;
+      const baseRgbLabel = `vbrgb${idx}`;
+      const blendOp = Math.max(0.02, Math.min(1, clip.transform.opacity)).toFixed(3);
+      filterParts.push(
+        `color=c=black:s=${outW}x${outH}:r=${fps}:d=${totalSec.toFixed(3)},format=rgb24[${blkLabel}]`
+      );
+      filterParts.push(
+        `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})',format=rgb24[${layLabel}]`
+      );
+      filterParts.push(`[${currentVideoLabel}]format=rgb24[${baseRgbLabel}]`);
+      filterParts.push(
+        `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${blendOp}:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+      );
+    } else {
+      filterParts.push(
+        `[${currentVideoLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+      );
+    }
     currentVideoLabel = nextBase;
   });
 

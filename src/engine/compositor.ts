@@ -1,5 +1,23 @@
 import { evaluateClipTransform } from '../../shared/keyframes';
-import type { ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import type { BlendModeId, ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
+
+function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
+  switch (mode) {
+    case 'screen':
+      return 'screen';
+    case 'add':
+      return 'lighter';
+    case 'multiply':
+      return 'multiply';
+    case 'overlay':
+      return 'overlay';
+    case 'lighten':
+      return 'lighten';
+    default:
+      return 'source-over';
+  }
+}
 
 export interface RenderFrameParams {
   ctx: CanvasRenderingContext2D;
@@ -214,10 +232,39 @@ function drawVisualClip(
 
   const fadeAlpha = computeClipFadeAlpha(clip, timeMs);
 
+  // Built-in Transition In evaluation (live 60fps preview matching FFmpeg export)
+  const tr = clip.transitionIn;
+  let trProgress = 1;
+  let trAlpha = 1;
+  let trOffsetX = 0;
+  let trScaleMul = 1;
+  if (tr && tr.type !== 'none' && tr.durationMs > 30) {
+    const localMs = Math.max(0, timeMs - clip.timelineStartMs);
+    if (localMs < tr.durationMs) {
+      const u = Math.max(0, Math.min(1, localMs / tr.durationMs));
+      trProgress = u * u * (3 - 2 * u);
+      if (tr.type === 'fade' || tr.type === 'dissolve') {
+        trAlpha = trProgress;
+      } else if (tr.type === 'slideleft') {
+        trOffsetX = canvasW * (1 - trProgress);
+      } else if (tr.type === 'slideright') {
+        trOffsetX = -canvasW * (1 - trProgress);
+      } else if (tr.type === 'zoomin') {
+        trScaleMul = 0.65 + 0.35 * trProgress;
+        trAlpha = Math.min(1, trProgress * 1.35);
+      }
+    }
+  }
+
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha));
-  ctx.translate(cx, cy);
+  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha));
+  const blendOp = canvasCompositeForBlend(evalT.blendMode);
+  if (blendOp !== 'source-over') {
+    ctx.globalCompositeOperation = blendOp;
+  }
+  ctx.translate(cx + trOffsetX, cy);
   if (Math.abs(rotation) > 0.1) ctx.rotate((rotation * Math.PI) / 180);
+  if (trScaleMul !== 1) ctx.scale(trScaleMul, trScaleMul);
   if (flipH || flipV) ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
 
   const scaledRadius = (borderRadius / 1080) * canvasW;
@@ -226,7 +273,32 @@ function drawVisualClip(
   drawRoundedRectPath(ctx, -clipW / 2, -clipH / 2, clipW, clipH, scaledRadius);
   ctx.clip();
 
+  // Optional directional wipe / circle-open transition clip
+  if (tr && trProgress < 0.999) {
+    if (tr.type === 'wipeleft') {
+      ctx.beginPath();
+      ctx.rect(-clipW / 2, -clipH / 2, clipW * trProgress, clipH);
+      ctx.clip();
+    } else if (tr.type === 'wiperight') {
+      const w = clipW * trProgress;
+      ctx.beginPath();
+      ctx.rect(clipW / 2 - w, -clipH / 2, w, clipH);
+      ctx.clip();
+    } else if (tr.type === 'circleopen') {
+      const maxR = Math.hypot(clipW, clipH) * 0.55;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(1, maxR * trProgress), 0, Math.PI * 2);
+      ctx.clip();
+    }
+  }
+
   ctx.filter = rawBeforeMode ? 'none' : cssFilterForColor(clip.color);
+
+  // Optional 3D .CUBE LUT (cached async load -> live trilinear pass)
+  const parsedLut =
+    !rawBeforeMode && clip.color.enabled && clip.color.lutPath
+      ? getOrRequestCubeLut(clip.color.lutPath)
+      : null;
 
   if (fit === 'cover') {
     let sx = effSrcX;
@@ -240,9 +312,31 @@ function drawVisualClip(
       sh = effSrcW / boxAspect;
       sy = effSrcY + (effSrcH - sh) / 2;
     }
-    ctx.drawImage(source, sx, sy, sw, sh, -boxW / 2, -boxH / 2, boxW, boxH);
+    const lutCanvas = parsedLut
+      ? renderDrawableWithCubeLut(source, sx, sy, sw, sh, parsedLut, clip.color.intensity ?? 1)
+      : null;
+    if (lutCanvas) {
+      ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, -boxW / 2, -boxH / 2, boxW, boxH);
+    } else {
+      ctx.drawImage(source, sx, sy, sw, sh, -boxW / 2, -boxH / 2, boxW, boxH);
+    }
   } else {
-    ctx.drawImage(source, effSrcX, effSrcY, effSrcW, effSrcH, -drawW / 2, -drawH / 2, drawW, drawH);
+    const lutCanvas = parsedLut
+      ? renderDrawableWithCubeLut(
+          source,
+          effSrcX,
+          effSrcY,
+          effSrcW,
+          effSrcH,
+          parsedLut,
+          clip.color.intensity ?? 1
+        )
+      : null;
+    if (lutCanvas) {
+      ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, -drawW / 2, -drawH / 2, drawW, drawH);
+    } else {
+      ctx.drawImage(source, effSrcX, effSrcY, effSrcW, effSrcH, -drawW / 2, -drawH / 2, drawW, drawH);
+    }
   }
 
   ctx.filter = 'none';
