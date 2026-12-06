@@ -685,7 +685,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
   setRippleMode: (rippleMode) => set({ rippleMode }),
   setSyncCaptionsWithSpeed: (syncCaptionsWithSpeed) => set({ syncCaptionsWithSpeed }),
-  setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(18, Math.min(1400, pxPerSec)) }),
+  setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(0.5, Math.min(1400, pxPerSec)) }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setCapabilities: (capabilities) => set({ capabilities }),
   setCurrentProjectPath: (currentProjectPath) => set({ currentProjectPath }),

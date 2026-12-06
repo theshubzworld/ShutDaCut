@@ -44,7 +44,7 @@ import { AudioMeter } from './AudioMeter';
 
 const TRACK_HEADER_W = 216;
 const TRACK_ROW_H = 56;
-const ZOOM_MIN_PX = 18;
+const ZOOM_MIN_PX = 0.5;
 const ZOOM_MAX_PX = 1400;
 
 function pxToZoomSlider(px: number): number {
@@ -92,12 +92,13 @@ function formatRulerSec(sec: number, fps = 30, showFrames = false): string {
   const totalFrames = Math.max(0, Math.round(sec * safeFps));
   const f = totalFrames % safeFps;
   const wholeSec = Math.floor(totalFrames / safeFps);
-  const m = Math.floor(wholeSec / 60);
+  const h = Math.floor(wholeSec / 3600);
+  const m = Math.floor((wholeSec % 3600) / 60);
   const s = wholeSec % 60;
   if (showFrames) {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}:${String(f).padStart(2, '0')}`;
   }
-  return `00:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 function formatPillMs(ms: number, fps = 30, frameMode = false): string {
@@ -436,7 +437,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       const el = scrollRef.current;
       const oldPx = useEditorStore.getState().pxPerSec;
       const newPx = req.px;
-      if (Math.abs(newPx - oldPx) < 0.05) return;
+      if (Math.abs(newPx - oldPx) < 0.002) return;
 
       let anchorSec = getPlayheadMs() / 1000;
       let anchorOffsetPx = 0;
@@ -483,6 +484,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     const ideal = Math.max(ZOOM_MIN_PX, Math.min(220, availW / (durMs / 1000)));
     setPxPerSec(ideal);
     el.scrollLeft = 0;
+    setViewport({ left: 0, width: Math.max(320, el.clientWidth - TRACK_HEADER_W) });
   };
 
   const handleTimelineWheel = (e: React.WheelEvent<HTMLDivElement>) => {
@@ -1004,7 +1006,22 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     if (pxPerSec >= 30) {
       return { majorStepSec: 5, minorStepSec: 1, showFrameLabels: false };
     }
-    return { majorStepSec: 10, minorStepSec: 2, showFrameLabels: false };
+    if (pxPerSec >= 14) {
+      return { majorStepSec: 10, minorStepSec: 2, showFrameLabels: false };
+    }
+    if (pxPerSec >= 7) {
+      return { majorStepSec: 15, minorStepSec: 5, showFrameLabels: false };
+    }
+    if (pxPerSec >= 3.2) {
+      return { majorStepSec: 30, minorStepSec: 10, showFrameLabels: false };
+    }
+    if (pxPerSec >= 1.5) {
+      return { majorStepSec: 60, minorStepSec: 15, showFrameLabels: false };
+    }
+    if (pxPerSec >= 0.8) {
+      return { majorStepSec: 120, minorStepSec: 30, showFrameLabels: false };
+    }
+    return { majorStepSec: 300, minorStepSec: 60, showFrameLabels: false };
   }, [pxPerSec, safeFps]);
 
   const rulerTicks = useMemo(() => {

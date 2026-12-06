@@ -1,7 +1,7 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Free, local-first AI video editor for Windows — 60fps multi-track timeline, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, 4 Studio Themes, and NVIDIA NVENC + NGX 4K upscaling.",
   "license": "Apache-2.0",
   "author": {
