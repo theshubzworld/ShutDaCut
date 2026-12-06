@@ -126,63 +126,75 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
         dragOver ? 'ring-1 ring-inset ring-signal-500 bg-signal-500/5' : ''
       }`}
     >
-      {/* Header */}
-      <div className="h-9 px-2.5 border-b border-[var(--hairline)] flex items-center justify-between gap-1.5 shrink-0">
-        <div className="flex items-center gap-1 min-w-0">
+      {/* Header — Clean Full-Width Segmented Switcher (Zero Crowding) */}
+      <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center shrink-0">
+        <div className="w-full grid grid-cols-2 gap-1 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
           <button
             type="button"
             onClick={() => setPoolTab('media')}
-            className={`h-6 px-2 rounded text-[11px] font-semibold transition-colors ${
+            className={`h-6 rounded text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
               poolTab === 'media'
-                ? 'bg-carbon-800 text-[#F1F3F5] border border-[var(--hairline-strong)]'
+                ? 'bg-carbon-750 text-[#F1F3F5] shadow-sm'
                 : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
             }`}
           >
-            Media
+            <span>Media</span>
+            {assets.length > 0 && (
+              <span className="text-[9px] font-mono opacity-65 tabular-nums">{assets.length}</span>
+            )}
           </button>
           <button
             type="button"
             onClick={() => setPoolTab('effects')}
-            className={`h-6 px-2 rounded text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+            className={`h-6 rounded text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'effects'
-                ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
+                ? 'bg-signal-500/20 text-signal-500 border border-signal-500/40'
                 : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
             }`}
           >
-            <Sparkles className="w-3 h-3" />
+            <Sparkles className="w-3 h-3 shrink-0" />
             <span>Effects</span>
           </button>
         </div>
-        {poolTab === 'media' && (
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              onClick={handleImportClick}
-              disabled={importing}
-              className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-medium text-[#F1F3F5] flex items-center gap-1 transition-colors"
-              title="Import files from PC"
-            >
-              {importing ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Upload className="w-3 h-3 text-signal-500" />}
-              <span>Import</span>
-            </button>
-            <button
-              onClick={handleSampleKit}
-              disabled={generating}
-              className="h-6 px-1.5 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors"
-              title="Generate test footage + beat via FFmpeg"
-            >
-              {generating ? <Loader2 className="w-3 h-3 animate-spin text-signal-500" /> : <Sparkles className="w-3 h-3 text-signal-500" />}
-              <span>Demo</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {poolTab === 'effects' ? (
         <EffectsLibrary />
       ) : (
         <>
-      {/* Search + Folder Bins */}
+      {/* Actions + Search + Compact Filter Bins */}
       <div className="p-2.5 space-y-2 border-b border-[var(--hairline)] shrink-0">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-1.5">
+          <button
+            type="button"
+            onClick={handleImportClick}
+            disabled={importing}
+            className="h-7 px-2.5 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors"
+            title="Import video, audio, or image files from your PC"
+          >
+            {importing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">Import Media</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSampleKit}
+            disabled={generating}
+            className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors shrink-0"
+            title="Generate test footage + beat via FFmpeg"
+          >
+            {generating ? (
+              <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
+            ) : (
+              <Sparkles className="w-3 h-3 text-signal-500" />
+            )}
+            <span>Demo</span>
+          </button>
+        </div>
+
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2" />
           <input
@@ -194,62 +206,63 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           />
         </div>
 
-        <div className="space-y-0.5 text-[11px]">
+        <div className="grid grid-cols-4 gap-1 text-[10px]">
           {(
             [
-              { id: 'all', label: 'All Media', count: counts.all, icon: Folder },
-              { id: 'video', label: 'Footage', count: counts.video, icon: Film },
+              { id: 'all', label: 'All', count: counts.all, icon: Folder },
+              { id: 'video', label: 'Video', count: counts.video, icon: Film },
               { id: 'audio', label: 'Audio', count: counts.audio, icon: Music },
-              { id: 'image', label: 'Graphics', count: counts.image, icon: ImageIcon },
+              { id: 'image', label: 'Image', count: counts.image, icon: ImageIcon },
             ] as const
           ).map((row) => {
-            const Icon = row.icon;
             const active = filter === row.id;
             return (
               <button
                 key={row.id}
+                type="button"
                 onClick={() => setFilter(row.id)}
-                className={`w-full px-2 py-1 rounded flex items-center justify-between transition-colors ${
+                className={`h-6 px-1 rounded border flex items-center justify-center gap-1 transition-colors min-w-0 ${
                   active
-                    ? 'bg-carbon-750 text-[#F1F3F5] font-medium'
-                    : 'text-[#9AA0AC] hover:bg-carbon-800 hover:text-[#F1F3F5]'
+                    ? 'bg-carbon-750 border-signal-500/50 text-[#F1F3F5] font-semibold'
+                    : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5]'
                 }`}
+                title={`${row.label} (${row.count})`}
               >
-                <span className="flex items-center gap-2">
-                  <Icon className={`w-3.5 h-3.5 ${active ? 'text-signal-500' : 'text-[#636976]'}`} />
-                  <span>{row.label}</span>
-                </span>
-                <span className="text-[10px] font-mono text-[#636976] tabular-nums">{row.count}</span>
+                <span className="truncate">{row.label}</span>
+                {row.count > 0 && (
+                  <span className="text-[8.5px] font-mono opacity-65 tabular-nums">{row.count}</span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Permanent Drag & Drop Strip + 2-Column Thumbnail Grid */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
-        <button
-          type="button"
-          onClick={handleImportClick}
-          className={`w-full py-2.5 px-3 rounded border border-dashed text-center transition-colors flex items-center justify-center gap-2 ${
-            dragOver
-              ? 'border-signal-500 bg-signal-500/15 text-signal-500'
-              : 'border-[var(--hairline-strong)] bg-carbon-900/50 hover:border-signal-500/60 text-[#9AA0AC]'
-          }`}
-        >
-          <Upload className="w-3.5 h-3.5 text-signal-500 shrink-0" />
-          <span className="text-[11px] font-medium">
-            {dragOver ? 'Drop files to import' : 'Drop files here or click to browse'}
-          </span>
-        </button>
+      {/* Scrollable Asset Grid (drop files anywhere on sidebar) */}
+      <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-2.5">
+        {dragOver && (
+          <div className="py-3 px-3 rounded border border-dashed border-signal-500 bg-signal-500/15 text-signal-500 text-[11px] font-semibold flex items-center justify-center gap-2">
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span>Drop files to import</span>
+          </div>
+        )}
 
         {filtered.length === 0 ? (
-          <div className="py-6 text-center space-y-1">
-            <p className="text-[11px] font-medium text-[#9AA0AC]">No {filter === 'all' ? 'media' : filter} yet</p>
-            <p className="text-[10px] text-[#636976]">
-              Drag MP4/MOV/MP3/PNG from Explorer or click <strong className="text-[#9AA0AC]">Demo</strong>.
+          <button
+            type="button"
+            onClick={handleImportClick}
+            className="w-full py-8 px-3 rounded-md border border-dashed border-[var(--hairline-strong)] bg-carbon-900/45 hover:border-signal-500/60 transition-colors flex flex-col items-center justify-center text-center gap-1.5"
+          >
+            <Upload className="w-4 h-4 text-signal-500" />
+            <p className="text-[11px] font-semibold text-[#F1F3F5]">
+              {assets.length === 0 ? 'Drop footage here or click to import' : `No matching ${filter === 'all' ? 'media' : filter}`}
             </p>
-          </div>
+            <p className="text-[10px] text-[#636976] leading-relaxed">
+              {assets.length === 0
+                ? 'MP4, MOV, WebM, MP3, WAV, PNG — or click Demo above.'
+                : 'Try clearing search or switching filter.'}
+            </p>
+          </button>
         ) : (
           <div className="grid grid-cols-2 gap-2">
             {filtered.map((asset) => (
@@ -289,7 +302,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                     </span>
                   )}
 
-                  <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-[#F1F3F5] tabular-nums">
+                  <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-white tabular-nums">
                     {formatDur(asset.durationMs)}
                   </span>
 

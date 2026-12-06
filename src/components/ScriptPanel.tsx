@@ -449,11 +449,11 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
       )}
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-2.5">
+      <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5">
         {tab === 'script' && (
           <div className="space-y-2">
             {blocks.length === 0 ? (
-              <div className="h-40 rounded border border-dashed border-[var(--hairline-strong)] bg-carbon-900/40 p-4 flex flex-col items-center justify-center text-center gap-1.5">
+              <div className="min-h-[112px] rounded border border-dashed border-[var(--hairline-strong)] bg-carbon-900/40 p-3 flex flex-col items-center justify-center text-center gap-1">
                 <p className="text-[11px] font-medium text-[#9AA0AC]">Groq Subtitles &amp; Lyrics Ready</p>
                 <p className="text-[10px] text-[#636976] leading-relaxed">
                   Click the <strong>Key</strong> icon to add your free Groq API key, choose <strong>Subtitles</strong> or <strong>Song Lyrics</strong> (supports Hindi, Punjabi, Hinglish), and generate word-synced lines in ~1s.

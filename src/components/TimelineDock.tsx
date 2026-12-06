@@ -258,7 +258,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         playheadLineRef.current.style.left = `${TRACK_HEADER_W + x}px`;
       }
       if (playheadPillRef.current) {
-        playheadPillRef.current.style.left = `${x}px`;
+        playheadPillRef.current.style.left = `${Math.max(38, x)}px`;
         playheadPillRef.current.textContent = formatPillMs(ms);
       }
       // Follow Playhead auto-scroll when playing
@@ -529,7 +529,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         trimClipLeft(d.clipId, snapped, false);
       } else if (d.mode === 'trim-right') {
         const snappedEnd = snapMsFresh(d.origStartMs + d.origDurMs + dxMs, ignoreSet);
-        trimClipRight(d.clipId, Math.max(150, snappedEnd - d.origStartMs), false);
+        trimClipRight(d.clipId, Math.max(35, snappedEnd - d.origStartMs), false);
       } else if (d.mode === 'fade-in') {
         const nextFade = Math.max(0, Math.min(d.origDurMs * 0.5, Math.round(d.origFadeInMs + dxMs)));
         updateClip(d.clipId, { fadeInMs: nextFade }, false);
@@ -657,8 +657,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       className="shrink-0 bg-carbon-900 flex flex-col overflow-hidden"
     >
       {/* Compact Pro Timeline Toolbar */}
-      <div className="h-9 shrink-0 px-2.5 border-b border-[var(--hairline)] bg-carbon-850 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1">
+      <div className="h-9 shrink-0 px-2.5 border-b border-[var(--hairline)] bg-carbon-850 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="flex items-center gap-1 min-w-0">
           {/* Undo / Redo */}
           <button
             onClick={undo}
@@ -898,7 +898,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               </div>
 
               <div
-                className="relative flex-1 cursor-ew-resize"
+                className="relative flex-1 cursor-ew-resize overflow-hidden"
                 onPointerDown={handleRulerPointerDown}
                 onPointerMove={handleRulerPointerMove}
                 onPointerUp={handleRulerPointerUp}
@@ -946,11 +946,11 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                   </button>
                 ))}
 
-                {/* Floating Playhead Timecode Pill (zero-rerender ref) */}
+                {/* Floating Playhead Timecode Pill (zero-rerender ref, clamped left so it never overlaps 5 TRK) */}
                 <div
                   ref={playheadPillRef}
                   className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded-sm bg-playhead text-[#0C0D0F] text-[9px] font-mono font-bold tabular-nums pointer-events-none z-30 shadow"
-                  style={{ left: initialPlayheadX }}
+                  style={{ left: Math.max(38, initialPlayheadX) }}
                 >
                   {formatPillMs(initialPlayheadMs)}
                 </div>
@@ -1073,7 +1073,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                     >
                       {laneClips.map((clip) => {
                         const leftPx = (clip.timelineStartMs / 1000) * pxPerSec;
-                        const widthPx = Math.max(20, (clip.durationMs / 1000) * pxPerSec);
+                        const widthPx = Math.max(8, (clip.durationMs / 1000) * pxPerSec);
                         const isSelected = selectedSet.has(clip.id);
                         const isPrimary = clip.id === selectedClipId;
                         const theme = clipTheme(clip);
@@ -1119,6 +1119,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                 : theme.border
                             }`}
                             style={{ left: leftPx, width: widthPx }}
+                            title={`${clip.kind === 'text' ? clip.textStyle?.text || clip.name : clip.name} (${(clip.durationMs / 1000).toFixed(2)}s)`}
                           >
                             {/* Continuous Multi-Frame Filmstrip for Video Clips */}
                             {clip.kind === 'video' && asset && asset.filmstripDataUrls.length > 0 && (
@@ -1183,33 +1184,35 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               </svg>
                             )}
 
-                            {/* Clip Header Label */}
-                            <div className="relative px-2 pt-0.5 flex items-center justify-between gap-1 pointer-events-none">
-                              <span className={`text-[10px] font-medium truncate drop-shadow flex items-center gap-1 ${theme.label}`}>
-                                {clip.disabled && (
-                                  <span className="px-1 rounded-sm bg-black/75 text-[8px] font-mono uppercase text-rose-400">
-                                    OFF
+                            {/* Clip Header Label (hidden on micro slivers < 30px so text never mashes) */}
+                            {widthPx >= 30 && (
+                              <div className="relative px-2 pt-0.5 flex items-center justify-between gap-1 pointer-events-none">
+                                <span className={`text-[10px] font-medium truncate drop-shadow flex items-center gap-1 ${theme.label}`}>
+                                  {clip.disabled && (
+                                    <span className="px-1 rounded-sm bg-black/75 text-[8px] font-mono uppercase text-rose-400">
+                                      OFF
+                                    </span>
+                                  )}
+                                  {clip.audioDetached && (
+                                    <VolumeX className="w-2.5 h-2.5 text-white/60 shrink-0" />
+                                  )}
+                                  {clip.aiEnhancedTag && (
+                                    <span className="px-1 rounded-sm bg-signal-500 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      AI
+                                    </span>
+                                  )}
+                                  <span className="truncate">
+                                    {clip.kind === 'text' ? `T  ${clip.textStyle?.text || clip.name}` : clip.name}
+                                  </span>
+                                </span>
+                                {widthPx > 64 && (
+                                  <span className="text-[9px] font-mono text-white/75 shrink-0 drop-shadow">
+                                    {(clip.durationMs / 1000).toFixed(1)}s
+                                    {Math.abs(clip.speed - 1) > 0.02 ? ` · ${clip.speed}×` : ''}
                                   </span>
                                 )}
-                                {clip.audioDetached && (
-                                  <VolumeX className="w-2.5 h-2.5 text-white/60 shrink-0" />
-                                )}
-                                {clip.aiEnhancedTag && (
-                                  <span className="px-1 rounded-sm bg-signal-500 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
-                                    AI
-                                  </span>
-                                )}
-                                <span className="truncate">
-                                  {clip.kind === 'text' ? `T  ${clip.textStyle?.text || clip.name}` : clip.name}
-                                </span>
-                              </span>
-                              {widthPx > 64 && (
-                                <span className="text-[9px] font-mono text-white/75 shrink-0 drop-shadow">
-                                  {(clip.durationMs / 1000).toFixed(1)}s
-                                  {Math.abs(clip.speed - 1) > 0.02 ? ` · ${clip.speed}×` : ''}
-                                </span>
-                              )}
-                            </div>
+                              </div>
+                            )}
 
                             {/* Live Blade Cut Preview Line */}
                             {activeTool === 'blade' && bladeHover?.clipId === clip.id && (
@@ -1267,8 +1270,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               );
                             })()}
 
-                            {/* Left & Right Edge Trim Handles */}
-                            {activeTool === 'select' && (
+                            {/* Left & Right Edge Trim Handles (hidden on micro slivers < 22px so you can still click/delete them) */}
+                            {activeTool === 'select' && widthPx >= 22 && (
                               <>
                                 <div
                                   onPointerDown={(e) => startClipInteraction(e, clip, trackIdx, 'trim-left')}

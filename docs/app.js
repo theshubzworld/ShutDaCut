@@ -1,6 +1,6 @@
 (() => {
   const REPO = 'theshubzworld/ShutDaCut';
-  const FALLBACK_VERSION = 'v0.3.2';
+  const FALLBACK_VERSION = 'v0.3.3';
 
   // 1. 4-Theme Studio Switcher (Warm Paper, Matcha Cream, Carbon Dark, Midnight Espresso)
   const THEMES = [

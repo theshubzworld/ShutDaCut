@@ -237,7 +237,7 @@ export const TopBar: React.FC = () => {
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-10 z-50 w-72 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-xs">
+            <div className="absolute left-0 top-10 z-50 w-72 max-h-[calc(100vh-56px)] overflow-y-auto sidebar-scroll rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-xs">
               <button
                 onClick={() => {
                   setMenuOpen(false);
@@ -418,7 +418,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Center: Quick Command Bar (Ctrl+K) */}
-      <div className="flex-1 max-w-sm mx-1 app-no-drag">
+      <div className="flex-1 min-w-0 max-w-sm mx-1 app-no-drag">
         <button
           onClick={() => setCommandPaletteOpen(true)}
           className="w-full h-7 px-2.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline-strong)] flex items-center justify-between gap-2 text-left transition-colors group"

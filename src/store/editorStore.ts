@@ -20,6 +20,7 @@ import {
   type ClipKeyframes,
   type ClipTextStyle,
   type ClipTransform,
+  type ClipTransition,
   type GroqTranscribeWord,
   type KeyframePoint,
   type KeyframeProperty,
@@ -73,6 +74,7 @@ export interface CopiedClipAttributes {
   fadeInMs: number;
   fadeOutMs: number;
   voiceEnhance: boolean;
+  transitionIn?: ClipTransition;
   textStyle?: Omit<ClipTextStyle, 'text' | 'words'>;
 }
 
@@ -961,7 +963,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const clip = s.clips.find((c) => c.id === clipId);
       if (!clip) return s;
       const endMs = clip.timelineStartMs + clip.durationMs;
-      const maxStart = endMs - 150;
+      const maxStart = endMs - 35;
       let targetStart = Math.max(0, Math.min(maxStart, Math.round(newStartMs)));
       let deltaMs = targetStart - clip.timelineStartMs;
       let nextSourceStart = clip.sourceStartMs + deltaMs * clip.speed;
@@ -970,7 +972,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         targetStart = Math.round(clip.timelineStartMs + clampedDelta);
         nextSourceStart = 0;
       }
-      const nextDuration = Math.max(150, endMs - targetStart);
+      const nextDuration = Math.max(35, endMs - targetStart);
       const actualDelta = targetStart - clip.timelineStartMs;
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
@@ -995,8 +997,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const maxMediaDur =
         clip.kind === 'image' || clip.kind === 'text'
           ? 600_000
-          : Math.max(150, Math.round((clip.sourceDurationMs - clip.sourceStartMs) / clip.speed));
-      const clampedDur = Math.max(150, Math.min(maxMediaDur, Math.round(newDurationMs)));
+          : Math.max(35, Math.round((clip.sourceDurationMs - clip.sourceStartMs) / clip.speed));
+      const clampedDur = Math.max(35, Math.min(maxMediaDur, Math.round(newDurationMs)));
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
         clips: s.clips.map((c) =>
@@ -1182,7 +1184,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const track = s.tracks.find((tr) => tr.id === c.trackId);
     if (track?.locked) return;
     const t = Math.round(timeMs);
-    if (t <= c.timelineStartMs + 120 || t >= c.timelineStartMs + c.durationMs - 120) return;
+    if (t <= c.timelineStartMs + 35 || t >= c.timelineStartMs + c.durationMs - 35) return;
 
     const leftDur = t - c.timelineStartMs;
     const rightDur = c.durationMs - leftDur;
@@ -1224,7 +1226,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         : s.clips.filter((c) => !s.tracks.find((tr) => tr.id === c.trackId)?.locked);
 
     const splittable = candidates.filter(
-      (c) => t > c.timelineStartMs + 120 && t < c.timelineStartMs + c.durationMs - 120
+      (c) => t > c.timelineStartMs + 35 && t < c.timelineStartMs + c.durationMs - 35
     );
     if (splittable.length === 0) {
       s.pushToast('Position playhead inside a clip to split (C) or use Blade (B)', 'info');
@@ -1280,7 +1282,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ? s.clips.filter((c) => selSet.has(c.id) && !lockedIds.has(c.trackId))
         : s.clips.filter((c) => !lockedIds.has(c.trackId));
     const targets = pool.filter(
-      (c) => t > c.timelineStartMs + 80 && t < c.timelineStartMs + c.durationMs - 150
+      (c) => t > c.timelineStartMs + 35 && t < c.timelineStartMs + c.durationMs - 35
     );
     if (targets.length === 0) {
       s.pushToast('Place playhead inside a clip to Ripple Trim Start (Q)', 'info');
@@ -1297,7 +1299,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const nextClips = s.clips.map((c) => {
       if (targetIds.has(c.id)) {
         const removed = t - c.timelineStartMs;
-        const nextDur = Math.max(150, c.durationMs - removed);
+        const nextDur = Math.max(35, c.durationMs - removed);
         return {
           ...c,
           durationMs: nextDur,
@@ -1335,7 +1337,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ? s.clips.filter((c) => selSet.has(c.id) && !lockedIds.has(c.trackId))
         : s.clips.filter((c) => !lockedIds.has(c.trackId));
     const targets = pool.filter(
-      (c) => t > c.timelineStartMs + 150 && t < c.timelineStartMs + c.durationMs - 80
+      (c) => t > c.timelineStartMs + 35 && t < c.timelineStartMs + c.durationMs - 35
     );
     if (targets.length === 0) {
       s.pushToast('Place playhead inside a clip to Ripple Trim End (W)', 'info');
@@ -1351,7 +1353,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
     const nextClips = s.clips.map((c) => {
       if (targetIds.has(c.id)) {
-        const nextDur = Math.max(150, t - c.timelineStartMs);
+        const nextDur = Math.max(35, t - c.timelineStartMs);
         return {
           ...c,
           durationMs: nextDur,
@@ -1750,6 +1752,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         fadeInMs: src.fadeInMs,
         fadeOutMs: src.fadeOutMs,
         voiceEnhance: src.voiceEnhance,
+        transitionIn: src.transitionIn ? structuredClone(src.transitionIn) : undefined,
         textStyle: textStyleAttr,
       },
     });
@@ -1776,6 +1779,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (c.kind === 'video' || c.kind === 'image') {
           next.transform = structuredClone(attrs.transform);
           next.color = structuredClone(attrs.color);
+          next.transitionIn = attrs.transitionIn ? structuredClone(attrs.transitionIn) : undefined;
         }
         if (c.kind === 'video' || c.kind === 'audio') {
           next.audioFx = structuredClone(attrs.audioFx);
@@ -2115,14 +2119,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []
     );
     if (targetIds.size === 0) return;
-    const reqMs = Math.max(150, Math.round(durationMs));
+    const reqMs = Math.max(40, Math.round(durationMs));
 
     const deltasByTrack = new Map<string, Array<{ afterMs: number; deltaMs: number }>>();
     const updatedClips = s.clips.map((c) => {
       if (!targetIds.has(c.id)) return c;
       let nextDur = reqMs;
       if (c.kind === 'video' || c.kind === 'audio') {
-        const maxDur = Math.max(150, Math.floor((c.sourceDurationMs - c.sourceStartMs) / Math.max(0.1, c.speed)));
+        const maxDur = Math.max(40, Math.floor((c.sourceDurationMs - c.sourceStartMs) / Math.max(0.1, c.speed)));
         nextDur = Math.min(reqMs, maxDur);
       }
       const delta = nextDur - c.durationMs;

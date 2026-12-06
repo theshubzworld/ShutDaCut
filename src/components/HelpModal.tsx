@@ -68,10 +68,10 @@ export const HelpModal: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="p-3 rounded bg-carbon-900 border border-[var(--hairline)] space-y-1.5">
               <div className="font-semibold flex items-center gap-1.5 text-[#F1F3F5]">
-                <Palette className="w-3.5 h-3.5 text-signal-500" /> 1:1 Color &amp; Gradients
+                <Palette className="w-3.5 h-3.5 text-signal-500" /> 1:1 Color, .CUBE LUTs &amp; Keyframes
               </div>
               <p className="text-[11px] text-[#9AA0AC] leading-relaxed">
-                Select a video clip and open the <strong>Color</strong> tab for Looks, Exposure, Contrast, Saturation, Temperature, Tint, Vignette, and Color Gradient Overlays — rendered 1:1 in both live preview and FFmpeg export. Click <strong>Compare</strong> to drag the Before/After wipe.
+                Select a clip for <strong>Keyframes</strong> (click ◆ on Scale, Pos, Rotation, Opacity, Volume), <strong>.CUBE 3D LUTs</strong>, AI Color Palette Match, Blend Modes, and Gradients — all rendered 1:1 in preview and FFmpeg export.
               </p>
             </div>
 
@@ -96,14 +96,14 @@ export const HelpModal: React.FC = () => {
                 ['V / B / Y', 'Select / Blade / Slip'],
                 ['Q / W', 'Ripple Trim Start / End'],
                 ['C', 'Split at Playhead'],
+                ['Ctrl+S / Shift+S', 'Save / Save Project As'],
+                ['Ctrl+O', 'Open Project'],
                 ['Ctrl+Shift+A', 'Extract Audio to Track'],
                 ['E', 'Enable / Disable Clip'],
                 ['Ctrl+C / X / V', 'Copy / Cut / Paste'],
                 ['Ctrl+Shift+C', 'Copy Clip Attributes'],
                 ['Ctrl+Alt+V', 'Paste Clip Attributes'],
-                ['Ctrl+Click', 'Multi-Select Toggle'],
-                ['Shift+Click', 'Range Select Clips'],
-                ['Drag Box', 'Marquee Select'],
+                ['Shift+Z', 'Fit Timeline to View'],
                 ['Ctrl+A / Esc', 'Select All / Clear'],
                 ['Del', 'Delete Selected'],
                 ['N / R', 'Snap / Ripple'],

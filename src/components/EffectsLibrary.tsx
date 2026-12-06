@@ -217,12 +217,12 @@ export const EffectsLibrary: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-      {/* Sub-tabs: Local Pack | Transitions | Split-Screen */}
+      {/* Sub-tabs: Pack | Transitions | Split */}
       <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
         <div className="grid grid-cols-3 gap-1">
           {(
             [
-              { id: 'pack', label: 'Local Pack', icon: Sparkles },
+              { id: 'pack', label: 'Pack', icon: Sparkles },
               { id: 'transitions', label: 'Transitions', icon: Wand2 },
               { id: 'split', label: 'Split', icon: LayoutGrid },
             ] as const
@@ -231,13 +231,13 @@ export const EffectsLibrary: React.FC = () => {
               key={id}
               type="button"
               onClick={() => setSection(id)}
-              className={`h-6 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors ${
+              className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors min-w-0 ${
                 section === id
                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
                   : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
               }`}
             >
-              <Icon className="w-3 h-3 shrink-0" />
+              <Icon className="w-2.5 h-2.5 shrink-0" />
               <span className="truncate">{label}</span>
             </button>
           ))}
@@ -330,7 +330,11 @@ export const EffectsLibrary: React.FC = () => {
                   <FolderOpen className="w-3 h-3 text-signal-500 shrink-0" />
                 )}
                 <span className="truncate">
-                  {packScan?.ok ? 'Change Pack Folder' : 'Link Local Effects Folder'}
+                  {packScan?.ok
+                    ? `${packScan.folderPath.split(/[\\/]/).filter(Boolean).pop() || 'Local Pack'}${
+                        packScan.fonts && packScan.fonts.length > 0 ? ` · ${packScan.fonts.length} fonts` : ''
+                      }`
+                    : 'Link Local Effects Folder'}
                 </span>
               </button>
               {packScan?.ok && (
@@ -361,14 +365,14 @@ export const EffectsLibrary: React.FC = () => {
                     className="w-full h-6 pl-6 pr-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder-[#636976] outline-none focus:border-signal-500/60"
                   />
                 </div>
-                <div className="flex flex-wrap gap-1">
+                <div className="grid grid-cols-5 gap-1">
                   {(
                     [
-                      { id: 'all', label: `All (${packScan.items.length})` },
-                      { id: 'lut', label: `LUTs (${packScan.counts.lut})` },
-                      { id: 'overlay', label: `Overlays (${packScan.counts.overlay})` },
-                      { id: 'sticker', label: `Stickers (${packScan.counts.sticker})` },
-                      { id: 'audio', label: `Audio (${packScan.counts.audio})` },
+                      { id: 'all', label: 'All', count: packScan.items.length },
+                      { id: 'lut', label: 'LUTs', count: packScan.counts.lut },
+                      { id: 'overlay', label: 'FX', count: packScan.counts.overlay },
+                      { id: 'sticker', label: 'Stick', count: packScan.counts.sticker },
+                      { id: 'audio', label: 'Audio', count: packScan.counts.audio },
                     ] as const
                   ).map((pill) => (
                     <button
@@ -378,13 +382,20 @@ export const EffectsLibrary: React.FC = () => {
                         setCategory(pill.id);
                         setVisibleLimit(48);
                       }}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-mono border transition-colors ${
+                      title={`${
+                        pill.id === 'overlay'
+                          ? 'Overlays'
+                          : pill.id === 'sticker'
+                            ? 'Stickers'
+                            : pill.label
+                      } (${pill.count})`}
+                      className={`h-6 px-1 rounded text-[9px] font-medium border transition-colors flex flex-col items-center justify-center leading-none min-w-0 ${
                         category === pill.id
-                          ? 'bg-signal-500/20 text-signal-500 border-signal-500/50 font-semibold'
+                          ? 'bg-signal-500/20 text-signal-500 border-signal-500/50 font-bold'
                           : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
                       }`}
                     >
-                      {pill.label}
+                      <span className="truncate">{pill.label}</span>
                     </button>
                   ))}
                 </div>
@@ -422,6 +433,43 @@ export const EffectsLibrary: React.FC = () => {
             ) : filteredItems.length === 0 ? (
               <div className="py-10 text-center text-[11px] text-[#636976]">
                 No matching items in this category.
+              </div>
+            ) : category === 'audio' ? (
+              <div className="space-y-1">
+                {filteredItems.slice(0, visibleLimit).map((item) => {
+                  const isBusy = busyId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleApplyEffectItem(item)}
+                      title={`${item.name} — click to drop on audio track`}
+                      className="w-full px-2 py-1.5 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 flex items-center gap-2 text-left transition-colors"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-500 shrink-0" />
+                      ) : (
+                        <Music className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      )}
+                      <span className="text-[10.5px] font-medium text-[#F1F3F5] truncate flex-1">
+                        {item.name}
+                      </span>
+                      <span className="px-1 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[8px] font-mono uppercase text-[#9AA0AC] shrink-0">
+                        {item.subLabel || 'Audio'}
+                      </span>
+                    </button>
+                  );
+                })}
+                {filteredItems.length > visibleLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + 60)}
+                    className="w-full h-7 mt-1 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5]"
+                  >
+                    Show more ({filteredItems.length - visibleLimit} remaining)
+                  </button>
+                )}
               </div>
             ) : (
               <div className="space-y-2">
@@ -471,7 +519,7 @@ export const EffectsLibrary: React.FC = () => {
                             className={`absolute top-1 left-1 px-1 py-0.5 rounded text-[8px] font-mono uppercase ${
                               isActiveLut
                                 ? 'bg-signal-500 text-[#0C0D0F] font-bold'
-                                : 'bg-black/75 text-[#F1F3F5]'
+                                : 'bg-black/75 text-white'
                             }`}
                           >
                             {isActiveLut

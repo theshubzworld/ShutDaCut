@@ -837,12 +837,12 @@ export const PreviewStage: React.FC = () => {
       className="flex-1 min-w-0 h-full bg-carbon-950 flex flex-col overflow-hidden relative"
     >
       {/* Slim Top Monitor Bezel — exact h-9 (36px) aligned with Media, Script & Inspector headers */}
-      <div className="h-9 px-3 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="h-9 px-2.5 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2 shrink-0 overflow-hidden">
+        <div className="flex items-center gap-2 min-w-0">
           <select
             value={monitorZoom}
             onChange={(e) => setMonitorZoom(e.target.value as MonitorZoomMode)}
-            className="h-5 px-1.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] outline-none cursor-pointer"
+            className="h-5 px-1.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] outline-none cursor-pointer shrink-0"
             title="Viewport zoom"
           >
             <option value="fit">Fit</option>
@@ -850,12 +850,12 @@ export const PreviewStage: React.FC = () => {
             <option value="100">100%</option>
             <option value="150">150%</option>
           </select>
-          <span className="text-[10px] font-mono text-[#636976] hidden sm:inline">
+          <span className="text-[10px] font-mono text-[#636976] truncate hidden lg:inline">
             {aspectRatio} · {dims.width}×{dims.height}
           </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}
             className={`h-5 px-2 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors ${
@@ -1085,16 +1085,16 @@ export const PreviewStage: React.FC = () => {
       </div>
 
       {/* Precision Transport Bar */}
-      <div className="h-9 shrink-0 px-3 bg-carbon-900 flex items-center justify-between gap-2">
-        <div className="font-mono text-[11px] tabular-nums flex items-center gap-1 min-w-[160px]">
-          <span ref={timecodeRef} className="text-[#F1F3F5] font-medium">
+      <div className="h-9 shrink-0 px-2.5 bg-carbon-900 flex items-center justify-between gap-2 overflow-hidden">
+        <div className="font-mono text-[10.5px] tabular-nums flex items-center gap-1 flex-1 min-w-0">
+          <span ref={timecodeRef} className="text-[#F1F3F5] font-medium shrink-0">
             00:00:00.000
           </span>
-          <span className="text-[#636976]">/</span>
-          <span className="text-[#636976]">{formatTimecode(totalDurationMs)}</span>
+          <span className="text-[#636976] hidden xl:inline">/</span>
+          <span className="text-[#636976] truncate hidden xl:inline">{formatTimecode(totalDurationMs)}</span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             onClick={() => {
               setIsPlaying(false);
@@ -1153,7 +1153,7 @@ export const PreviewStage: React.FC = () => {
           )}
         </div>
 
-        <div className="min-w-[160px] flex items-center justify-end gap-1.5">
+        <div className="flex-1 min-w-0 flex items-center justify-end gap-1">
           {playbackRate !== 1 && (
             <span className="px-1.5 py-0.5 rounded bg-signal-500 text-[#0C0D0F] font-mono text-[10px] font-bold">
               {playbackRate}×

@@ -139,8 +139,8 @@ const ProSliderRow: React.FC<{
     <div
       className={`grid ${
         kfProp
-          ? 'grid-cols-[74px_minmax(0,1fr)_44px_auto]'
-          : 'grid-cols-[80px_minmax(0,1fr)_48px]'
+          ? 'grid-cols-[68px_minmax(0,1fr)_44px_auto]'
+          : 'grid-cols-[78px_minmax(0,1fr)_48px]'
       } items-center gap-1.5 min-w-0`}
     >
       <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap truncate">{label}</span>
@@ -545,10 +545,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       <button
                         onClick={() => {
                           commitHistorySnapshot();
-                          updateSelectedTransform(DEFAULT_TRANSFORM);
+                          updateSelectedTransform({
+                            ...DEFAULT_TRANSFORM,
+                            boxScaleX: undefined,
+                            boxScaleY: undefined,
+                          });
                         }}
                         className="text-[10px] text-[#636976] hover:text-signal-500 flex items-center gap-1"
-                        title="Reset transform"
+                        title="Reset transform & split-screen layout"
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
@@ -728,6 +732,20 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       <option value="circleopen">Iris Open</option>
                     </select>
                   </div>
+                  {visualClip.transitionIn && visualClip.transitionIn.type !== 'none' && (
+                    <ProSliderRow
+                      label="Trans. Len"
+                      value={visualClip.transitionIn.durationMs}
+                      min={150}
+                      max={1800}
+                      step={50}
+                      display={`${visualClip.transitionIn.durationMs}ms`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(durationMs) =>
+                        setSelectedClipTransition(visualClip.transitionIn!.type, durationMs)
+                      }
+                    />
+                  )}
                 </Accordion>
 
                 <Accordion title="Crop" defaultOpen={false}>
@@ -790,15 +808,15 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   <Clock className="w-3 h-3 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="number"
-                    min={0.2}
+                    min={0.04}
                     max={600}
-                    step={0.1}
+                    step={0.05}
                     value={durationInputSec}
                     onChange={(e) => setDurationInputSec(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         const sec = parseFloat(durationInputSec);
-                        if (Number.isFinite(sec) && sec >= 0.15) {
+                        if (Number.isFinite(sec) && sec >= 0.04) {
                           setSelectedClipsDuration(sec * 1000, durationRipple);
                         }
                       }
@@ -813,7 +831,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   type="button"
                   onClick={() => {
                     const sec = parseFloat(durationInputSec);
-                    if (Number.isFinite(sec) && sec >= 0.15) {
+                    if (Number.isFinite(sec) && sec >= 0.04) {
                       setSelectedClipsDuration(sec * 1000, durationRipple);
                     }
                   }}
@@ -1423,10 +1441,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     <button
                       onClick={() => {
                         commitHistorySnapshot();
-                        updateSelectedColor(DEFAULT_COLOR);
+                        updateSelectedColor({
+                          ...DEFAULT_COLOR,
+                          lutPath: undefined,
+                          lutName: undefined,
+                        });
                       }}
                       className="text-[10px] text-[#636976] hover:text-signal-500"
-                      title="Reset all color controls"
+                      title="Reset all color controls & 3D LUT"
                     >
                       <RotateCcw className="w-3 h-3" />
                     </button>
@@ -1963,21 +1985,29 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 />
               )}
 
-              <div className="grid grid-cols-5 gap-1">
-                {(Object.keys(CAPTION_PRESETS) as CaptionPresetId[]).map((pid) => (
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    { id: 'minimal', label: 'Minimal' },
+                    { id: 'hormozi', label: 'Bold' },
+                    { id: 'karaoke', label: 'Karaoke' },
+                    { id: 'neon', label: 'Neon' },
+                    { id: 'cinema', label: 'Cinema' },
+                  ] as Array<{ id: CaptionPresetId; label: string }>
+                ).map(({ id: pid, label }) => (
                   <button
                     key={pid}
                     onClick={() => {
                       commitHistorySnapshot();
                       updateSelectedTextStyle({ ...CAPTION_PRESETS[pid] });
                     }}
-                    className={`h-6 rounded text-[9px] font-semibold uppercase border ${
+                    className={`h-6 px-2 rounded text-[10px] font-semibold border transition-colors ${
                       textClip.textStyle?.preset === pid
                         ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
-                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
                     }`}
                   >
-                    {pid.slice(0, 4)}
+                    {label}
                   </button>
                 ))}
               </div>

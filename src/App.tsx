@@ -280,7 +280,7 @@ export default function App() {
             <MediaPool width={mediaW} />
             <div
               className="splitter-v"
-              onPointerDown={startSplitter('x', mediaW, 1, 190, 420, setMediaW)}
+              onPointerDown={startSplitter('x', mediaW, 1, 220, 420, setMediaW)}
               title="Drag to resize Media Pool"
             />
           </>
@@ -303,7 +303,7 @@ export default function App() {
           <>
             <div
               className="splitter-v"
-              onPointerDown={startSplitter('x', inspectorW, -1, 240, 420, setInspectorW)}
+              onPointerDown={startSplitter('x', inspectorW, -1, 270, 420, setInspectorW)}
               title="Drag to resize Inspector"
             />
             <InspectorPanel width={inspectorW} />
