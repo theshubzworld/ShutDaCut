@@ -93,7 +93,7 @@ export const HelpModal: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 text-[11px] font-mono">
               {[
                 ['Space', 'Play / Pause'],
-                ['V / B', 'Select / Blade Tool'],
+                ['V / B / Y', 'Select / Blade / Slip'],
                 ['Q / W', 'Ripple Trim Start / End'],
                 ['C', 'Split at Playhead'],
                 ['Ctrl+Shift+A', 'Extract Audio to Track'],

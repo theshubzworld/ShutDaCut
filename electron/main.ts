@@ -2,9 +2,20 @@ import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import type { AiUpscaleRequest, ExportConfig, GroqTranscribeRequest, ProjectPayload } from '../shared/types';
+import type {
+  AiUpscaleRequest,
+  ExportConfig,
+  GroqTranscribeRequest,
+  GroqTranslateRequest,
+  ProjectPayload,
+} from '../shared/types';
 import { cancelActiveExport, runProjectExport } from './exporter';
-import { loadSavedGroqKey, saveGroqKey, transcribeWithGroq } from './groqWhisper';
+import {
+  loadSavedGroqKey,
+  saveGroqKey,
+  transcribeWithGroq,
+  translateCaptionsWithGroq,
+} from './groqWhisper';
 import {
   cancelActiveUpscale,
   cancelNgxDownload,
@@ -257,6 +268,7 @@ function registerIpc(): void {
   );
 
   ipcMain.handle('sdc:transcribe-groq', (_ev, req: GroqTranscribeRequest) => transcribeWithGroq(req));
+  ipcMain.handle('sdc:translate-groq', (_ev, req: GroqTranslateRequest) => translateCaptionsWithGroq(req));
   ipcMain.handle('sdc:get-groq-key', () => loadSavedGroqKey());
   ipcMain.handle('sdc:save-groq-key', (_ev, key: string) => saveGroqKey(key));
   ipcMain.handle('sdc:export-srt', async (_ev, srtContent: string, defaultName: string) => {

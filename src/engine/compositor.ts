@@ -1,3 +1,4 @@
+import { evaluateClipTransform } from '../../shared/keyframes';
 import type { ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
 
 export interface RenderFrameParams {
@@ -164,6 +165,7 @@ function drawVisualClip(
         : source.height;
   if (!srcW || !srcH) return;
 
+  const evalT = evaluateClipTransform(clip, timeMs);
   const {
     x,
     y,
@@ -178,7 +180,7 @@ function drawVisualClip(
     cropRight,
     borderRadius,
     opacity,
-  } = clip.transform;
+  } = evalT;
 
   const ct = Math.max(0, Math.min(0.45, cropTop || 0));
   const cb = Math.max(0, Math.min(0.45, cropBottom || 0));
@@ -320,13 +322,14 @@ function drawTextClip(
   const popScale =
     progress < 0.09 ? 0.92 + (progress / 0.09) * 0.1 : progress < 0.16 ? 1.02 - ((progress - 0.09) / 0.07) * 0.02 : 1;
 
-  const cx = canvasW * (0.5 + clip.transform.x * 0.5);
+  const evalT = evaluateClipTransform(clip, timeMs);
+  const cx = canvasW * (0.5 + evalT.x * 0.5);
   const cy = canvasH * st.yPos;
   // Vertical/narrow aspect scaling (Recordme pattern) so captions never clip on 9:16 reels
   const narrowFactor = canvasW < canvasH ? Math.max(0.72, canvasW / (canvasH * 0.72)) : 1;
   const fontSize = Math.max(
     15,
-    Math.round((st.fontSize / 1080) * canvasW * clip.transform.scale * narrowFactor)
+    Math.round((st.fontSize / 1080) * canvasW * evalT.scale * narrowFactor)
   );
 
   // Use exact Groq per-word timestamps when present, or proportional fallback for manual captions
@@ -653,11 +656,12 @@ export function renderCompositeFrame(params: RenderFrameParams): {
 
   for (const clip of visibleNow) {
     if (clip.id === selectedClipId && (clip.kind === 'video' || clip.kind === 'image')) {
+      const et = evaluateClipTransform(clip, timeMs);
       selectedRect = {
-        cx: 0.5 + clip.transform.x * 0.5,
-        cy: 0.5 + clip.transform.y * 0.5,
-        w: Math.min(1, clip.transform.scale),
-        h: Math.min(1, clip.transform.scale),
+        cx: 0.5 + et.x * 0.5,
+        cy: 0.5 + et.y * 0.5,
+        w: Math.min(1, et.scale),
+        h: Math.min(1, et.scale),
       };
     }
     if (clip.kind === 'text') {

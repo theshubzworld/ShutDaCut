@@ -7,11 +7,14 @@ import type {
   GroqTranscribeRequest,
   GroqTranscribeResult,
   GroqTranscribeWord,
+  GroqTranslateRequest,
+  GroqTranslateResult,
 } from '../shared/types';
 import { resolveFfmpegPath } from './mediaProbe';
 
 const execFileAsync = promisify(execFile);
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const MAX_UPLOAD_BYTES = 24 * 1024 * 1024;
 
 function getSettingsPath(): string {
@@ -237,5 +240,91 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
     };
   } finally {
     if (mp3Path) fs.rmSync(mp3Path, { force: true });
+  }
+}
+
+export async function translateCaptionsWithGroq(
+  req: GroqTranslateRequest
+): Promise<GroqTranslateResult> {
+  const t0 = Date.now();
+  const apiKey = (req.apiKey || '').trim() || loadSavedGroqKey();
+  if (!apiKey) {
+    return {
+      ok: false,
+      translations: [],
+      error: 'Groq API key not set. Add your free key from console.groq.com/keys in the Script panel.',
+    };
+  }
+  if (!req.lines || req.lines.length === 0) {
+    return { ok: false, translations: [], error: 'No caption lines on T1 to translate.' };
+  }
+
+  try {
+    const systemPrompt =
+      'You are an expert short-form video subtitle translator. Translate each caption line naturally into the requested target language while keeping lines concise and punchy for on-screen captions. Preserve every item id exactly. Return ONLY valid JSON in the exact shape: {"translations":[{"id":"...","text":"..."}]}.';
+    const userPayload = JSON.stringify({
+      targetLanguage: req.targetLanguage,
+      lines: req.lines,
+    });
+
+    const resp = await fetch(GROQ_CHAT_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'llama-3.3-70b-versatile',
+        temperature: 0.15,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPayload },
+        ],
+      }),
+    });
+
+    const raw = await resp.text();
+    if (!resp.ok) {
+      return {
+        ok: false,
+        translations: [],
+        elapsedMs: Date.now() - t0,
+        error: `Groq translate error (${resp.status}): ${raw.slice(0, 180)}`,
+      };
+    }
+
+    const parsed = JSON.parse(raw) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const content = parsed.choices?.[0]?.message?.content || '{}';
+    const inner = JSON.parse(content) as {
+      translations?: Array<{ id?: string; text?: string }>;
+    };
+    const translations = (inner.translations || [])
+      .filter((x) => typeof x.id === 'string' && typeof x.text === 'string' && x.text.trim().length > 0)
+      .map((x) => ({ id: x.id!, text: x.text!.trim() }));
+
+    if (translations.length === 0) {
+      return {
+        ok: false,
+        translations: [],
+        elapsedMs: Date.now() - t0,
+        error: 'Groq returned empty translation response.',
+      };
+    }
+
+    return {
+      ok: true,
+      translations,
+      elapsedMs: Date.now() - t0,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      translations: [],
+      elapsedMs: Date.now() - t0,
+      error: `Translation failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }

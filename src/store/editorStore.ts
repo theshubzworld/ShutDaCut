@@ -1,16 +1,25 @@
 import { create } from 'zustand';
 import { getPlayheadMs, setPlayheadClock } from '../engine/playheadClock';
 import {
+  evaluateClipTransform,
+  evaluateClipVolume,
+  getKeyframeAtTime,
+} from '../../shared/keyframes';
+import {
   DEFAULT_AUDIO_FX,
   DEFAULT_COLOR,
   DEFAULT_TRANSFORM,
   type AspectRatioId,
   type CaptionPresetId,
+  type CaptionWord,
   type ClipAudioFx,
   type ClipColor,
+  type ClipKeyframes,
   type ClipTextStyle,
   type ClipTransform,
   type GroqTranscribeWord,
+  type KeyframePoint,
+  type KeyframeProperty,
   type MediaAsset,
   type ProjectPayload,
   type SystemCapabilities,
@@ -292,6 +301,17 @@ interface EditorState {
   duplicateSelectedClip: () => void;
   applySilenceCutsToClip: (clipId: string, silentRanges: Array<{ startMs: number; endMs: number }>) => number;
 
+  // Pack 2 Pro Tools: Keyframes, Exact Duration, Audio Auto-Fit, Slip/Slide, Caption Translation
+  toggleKeyframeAtPlayhead: (clipId: string, prop: KeyframeProperty) => void;
+  clearPropertyKeyframes: (clipId: string, prop: KeyframeProperty) => void;
+  clearAllClipKeyframes: (clipId: string) => void;
+  jumpToAdjacentKeyframe: (clipId: string, prop: KeyframeProperty, dir: 'prev' | 'next') => void;
+  setSelectedClipsDuration: (durationMs: number, ripple?: boolean) => void;
+  autoFitAudioClipToTimeline: (clipId: string, mode?: 'trim_loop' | 'stretch') => void;
+  slipClipSource: (clipId: string, newSourceStartMs: number, pushHistory?: boolean) => void;
+  slideClipBetweenNeighbors: (clipId: string, newStartMs: number, pushHistory?: boolean) => void;
+  applyTranslatedCaptions: (translations: Array<{ id: string; text: string }>, targetLabel: string) => number;
+
   generateDemoTranscriptForClip: (clipId: string) => void;
   setTranscriptWordsFromGroq: (
     clipId: string,
@@ -311,6 +331,24 @@ interface EditorState {
   getTimelineDurationMs: () => number;
   getProjectPayload: () => ProjectPayload;
   loadProjectJson: (json: string) => boolean;
+}
+
+function upsertKeyframePoint(
+  clip: TimelineClip,
+  prop: KeyframeProperty,
+  localMs: number,
+  value: number
+): ClipKeyframes {
+  const clampedMs = Math.max(0, Math.min(clip.durationMs, Math.round(localMs)));
+  const existing = [...(clip.keyframes?.[prop] || [])];
+  const hitIdx = existing.findIndex((p) => Math.abs(p.timeMs - clampedMs) <= 65);
+  if (hitIdx >= 0) {
+    existing[hitIdx] = { ...existing[hitIdx], value };
+  } else {
+    existing.push({ id: makeId('kf'), timeMs: clampedMs, value, easing: 'easeInOut' });
+    existing.sort((a, b) => a.timeMs - b.timeMs);
+  }
+  return { ...(clip.keyframes || {}), [prop]: existing };
 }
 
 function pushUndoSnapshot(state: EditorState): Pick<EditorState, 'undoStack' | 'redoStack'> {
@@ -1001,6 +1039,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
       if (targetIds.size === 0) return s;
+      const nowMs = getPlayheadMs();
       return {
         ...(pushHistory ? pushUndoSnapshot(s) : {}),
         clips: s.clips.map((clip) => {
@@ -1012,6 +1051,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             next.speed = clampedSpeed;
             next.durationMs = Math.max(150, Math.round(mediaSpan / clampedSpeed));
           }
+          if (patch.volume !== undefined && clip.keyframes?.volume && clip.keyframes.volume.length > 0) {
+            next.keyframes = upsertKeyframePoint(next, 'volume', nowMs - clip.timelineStartMs, patch.volume);
+          }
           return next;
         }),
       };
@@ -1021,12 +1063,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
       if (targetIds.size === 0) return s;
+      const nowMs = getPlayheadMs();
+      const kfKeys: Array<'scale' | 'x' | 'y' | 'rotation' | 'opacity'> = ['scale', 'x', 'y', 'rotation', 'opacity'];
       return {
-        clips: s.clips.map((c) =>
-          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'text')
-            ? { ...c, transform: { ...c.transform, ...patch } }
-            : c
-        ),
+        clips: s.clips.map((c) => {
+          if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'text')) {
+            return c;
+          }
+          let nextKf = c.keyframes;
+          for (const key of kfKeys) {
+            const v = patch[key];
+            if (v !== undefined && nextKf?.[key] && nextKf[key]!.length > 0) {
+              nextKf = upsertKeyframePoint({ ...c, keyframes: nextKf }, key, nowMs - c.timelineStartMs, v);
+            }
+          }
+          return {
+            ...c,
+            transform: { ...c.transform, ...patch },
+            ...(nextKf !== c.keyframes ? { keyframes: nextKf } : {}),
+          };
+        }),
       };
     }),
 
@@ -1930,6 +1986,306 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       );
     }
     return lines.join('\n');
+  },
+
+  toggleKeyframeAtPlayhead: (clipId, prop) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return;
+    const nowMs = getPlayheadMs();
+    const localMs = Math.max(0, Math.min(clip.durationMs, Math.round(nowMs - clip.timelineStartMs)));
+    const existingHit = getKeyframeAtTime(clip, prop, localMs, 65);
+
+    const nextClips = s.clips.map((c) => {
+      if (c.id !== clipId) return c;
+      if (existingHit) {
+        const remaining = (c.keyframes?.[prop] || []).filter((p) => p.id !== existingHit.id);
+        const nextKf: ClipKeyframes = { ...(c.keyframes || {}) };
+        if (remaining.length > 0) nextKf[prop] = remaining;
+        else delete nextKf[prop];
+        return { ...c, keyframes: Object.keys(nextKf).length > 0 ? nextKf : undefined };
+      }
+      const val =
+        prop === 'volume'
+          ? evaluateClipVolume(c, nowMs)
+          : evaluateClipTransform(c, nowMs)[prop];
+      return { ...c, keyframes: upsertKeyframePoint(c, prop, localMs, val) };
+    });
+
+    set({ ...pushUndoSnapshot(s), clips: nextClips });
+    s.pushToast(
+      existingHit ? `Removed ${prop} keyframe` : `Added ${prop} keyframe at ${(localMs / 1000).toFixed(2)}s`,
+      'info'
+    );
+  },
+
+  clearPropertyKeyframes: (clipId, prop) => {
+    const s = get();
+    const nextClips = s.clips.map((c) => {
+      if (c.id !== clipId || !c.keyframes?.[prop]) return c;
+      const nextKf: ClipKeyframes = { ...c.keyframes };
+      delete nextKf[prop];
+      return { ...c, keyframes: Object.keys(nextKf).length > 0 ? nextKf : undefined };
+    });
+    set({ ...pushUndoSnapshot(s), clips: nextClips });
+    s.pushToast(`Cleared ${prop} keyframes`, 'info');
+  },
+
+  clearAllClipKeyframes: (clipId) => {
+    const s = get();
+    const nextClips = s.clips.map((c) => (c.id === clipId ? { ...c, keyframes: undefined } : c));
+    set({ ...pushUndoSnapshot(s), clips: nextClips });
+    s.pushToast('Cleared all keyframes on clip', 'info');
+  },
+
+  jumpToAdjacentKeyframe: (clipId, prop, dir) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    const pts: KeyframePoint[] = clip?.keyframes?.[prop] || [];
+    if (!clip || pts.length === 0) return;
+    const localMs = getPlayheadMs() - clip.timelineStartMs;
+    let target: KeyframePoint | undefined;
+    if (dir === 'prev') {
+      target = [...pts].reverse().find((p) => p.timeMs < localMs - 30);
+    } else {
+      target = pts.find((p) => p.timeMs > localMs + 30);
+    }
+    if (!target) return;
+    const absMs = clip.timelineStartMs + target.timeMs;
+    setPlayheadClock(absMs);
+    set({ playheadMs: absMs });
+  },
+
+  setSelectedClipsDuration: (durationMs, ripple = false) => {
+    const s = get();
+    const targetIds = new Set(
+      s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []
+    );
+    if (targetIds.size === 0) return;
+    const reqMs = Math.max(150, Math.round(durationMs));
+
+    const deltasByTrack = new Map<string, Array<{ afterMs: number; deltaMs: number }>>();
+    const updatedClips = s.clips.map((c) => {
+      if (!targetIds.has(c.id)) return c;
+      let nextDur = reqMs;
+      if (c.kind === 'video' || c.kind === 'audio') {
+        const maxDur = Math.max(150, Math.floor((c.sourceDurationMs - c.sourceStartMs) / Math.max(0.1, c.speed)));
+        nextDur = Math.min(reqMs, maxDur);
+      }
+      const delta = nextDur - c.durationMs;
+      if (ripple && Math.abs(delta) > 0) {
+        const arr = deltasByTrack.get(c.trackId) || [];
+        arr.push({ afterMs: c.timelineStartMs + c.durationMs, deltaMs: delta });
+        deltasByTrack.set(c.trackId, arr);
+      }
+      return { ...c, durationMs: nextDur };
+    });
+
+    const finalClips = ripple
+      ? updatedClips.map((c) => {
+          const shifts = deltasByTrack.get(c.trackId);
+          if (!shifts || targetIds.has(c.id)) return c;
+          let totalShift = 0;
+          for (const sh of shifts) {
+            if (c.timelineStartMs >= sh.afterMs - 10) totalShift += sh.deltaMs;
+          }
+          return totalShift !== 0
+            ? { ...c, timelineStartMs: Math.max(0, c.timelineStartMs + totalShift) }
+            : c;
+        })
+      : updatedClips;
+
+    set({ ...pushUndoSnapshot(s), clips: finalClips });
+    s.pushToast(
+      `Set duration to ${(reqMs / 1000).toFixed(2)}s (${targetIds.size} clip${targetIds.size > 1 ? 's' : ''})`,
+      'success'
+    );
+  },
+
+  autoFitAudioClipToTimeline: (clipId, mode = 'trim_loop') => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip || (clip.kind !== 'audio' && clip.kind !== 'video')) return;
+
+    const visualClips = s.clips.filter((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'text');
+    const targetEndMs =
+      visualClips.length > 0
+        ? Math.max(...visualClips.map((c) => c.timelineStartMs + c.durationMs))
+        : s.getTimelineDurationMs();
+
+    const neededMs = Math.max(500, targetEndMs - clip.timelineStartMs);
+    const maxSingleMs = Math.max(250, Math.floor((clip.sourceDurationMs - clip.sourceStartMs) / Math.max(0.1, clip.speed)));
+
+    if (mode === 'stretch') {
+      const availSource = Math.max(250, clip.sourceDurationMs - clip.sourceStartMs);
+      const rawSpeed = availSource / neededMs;
+      const clampedSpeed = Number(Math.max(0.5, Math.min(2, rawSpeed)).toFixed(3));
+      const nextDur = Math.min(neededMs, Math.round(availSource / clampedSpeed));
+      const fadeOut = Math.min(1200, Math.round(nextDur * 0.25));
+      set({
+        ...pushUndoSnapshot(s),
+        clips: s.clips.map((c) =>
+          c.id === clipId ? { ...c, speed: clampedSpeed, durationMs: nextDur, fadeOutMs: fadeOut } : c
+        ),
+      });
+      s.pushToast(
+        `Audio stretched (${clampedSpeed.toFixed(2)}×) to fit ${(targetEndMs / 1000).toFixed(1)}s timeline`,
+        'success'
+      );
+      return;
+    }
+
+    // trim_loop mode: trim if longer, or seamlessly loop back-to-back until targetEndMs + smooth fade-out
+    if (neededMs <= maxSingleMs) {
+      const fadeOut = Math.min(1200, Math.round(neededMs * 0.25));
+      set({
+        ...pushUndoSnapshot(s),
+        clips: s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: neededMs, fadeOutMs: fadeOut } : c)),
+      });
+      s.pushToast(`Trimmed audio to fit ${(targetEndMs / 1000).toFixed(1)}s timeline + fade-out`, 'success');
+      return;
+    }
+
+    const addedLoops: TimelineClip[] = [];
+    let cursorMs = clip.timelineStartMs + maxSingleMs;
+    let loopNum = 2;
+    const fullLoopDur = Math.max(250, Math.floor(clip.sourceDurationMs / Math.max(0.1, clip.speed)));
+    while (cursorMs < targetEndMs - 80 && addedLoops.length < 24) {
+      const rem = targetEndMs - cursorMs;
+      const segDur = Math.min(fullLoopDur, rem);
+      const isLast = cursorMs + segDur >= targetEndMs - 80;
+      addedLoops.push({
+        ...structuredClone(clip),
+        id: makeId('clip'),
+        name: `${clip.name} (Loop ${loopNum++})`,
+        timelineStartMs: Math.round(cursorMs),
+        sourceStartMs: 0,
+        durationMs: Math.round(segDur),
+        fadeInMs: 120,
+        fadeOutMs: isLast ? Math.min(1200, Math.round(segDur * 0.3)) : 120,
+      });
+      cursorMs += segDur;
+    }
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: [
+        ...s.clips.map((c) => (c.id === clipId ? { ...c, durationMs: maxSingleMs, fadeOutMs: 120 } : c)),
+        ...addedLoops,
+      ],
+    });
+    s.pushToast(
+      `Auto-fit audio across ${(targetEndMs / 1000).toFixed(1)}s (${addedLoops.length + 1} segments)`,
+      'success'
+    );
+  },
+
+  slipClipSource: (clipId, newSourceStartMs, pushHistory = false) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip || (clip.kind !== 'video' && clip.kind !== 'audio')) return s;
+      const requiredSourceSpan = Math.round(clip.durationMs * clip.speed);
+      const maxStart = Math.max(0, clip.sourceDurationMs - requiredSourceSpan);
+      const clamped = Math.max(0, Math.min(maxStart, Math.round(newSourceStartMs)));
+      if (clamped === clip.sourceStartMs) return s;
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) => (c.id === clipId ? { ...c, sourceStartMs: clamped } : c)),
+      };
+    }),
+
+  slideClipBetweenNeighbors: (clipId, newStartMs, pushHistory = false) =>
+    set((s) => {
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip) return s;
+      const sameTrack = s.clips
+        .filter((c) => c.trackId === clip.trackId && c.id !== clip.id)
+        .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+
+      const prevClip = [...sameTrack]
+        .reverse()
+        .find((c) => Math.abs(c.timelineStartMs + c.durationMs - clip.timelineStartMs) <= 45);
+      const nextClip = sameTrack.find(
+        (c) => Math.abs(c.timelineStartMs - (clip.timelineStartMs + clip.durationMs)) <= 45
+      );
+
+      let minStart = 0;
+      let maxStart = Infinity;
+
+      if (prevClip) {
+        minStart = prevClip.timelineStartMs + 150;
+        if (prevClip.kind === 'video' || prevClip.kind === 'audio') {
+          const maxPrevDur = Math.floor((prevClip.sourceDurationMs - prevClip.sourceStartMs) / Math.max(0.1, prevClip.speed));
+          maxStart = Math.min(maxStart, prevClip.timelineStartMs + maxPrevDur);
+        }
+      }
+      if (nextClip) {
+        const nextEnd = nextClip.timelineStartMs + nextClip.durationMs;
+        maxStart = Math.min(maxStart, nextEnd - 150 - clip.durationMs);
+        if (nextClip.kind === 'video' || nextClip.kind === 'audio') {
+          const maxLeftExtend = Math.floor(nextClip.sourceStartMs / Math.max(0.1, nextClip.speed));
+          minStart = Math.max(minStart, clip.timelineStartMs - maxLeftExtend);
+        }
+      }
+
+      const clampedStart = Math.max(minStart, Math.min(maxStart, Math.round(newStartMs)));
+      const delta = clampedStart - clip.timelineStartMs;
+      if (delta === 0) return s;
+
+      return {
+        ...(pushHistory ? pushUndoSnapshot(s) : {}),
+        clips: s.clips.map((c) => {
+          if (c.id === clip.id) return { ...c, timelineStartMs: clampedStart };
+          if (prevClip && c.id === prevClip.id) {
+            return { ...c, durationMs: Math.max(150, c.durationMs + delta) };
+          }
+          if (nextClip && c.id === nextClip.id) {
+            return {
+              ...c,
+              timelineStartMs: Math.max(0, c.timelineStartMs + delta),
+              durationMs: Math.max(150, c.durationMs - delta),
+              sourceStartMs:
+                c.kind === 'video' || c.kind === 'audio'
+                  ? Math.max(0, Math.round(c.sourceStartMs + delta * c.speed))
+                  : 0,
+            };
+          }
+          return c;
+        }),
+      };
+    }),
+
+  applyTranslatedCaptions: (translations, targetLabel) => {
+    const s = get();
+    const map = new Map(translations.map((t) => [t.id, t.text.trim()]));
+    let updated = 0;
+    const nextClips = s.clips.map((c) => {
+      if (c.kind !== 'text' || !c.textStyle) return c;
+      const translated = map.get(c.id);
+      if (!translated) return c;
+      updated++;
+      const tokens = translated.split(/\s+/).filter(Boolean);
+      const step = tokens.length > 0 ? c.durationMs / tokens.length : c.durationMs;
+      const remappedWords: CaptionWord[] = tokens.map((word, idx) => ({
+        word,
+        startMs: Math.round(c.timelineStartMs + idx * step),
+        endMs: Math.round(c.timelineStartMs + (idx + 1) * step),
+      }));
+      return {
+        ...c,
+        name: translated.slice(0, 28) || c.name,
+        textStyle: {
+          ...c.textStyle,
+          text: translated,
+          words: remappedWords.length > 0 ? remappedWords : undefined,
+        },
+      };
+    });
+    if (updated > 0) {
+      set({ ...pushUndoSnapshot(s), clips: nextClips });
+      s.pushToast(`Translated ${updated} caption${updated > 1 ? 's' : ''} to ${targetLabel}`, 'success');
+    }
+    return updated;
   },
 
   toggleTranscriptWordDeleted: (wordId) =>

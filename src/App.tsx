@@ -75,6 +75,8 @@ export default function App() {
         s.setActiveTool('select');
       } else if (key === 'b' && !ctrl) {
         s.setActiveTool(s.activeTool === 'blade' ? 'select' : 'blade');
+      } else if (key === 'y' && !ctrl) {
+        s.setActiveTool(s.activeTool === 'slip' ? 'select' : 'slip');
       } else if (key === 'z' && e.shiftKey && !ctrl) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('shutdacut:fit-timeline'));

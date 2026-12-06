@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
+  Clock,
   Columns2,
   Copy,
   Download,
@@ -12,12 +14,19 @@ import {
   Layers,
   Loader2,
   Package,
+  Palette,
   Plus,
   RotateCcw,
   Scissors,
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import {
+  evaluateClipTransform,
+  evaluateClipVolume,
+  getKeyframeAtTime,
+  hasAnyKeyframes,
+} from '../../shared/keyframes';
 import {
   DEFAULT_AUDIO_FX,
   DEFAULT_COLOR,
@@ -27,10 +36,18 @@ import {
   type CaptionPresetId,
   type ColorLookId,
   type GradientOverlayId,
+  type KeyframeProperty,
   type MediaAsset,
   type NgxInstallProgressEvent,
+  type TimelineClip,
   type UpscaleCapabilities,
 } from '../../shared/types';
+import {
+  analyzeDrawableColorStats,
+  analyzeImageFileColorStats,
+  computeColorMatchPatch,
+} from '../engine/colorMatch';
+import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { detectSilenceRanges } from '../engine/silenceCut';
 import {
   CAPTION_PRESETS,
@@ -90,24 +107,106 @@ const ProSliderRow: React.FC<{
   display?: string;
   onStart?: () => void;
   onChange: (v: number) => void;
-}> = ({ label, value, min, max, step = 0.01, display, onStart, onChange }) => (
-  <div className="grid grid-cols-[80px_minmax(0,1fr)_48px] items-center gap-2 min-w-0">
-    <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap truncate">{label}</span>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onPointerDown={onStart}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="pro-slider min-w-0"
-    />
-    <span className="text-[10px] font-mono text-right text-[#F1F3F5] bg-carbon-900 border border-[var(--hairline)] rounded px-1.5 py-0.5 tabular-nums truncate">
-      {display ?? (Number.isInteger(step) ? Math.round(value) : value.toFixed(2))}
-    </span>
-  </div>
-);
+  kfClip?: TimelineClip | null;
+  kfProp?: KeyframeProperty;
+  kfPlayheadMs?: number;
+  onToggleKf?: () => void;
+  onJumpKf?: (dir: 'prev' | 'next') => void;
+}> = ({
+  label,
+  value,
+  min,
+  max,
+  step = 0.01,
+  display,
+  onStart,
+  onChange,
+  kfClip,
+  kfProp,
+  kfPlayheadMs = 0,
+  onToggleKf,
+  onJumpKf,
+}) => {
+  const kfList = kfClip && kfProp ? kfClip.keyframes?.[kfProp] : undefined;
+  const hasKfs = Boolean(kfList && kfList.length > 0);
+  const localMs = kfClip ? kfPlayheadMs - kfClip.timelineStartMs : 0;
+  const onKf = Boolean(kfClip && kfProp && getKeyframeAtTime(kfClip, kfProp, localMs, 65));
+
+  return (
+    <div
+      className={`grid ${
+        kfProp
+          ? 'grid-cols-[74px_minmax(0,1fr)_44px_auto]'
+          : 'grid-cols-[80px_minmax(0,1fr)_48px]'
+      } items-center gap-1.5 min-w-0`}
+    >
+      <span className="text-[11px] text-[#9AA0AC] whitespace-nowrap truncate">{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onPointerDown={onStart}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="pro-slider min-w-0"
+      />
+      <span className="text-[10px] font-mono text-right text-[#F1F3F5] bg-carbon-900 border border-[var(--hairline)] rounded px-1 py-0.5 tabular-nums truncate">
+        {display ?? (Number.isInteger(step) ? Math.round(value) : value.toFixed(2))}
+      </span>
+      {kfProp && onToggleKf && (
+        <div className="flex items-center gap-0.5 shrink-0">
+          {hasKfs && onJumpKf && (
+            <button
+              type="button"
+              onClick={() => onJumpKf('prev')}
+              className="w-3.5 h-5 grid place-items-center text-[#636976] hover:text-[#F1F3F5]"
+              title="Previous keyframe"
+            >
+              <ChevronLeft className="w-3 h-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleKf}
+            className={`w-4 h-4 grid place-items-center rounded transition-colors ${
+              onKf
+                ? 'text-signal-500'
+                : hasKfs
+                  ? 'text-signal-400/75 hover:text-signal-500'
+                  : 'text-[#636976] hover:text-[#F1F3F5]'
+            }`}
+            title={
+              onKf
+                ? `Remove ${label} keyframe at playhead`
+                : `Add ${label} keyframe at playhead (${kfList?.length || 0} total)`
+            }
+          >
+            <span
+              className={`block w-2 h-2 rotate-45 border transition-colors ${
+                onKf
+                  ? 'bg-signal-500 border-signal-400'
+                  : hasKfs
+                    ? 'bg-signal-500/35 border-signal-500'
+                    : 'bg-transparent border-current'
+              }`}
+            />
+          </button>
+          {hasKfs && onJumpKf && (
+            <button
+              type="button"
+              onClick={() => onJumpKf('next')}
+              className="w-3.5 h-5 grid place-items-center text-[#636976] hover:text-[#F1F3F5]"
+              title="Next keyframe"
+            >
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const LOOK_OPTIONS: Array<{ id: ColorLookId; label: string }> = [
   { id: 'none', label: 'None (Neutral)' },
@@ -155,6 +254,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     deleteSelectedClips,
     duplicateSelectedClip,
     applySilenceCutsToClip,
+    toggleKeyframeAtPlayhead,
+    clearAllClipKeyframes,
+    jumpToAdjacentKeyframe,
+    setSelectedClipsDuration,
+    autoFitAudioClipToTimeline,
     pushToast,
   } = useEditorStore();
 
@@ -162,6 +266,23 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [silenceDb, setSilenceDb] = useState(-35);
   const [minPauseMs, setMinPauseMs] = useState(550);
   const [quickCaptionText, setQuickCaptionText] = useState('New Caption');
+  const [livePlayheadMs, setLivePlayheadMs] = useState(() => getPlayheadMs());
+  const [durationInputSec, setDurationInputSec] = useState('3.00');
+  const [durationRipple, setDurationRipple] = useState(false);
+  const [colorMatchStrength, setColorMatchStrength] = useState(0.85);
+  const [matchedSwatches, setMatchedSwatches] = useState<string[]>([]);
+  const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let lastUi = 0;
+    return subscribePlayhead((ms) => {
+      const now = performance.now();
+      if (now - lastUi > 75) {
+        lastUi = now;
+        setLivePlayheadMs(ms);
+      }
+    });
+  }, []);
 
   // Standalone NVIDIA NGX AI Upscale & Remaster + Built-in Studio Sharp state
   const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
@@ -246,6 +367,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const clip = primaryClip;
   const asset = clip?.assetId ? assets.find((a) => a.id === clip.assetId) ?? null : null;
   const audioFx = audioClip?.audioFx ?? DEFAULT_AUDIO_FX;
+  const evalVisualTransform = visualClip ? evaluateClipTransform(visualClip, livePlayheadMs) : null;
+  const evalAudioVol = audioClip ? evaluateClipVolume(audioClip, livePlayheadMs) : 1;
+
+  useEffect(() => {
+    if (clip) {
+      setDurationInputSec((clip.durationMs / 1000).toFixed(2));
+    }
+  }, [clip?.id, clip?.durationMs]);
 
   const multiLabel =
     selectedTextCount === selectedClips.length
@@ -385,18 +514,29 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
             {visualClip && (
               <>
                 <Accordion
-                  title="Transform"
+                  title="Transform & Keyframes"
                   rightSlot={
-                    <button
-                      onClick={() => {
-                        commitHistorySnapshot();
-                        updateSelectedTransform(DEFAULT_TRANSFORM);
-                      }}
-                      className="text-[10px] text-[#636976] hover:text-signal-500 flex items-center gap-1"
-                      title="Reset transform"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {hasAnyKeyframes(visualClip) && (
+                        <button
+                          onClick={() => clearAllClipKeyframes(visualClip.id)}
+                          className="px-1.5 py-0.5 rounded bg-signal-500/15 text-signal-500 hover:bg-signal-500/25 text-[9px] font-mono font-bold"
+                          title="Clear all animation keyframes on this clip"
+                        >
+                          Clear KFs
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          commitHistorySnapshot();
+                          updateSelectedTransform(DEFAULT_TRANSFORM);
+                        }}
+                        className="text-[10px] text-[#636976] hover:text-signal-500 flex items-center gap-1"
+                        title="Reset transform"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    </div>
                   }
                 >
                   <div className="grid grid-cols-4 gap-1">
@@ -448,53 +588,78 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
 
                   <ProSliderRow
                     label="Scale"
-                    value={visualClip.transform.scale}
+                    value={evalVisualTransform?.scale ?? visualClip.transform.scale}
                     min={0.2}
                     max={2.5}
                     step={0.02}
-                    display={`${Math.round(visualClip.transform.scale * 100)}%`}
+                    display={`${Math.round((evalVisualTransform?.scale ?? visualClip.transform.scale) * 100)}%`}
                     onStart={commitHistorySnapshot}
                     onChange={(scale) => updateSelectedTransform({ scale })}
+                    kfClip={visualClip}
+                    kfProp="scale"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'scale')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(visualClip.id, 'scale', dir)}
                   />
                   <ProSliderRow
-                    label="Position X"
-                    value={visualClip.transform.x}
+                    label="Pos X"
+                    value={evalVisualTransform?.x ?? visualClip.transform.x}
                     min={-1}
                     max={1}
                     step={0.01}
-                    display={`${Math.round(visualClip.transform.x * 100)}`}
+                    display={`${Math.round((evalVisualTransform?.x ?? visualClip.transform.x) * 100)}`}
                     onStart={commitHistorySnapshot}
                     onChange={(x) => updateSelectedTransform({ x })}
+                    kfClip={visualClip}
+                    kfProp="x"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'x')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(visualClip.id, 'x', dir)}
                   />
                   <ProSliderRow
-                    label="Position Y"
-                    value={visualClip.transform.y}
+                    label="Pos Y"
+                    value={evalVisualTransform?.y ?? visualClip.transform.y}
                     min={-1}
                     max={1}
                     step={0.01}
-                    display={`${Math.round(visualClip.transform.y * 100)}`}
+                    display={`${Math.round((evalVisualTransform?.y ?? visualClip.transform.y) * 100)}`}
                     onStart={commitHistorySnapshot}
                     onChange={(y) => updateSelectedTransform({ y })}
+                    kfClip={visualClip}
+                    kfProp="y"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'y')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(visualClip.id, 'y', dir)}
                   />
                   <ProSliderRow
                     label="Rotation"
-                    value={visualClip.transform.rotation}
+                    value={evalVisualTransform?.rotation ?? visualClip.transform.rotation}
                     min={-180}
                     max={180}
                     step={1}
-                    display={`${Math.round(visualClip.transform.rotation)}°`}
+                    display={`${Math.round(evalVisualTransform?.rotation ?? visualClip.transform.rotation)}°`}
                     onStart={commitHistorySnapshot}
                     onChange={(rotation) => updateSelectedTransform({ rotation })}
+                    kfClip={visualClip}
+                    kfProp="rotation"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'rotation')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(visualClip.id, 'rotation', dir)}
                   />
                   <ProSliderRow
                     label="Opacity"
-                    value={visualClip.transform.opacity}
+                    value={evalVisualTransform?.opacity ?? visualClip.transform.opacity}
                     min={0.05}
                     max={1}
                     step={0.02}
-                    display={`${Math.round(visualClip.transform.opacity * 100)}%`}
+                    display={`${Math.round((evalVisualTransform?.opacity ?? visualClip.transform.opacity) * 100)}%`}
                     onStart={commitHistorySnapshot}
                     onChange={(opacity) => updateSelectedTransform({ opacity })}
+                    kfClip={visualClip}
+                    kfProp="opacity"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'opacity')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(visualClip.id, 'opacity', dir)}
                   />
                   <ProSliderRow
                     label="Corner Radius"
@@ -552,6 +717,84 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 </Accordion>
               </>
             )}
+
+            {/* Exact Duration Control (single or batch selected clips) */}
+            <Accordion
+              title={isMulti ? `Exact Duration (${selectedClips.length} clips)` : 'Exact Duration'}
+              defaultOpen={clip.kind === 'image' || clip.kind === 'text'}
+              rightSlot={
+                <span className="text-[10px] font-mono text-[#636976] tabular-nums">
+                  {(clip.durationMs / 1000).toFixed(2)}s
+                </span>
+              }
+            >
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1 min-w-0">
+                  <Clock className="w-3 h-3 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="number"
+                    min={0.2}
+                    max={600}
+                    step={0.1}
+                    value={durationInputSec}
+                    onChange={(e) => setDurationInputSec(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const sec = parseFloat(durationInputSec);
+                        if (Number.isFinite(sec) && sec >= 0.15) {
+                          setSelectedClipsDuration(sec * 1000, durationRipple);
+                        }
+                      }
+                    }}
+                    className="w-full h-7 pl-6 pr-6 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] font-mono text-[#F1F3F5] outline-none tabular-nums"
+                  />
+                  <span className="text-[10px] font-mono text-[#636976] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none">
+                    s
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sec = parseFloat(durationInputSec);
+                    if (Number.isFinite(sec) && sec >= 0.15) {
+                      setSelectedClipsDuration(sec * 1000, durationRipple);
+                    }
+                  }}
+                  className="h-7 px-2.5 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-[10px] font-bold shrink-0"
+                >
+                  Apply
+                </button>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[0.5, 1, 2, 3, 5].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      setDurationInputSec(sec.toFixed(2));
+                      setSelectedClipsDuration(sec * 1000, durationRipple);
+                    }}
+                    className={`h-6 rounded text-[10px] font-mono border ${
+                      Math.abs(clip.durationMs / 1000 - sec) < 0.04
+                        ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center justify-between cursor-pointer">
+                <span className="text-[10px] text-[#9AA0AC]">Ripple shift following clips</span>
+                <button
+                  type="button"
+                  onClick={() => setDurationRipple(!durationRipple)}
+                  className={`pro-switch ${durationRipple ? 'is-on' : ''}`}
+                >
+                  <span className="pro-switch-thumb" />
+                </button>
+              </label>
+            </Accordion>
 
             {audioClip && (
               <Accordion title="Speed & Fades">
@@ -1183,6 +1426,94 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 </button>
               </Accordion>
 
+              {/* AI Color Palette — 100% Local Color Match from Reference Still */}
+              <Accordion title="AI Color Palette (Match)" defaultOpen={false}>
+                <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
+                  Pick any movie still or reference image to auto-match exposure, contrast, warmth &amp; saturation locally (1:1 export parity).
+                </p>
+                <input
+                  ref={colorMatchInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file || !visualClip) return;
+                    const refStats = await analyzeImageFileColorStats(file);
+                    if (!refStats) {
+                      pushToast('Could not analyze reference image', 'error');
+                      return;
+                    }
+                    // Analyze current clip's thumbnail (or fallback neutral baseline)
+                    const clipAsset = visualClip.assetId
+                      ? assets.find((a) => a.id === visualClip.assetId)
+                      : null;
+                    let clipStats = null;
+                    const thumbSrc = clipAsset?.thumbnailDataUrl || (clipAsset?.kind === 'image' ? clipAsset.mediaUrl : null);
+                    if (thumbSrc) {
+                      try {
+                        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                          const el = new Image();
+                          el.crossOrigin = 'anonymous';
+                          el.onload = () => resolve(el);
+                          el.onerror = () => reject(new Error('thumb load failed'));
+                          el.src = thumbSrc;
+                        });
+                        clipStats = analyzeDrawableColorStats(img);
+                      } catch {
+                        clipStats = null;
+                      }
+                    }
+                    const baseStats = clipStats || {
+                      meanLuma: 0.45,
+                      stdLuma: 0.2,
+                      meanSat: 0.3,
+                      warmBias: 0,
+                      tintBias: 0,
+                      swatches: [],
+                    };
+                    const patch = computeColorMatchPatch(baseStats, refStats, colorMatchStrength);
+                    commitHistorySnapshot();
+                    updateSelectedColor(patch);
+                    setMatchedSwatches(refStats.swatches);
+                    pushToast(`Matched palette from ${file.name}`, 'success');
+                  }}
+                />
+                <ProSliderRow
+                  label="Strength"
+                  value={colorMatchStrength}
+                  min={0.15}
+                  max={1}
+                  step={0.05}
+                  display={`${Math.round(colorMatchStrength * 100)}%`}
+                  onChange={setColorMatchStrength}
+                />
+                <button
+                  type="button"
+                  onClick={() => colorMatchInputRef.current?.click()}
+                  className="w-full h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/60 text-[11px] font-semibold text-[#F1F3F5] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5 text-signal-500" />
+                  <span>Match Reference Image</span>
+                </button>
+                {matchedSwatches.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[9px] font-mono uppercase text-[#636976]">Extracted Palette</div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {matchedSwatches.map((hex, i) => (
+                        <div
+                          key={`${hex}-${i}`}
+                          className="h-5 rounded border border-black/25"
+                          style={{ backgroundColor: hex }}
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </Accordion>
+
               <Accordion title="Basic Correction">
                 <ProSliderRow
                   label="Exposure"
@@ -1312,13 +1643,18 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 >
                   <ProSliderRow
                     label="Volume"
-                    value={audioClip.volume}
+                    value={evalAudioVol}
                     min={0}
                     max={2}
                     step={0.05}
-                    display={`${Math.round(audioClip.volume * 100)}%`}
+                    display={`${Math.round(evalAudioVol * 100)}%`}
                     onStart={commitHistorySnapshot}
                     onChange={(volume) => updateSelectedClips({ volume }, false)}
+                    kfClip={audioClip}
+                    kfProp="volume"
+                    kfPlayheadMs={livePlayheadMs}
+                    onToggleKf={() => toggleKeyframeAtPlayhead(audioClip.id, 'volume')}
+                    onJumpKf={(dir) => jumpToAdjacentKeyframe(audioClip.id, 'volume', dir)}
                   />
                   <ProSliderRow
                     label="Stereo Pan"
@@ -1356,6 +1692,29 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onStart={commitHistorySnapshot}
                     onChange={(fadeOutMs) => updateSelectedClips({ fadeOutMs }, false)}
                   />
+                  {audioClip.kind === 'audio' && (
+                    <div className="pt-1 space-y-1">
+                      <div className="text-[10px] font-semibold text-[#9AA0AC]">Audio Stretch / Fit to Timeline</div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => autoFitAudioClipToTimeline(audioClip.id, 'trim_loop')}
+                          className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-semibold text-[#F1F3F5]"
+                          title="Trim or seamlessly loop music track to end right on the last visual frame with smooth fade-out"
+                        >
+                          Trim / Loop Fit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => autoFitAudioClipToTimeline(audioClip.id, 'stretch')}
+                          className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-semibold text-signal-500"
+                          title="Gently time-stretch tempo (0.5×–2×) so track lands cleanly on the timeline end"
+                        >
+                          Stretch to Fit
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   {audioClip.kind === 'video' && (
                     <button
                       onClick={() => extractAudioFromClips()}

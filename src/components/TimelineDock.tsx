@@ -13,6 +13,7 @@ import {
   Maximize2,
   Minus,
   MousePointer2,
+  MoveHorizontal,
   Plus,
   Redo2,
   Scissors,
@@ -27,6 +28,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { getAllKeyframeTimes } from '../../shared/keyframes';
 import type { MediaAsset, TimelineClip, Track } from '../../shared/types';
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { useEditorStore } from '../store/editorStore';
@@ -47,7 +49,7 @@ function zoomSliderToPx(t: number): number {
   return ZOOM_MIN_PX * Math.pow(ZOOM_MAX_PX / ZOOM_MIN_PX, clamped);
 }
 
-type DragMode = 'move' | 'trim-left' | 'trim-right' | 'fade-in' | 'fade-out';
+type DragMode = 'move' | 'trim-left' | 'trim-right' | 'fade-in' | 'fade-out' | 'slip' | 'slide';
 
 interface ActiveClipDrag {
   clipId: string;
@@ -56,6 +58,8 @@ interface ActiveClipDrag {
   startClientY: number;
   origStartMs: number;
   origDurMs: number;
+  origSourceStartMs: number;
+  origSpeed: number;
   origTrackIdx: number;
   origFadeInMs: number;
   origFadeOutMs: number;
@@ -190,6 +194,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     moveClipsBatch,
     trimClipLeft,
     trimClipRight,
+    slipClipSource,
+    slideClipBetweenNeighbors,
     updateClip,
     commitHistorySnapshot,
     splitAtPlayhead,
@@ -418,8 +424,14 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       return;
     }
 
+    // Slip (Y tool or Alt+Drag) & Slide (Shift+Slip or Shift+Alt+Drag)
+    let resolvedMode: DragMode = mode;
+    if (mode === 'move' && (activeTool === 'slip' || e.altKey)) {
+      resolvedMode = e.shiftKey ? 'slide' : 'slip';
+    }
+
     // Ctrl/Cmd+Click toggles individual clip; Shift+Click range-selects from anchor
-    if (mode === 'move') {
+    if (resolvedMode === 'move') {
       if (e.ctrlKey || e.metaKey) {
         selectClip(clip.id, 'toggle');
         return;
@@ -432,7 +444,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
 
     const stNow = useEditorStore.getState();
     const alreadyInMulti =
-      mode === 'move' &&
+      resolvedMode === 'move' &&
       stNow.selectedClipIds.length > 1 &&
       stNow.selectedClipIds.includes(clip.id);
 
@@ -444,7 +456,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     const lockedTrackIds = new Set(stAfter.tracks.filter((t) => t.locked).map((t) => t.id));
     const trackIdxMap = new Map(stAfter.tracks.map((t, idx) => [t.id, idx]));
     const activeGroupIds =
-      mode === 'move' && stAfter.selectedClipIds.length > 1 && stAfter.selectedClipIds.includes(clip.id)
+      resolvedMode === 'move' && stAfter.selectedClipIds.length > 1 && stAfter.selectedClipIds.includes(clip.id)
         ? stAfter.selectedClipIds
         : [clip.id];
     const groupItems = stAfter.clips
@@ -460,11 +472,13 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
 
     dragRef.current = {
       clipId: clip.id,
-      mode,
+      mode: resolvedMode,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origStartMs: clip.timelineStartMs,
       origDurMs: clip.durationMs,
+      origSourceStartMs: clip.sourceStartMs,
+      origSpeed: clip.speed,
       origTrackIdx: trackIdx,
       origFadeInMs: clip.fadeInMs,
       origFadeOutMs: clip.fadeOutMs,
@@ -522,6 +536,13 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       } else if (d.mode === 'fade-out') {
         const nextFade = Math.max(0, Math.min(d.origDurMs * 0.5, Math.round(d.origFadeOutMs - dxMs)));
         updateClip(d.clipId, { fadeOutMs: nextFade }, false);
+      } else if (d.mode === 'slip') {
+        // Dragging right shifts source earlier (like pulling film reel under a fixed window)
+        const nextSrcStart = d.origSourceStartMs - dxMs * d.origSpeed;
+        slipClipSource(d.clipId, nextSrcStart, false);
+      } else if (d.mode === 'slide') {
+        const snapped = snapMsFresh(Math.max(0, d.origStartMs + dxMs), ignoreSet);
+        slideClipBetweenNeighbors(d.clipId, snapped, false);
       }
     };
 
@@ -685,6 +706,19 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               <Scissors className="w-3 h-3" />
               <span className="hidden sm:inline">Blade</span>
               <span className="text-[9px] font-mono opacity-75">B</span>
+            </button>
+            <button
+              onClick={() => setActiveTool(activeTool === 'slip' ? 'select' : 'slip')}
+              className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
+                activeTool === 'slip'
+                  ? 'bg-signal-500 text-[#0C0D0F] font-bold shadow-sm'
+                  : 'text-[#636976] hover:text-[#9AA0AC]'
+              }`}
+              title="Slip / Slide Tool (Y) — Drag clip to slip source in/out; hold Shift to slide between neighbors"
+            >
+              <MoveHorizontal className="w-3 h-3" />
+              <span className="hidden md:inline">Slip</span>
+              <span className="text-[9px] font-mono opacity-75">Y</span>
             </button>
           </div>
 
@@ -1204,6 +1238,34 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                 />
                               </>
                             )}
+
+                            {/* Keyframe Diamonds along bottom edge of clip */}
+                            {(() => {
+                              const kfTimes = getAllKeyframeTimes(clip);
+                              if (kfTimes.length === 0) return null;
+                              return (
+                                <div className="absolute inset-x-0 bottom-0.5 h-2.5 pointer-events-none z-20">
+                                  {kfTimes.map((localMs) => {
+                                    const kx = (localMs / 1000) * pxPerSec;
+                                    if (kx < 2 || kx > widthPx - 2) return null;
+                                    return (
+                                      <button
+                                        key={localMs}
+                                        type="button"
+                                        onPointerDown={(ev) => {
+                                          ev.stopPropagation();
+                                          selectClip(clip.id, 'replace');
+                                          setPlayheadMs(clip.timelineStartMs + localMs);
+                                        }}
+                                        style={{ left: kx - 4 }}
+                                        className="pointer-events-auto absolute bottom-0 w-2 h-2 rotate-45 bg-signal-400 border border-[#0C0D0F] hover:scale-125 transition-transform shadow"
+                                        title={`Keyframe at ${(localMs / 1000).toFixed(2)}s (click to jump)`}
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              );
+                            })()}
 
                             {/* Left & Right Edge Trim Handles */}
                             {activeTool === 'select' && (

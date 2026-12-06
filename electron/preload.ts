@@ -16,6 +16,7 @@ const api: ShutDaCutBridge = {
   createPreviewProxy: (filePath: string) => ipcRenderer.invoke('sdc:create-proxy', filePath),
   detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
   transcribeGroq: (req) => ipcRenderer.invoke('sdc:transcribe-groq', req),
+  translateCaptionsGroq: (req) => ipcRenderer.invoke('sdc:translate-groq', req),
   getGroqKey: () => ipcRenderer.invoke('sdc:get-groq-key'),
   saveGroqKey: (key) => ipcRenderer.invoke('sdc:save-groq-key', key),
   exportSrtFile: (srtContent, defaultName) =>

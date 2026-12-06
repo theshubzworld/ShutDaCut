@@ -82,21 +82,25 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 ## 🧰 Features
 
-### 🎬 60fps Multi-Track Timeline & Pro Multi-Select
+### 🎬 60fps Multi-Track Timeline, Keyframing & Pro Multi-Select
 - **5 Dedicated Tracks:** `V2 Overlay`, `V1 Main`, `T1 Captions & Titles`, `A1 Voice`, and `A2 Music` with live waveforms and a zero-rerender `playheadClock` engine.
-- **Marquee & Multi-Clip Workflow:** `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, and batch Inspector styling.
-- **Premiere Pack 1 Editing:** Blade (`B`/`C`), Ripple Trim (`Q`/`W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame (2s), Monitor Snapshot PNG, smooth logarithmic zoom, and Auto-Scroll Follow Playhead.
+- **Full Keyframing (Preview + FFmpeg Export Parity):** Animate `Scale`, `Pos X`, `Pos Y`, `Rotation`, `Opacity`, and `Volume` with Inspector diamond toggles, prev/next keyframe jump, auto-keyframing on slider drag, and clickable golden timeline diamonds (`◆`).
+- **Marquee & Multi-Clip Workflow:** `Ctrl+Click` toggle, `Shift+Click` range, drag marquee rubber-band box, 1-click track select-all, locked group drag, Exact Duration control (with optional ripple shift), and batch Inspector styling.
+- **Premiere Editing Tools:** Select (`V`), Blade (`B`/`C`), **Slip / Slide (`Y` or `Alt+Drag` / `Shift+Y`)**, Ripple Trim (`Q`/`W`), Copy/Cut/Paste at playhead, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), FFmpeg Freeze Frame (2s), Monitor Snapshot PNG, smooth logarithmic zoom, and Auto-Scroll Follow Playhead.
 
-### 🎨 1:1 WYSIWYG Color Grading, Washes & Split-Wipe Compare
+### 🎨 1:1 WYSIWYG Color Grading, AI Color Palette & Split-Wipe Compare
+- **AI Color Palette (100% Local Match):** Pick any movie still or reference image to extract a 5-swatch palette and auto-match exposure, contrast, warmth, tint & saturation locally with 1:1 export parity.
 - **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
 - **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
 
-### 🎙️ Live WebAudio Mixing & Cut Da Silence
-- **Real-Time Audio Chain:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, and a zero-rerender Stereo VU Meter.
+### 🎙️ Live WebAudio Mixing, Auto-Fit Music & Cut Da Silence
+- **Real-Time Audio Chain:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, keyframed Volume automation, and a zero-rerender Stereo VU Meter.
+- **Audio Stretch / Auto-Fit Music:** 1-click `Trim / Loop Fit` or `Stretch to Fit` snaps BGM tracks (`A2`) cleanly to the final visual frame with a smooth fade-out.
 - **Cut Da Silence:** Local WebAudio dead-air detector strips pauses out of talking-head clips in one click.
 
-### 💬 Groq Whisper Word-Synced Captions & Karaoke
+### 💬 Groq Whisper Captions, Karaoke & AI Translation
 - **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
+- **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (`llama-3.3-70b-versatile`) while preserving exact cue timings and remapping karaoke words.
 - **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
 
 ### ⚡ Hardware NVENC Export & Social Aspect Ratios

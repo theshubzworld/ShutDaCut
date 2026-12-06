@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
 import type {
   AiUpscaleRequest,
   ClipColor,
@@ -355,7 +356,8 @@ export async function runProjectExport(
   const anySoloAudio = project.tracks.some((t) => t.type !== 'text' && t.solo);
   const audioClips = activeClips.filter((c) => {
     const tInfo = trackMap.get(c.trackId);
-    if (!tInfo || tInfo.track.muted || c.muted || c.volume <= 0.001) return false;
+    const hasVolKf = Boolean(c.keyframes?.volume?.some((p) => p.value > 0.001));
+    if (!tInfo || tInfo.track.muted || c.muted || (c.volume <= 0.001 && !hasVolKf)) return false;
     if (anySoloAudio && !tInfo.track.solo) return false;
     if (!c.assetId) return false;
     const asset = assetMap.get(c.assetId);
@@ -438,13 +440,21 @@ export async function runProjectExport(
   visualInputs.forEach(({ clip, inputIdx, gradInputIdx }, idx) => {
     const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
     const srcDur = ((clip.durationMs * clip.speed) / 1000).toFixed(3);
-    const tlStart = (clip.timelineStartMs / 1000).toFixed(3);
+    const tlStartNum = clip.timelineStartMs / 1000;
+    const tlStart = tlStartNum.toFixed(3);
     const tlEnd = ((clip.timelineStartMs + clip.durationMs) / 1000).toFixed(3);
 
-    const targetW = Math.max(2, Math.round((outW * clip.transform.scale) / 2) * 2);
-    const targetH = Math.max(2, Math.round((outH * clip.transform.scale) / 2) * 2);
-    const scaleExpr =
-      clip.transform.fit === 'cover'
+    const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1);
+    const maxScale = hasScaleKf
+      ? Math.max(clip.transform.scale, ...clip.keyframes!.scale!.map((p) => p.value))
+      : clip.transform.scale;
+    const targetW = Math.max(2, Math.round((outW * (hasScaleKf ? 1 : clip.transform.scale)) / 2) * 2);
+    const targetH = Math.max(2, Math.round((outH * (hasScaleKf ? 1 : clip.transform.scale)) / 2) * 2);
+    const scaleExpr = hasScaleKf
+      ? clip.transform.fit === 'cover'
+        ? `scale=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)}:force_original_aspect_ratio=increase,crop=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)},scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':eval=frame`
+        : `scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, tlStartNum, clip.transform.scale)})/2)*2)':force_original_aspect_ratio=decrease:eval=frame`
+      : clip.transform.fit === 'cover'
         ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`
         : `scale=${targetW}:${targetH}:force_original_aspect_ratio=decrease`;
 
@@ -475,11 +485,29 @@ export async function runProjectExport(
     preChain.push('format=rgba');
 
     const postChain: string[] = [];
-    if (Math.abs(clip.transform.rotation) > 0.1) {
+    const rotKfExpr =
+      clip.keyframes?.rotation && clip.keyframes.rotation.length > 0
+        ? buildFfmpegKeyframeExpr(clip.keyframes.rotation, tlStartNum, clip.transform.rotation, (deg) => (deg * Math.PI) / 180)
+        : null;
+    if (rotKfExpr) {
+      postChain.push(`rotate='${rotKfExpr}':c=none:ow=rotw(0):oh=roth(0)`);
+    } else if (Math.abs(clip.transform.rotation) > 0.1) {
       const rad = ((clip.transform.rotation * Math.PI) / 180).toFixed(5);
       postChain.push(`rotate=${rad}:c=none:ow=rotw(${rad}):oh=roth(${rad})`);
     }
-    if (clip.transform.opacity < 0.99) {
+    const opKfExpr =
+      clip.keyframes?.opacity && clip.keyframes.opacity.length > 1
+        ? buildFfmpegKeyframeExpr(
+            clip.keyframes.opacity,
+            tlStartNum,
+            clip.transform.opacity,
+            (v) => Math.max(0.02, Math.min(1, v)),
+            'T'
+          )
+        : null;
+    if (opKfExpr) {
+      postChain.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(${opKfExpr})'`);
+    } else if (clip.transform.opacity < 0.99) {
       postChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
     }
     if (clip.fadeInMs > 30) {
@@ -495,8 +523,10 @@ export async function runProjectExport(
       const preLabel = `vcpre${idx}`;
       const gradLabel = `vg${idx}`;
       filterParts.push(`[${inputIdx}:v]${preChain.join(',')}[${preLabel}]`);
+      const gradW = Math.max(targetW, Math.round((outW * maxScale) / 2) * 2);
+      const gradH = Math.max(targetH, Math.round((outH * maxScale) / 2) * 2);
       filterParts.push(
-        `[${gradInputIdx}:v]scale=${targetW}:${targetH}:flags=bilinear,format=rgba[${gradLabel}]`
+        `[${gradInputIdx}:v]scale=${gradW}:${gradH}:flags=bilinear,format=rgba[${gradLabel}]`
       );
       if (postChain.length > 0) {
         filterParts.push(
@@ -512,11 +542,19 @@ export async function runProjectExport(
       filterParts.push(`[${inputIdx}:v]${fullChain.join(',')}[${clipLabel}]`);
     }
 
-    const ox = Math.round(clip.transform.x * (outW / 2));
-    const oy = Math.round(clip.transform.y * (outH / 2));
+    const xKfExpr =
+      clip.keyframes?.x && clip.keyframes.x.length > 0
+        ? buildFfmpegKeyframeExpr(clip.keyframes.x, tlStartNum, clip.transform.x, (v) => v * (outW / 2))
+        : null;
+    const yKfExpr =
+      clip.keyframes?.y && clip.keyframes.y.length > 0
+        ? buildFfmpegKeyframeExpr(clip.keyframes.y, tlStartNum, clip.transform.y, (v) => v * (outH / 2))
+        : null;
+    const oxExpr = xKfExpr ? `'(W-w)/2+(${xKfExpr})'` : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})`;
+    const oyExpr = yKfExpr ? `'(H-h)/2+(${yKfExpr})'` : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})`;
     const nextBase = `vb${idx}`;
     filterParts.push(
-      `[${currentVideoLabel}][${clipLabel}]overlay=x=(W-w)/2+(${ox}):y=(H-h)/2+(${oy}):eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
+      `[${currentVideoLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:enable='between(t,${tlStart},${tlEnd})'[${nextBase}]`
     );
     currentVideoLabel = nextBase;
   });
@@ -578,9 +616,17 @@ export async function runProjectExport(
         const outStart = ((clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
         aChain.push(`afade=t=out:st=${outStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}`);
       }
-      const vol =
-        config.audioDuckMusic && clip.trackId === 'track-a2' ? clip.volume * 0.42 : clip.volume;
-      aChain.push(`volume=${vol.toFixed(3)}`);
+      const duckScale = config.audioDuckMusic && clip.trackId === 'track-a2' ? 0.42 : 1;
+      const volKfExpr =
+        clip.keyframes?.volume && clip.keyframes.volume.length > 1
+          ? buildFfmpegKeyframeExpr(clip.keyframes.volume, 0, clip.volume, (v) => Math.max(0, v * duckScale))
+          : null;
+      if (volKfExpr) {
+        aChain.push(`volume='${volKfExpr}':eval=frame`);
+      } else {
+        const vol = clip.volume * duckScale;
+        aChain.push(`volume=${vol.toFixed(3)}`);
+      }
       aChain.push('aresample=44100');
       if (delayMs > 0) {
         aChain.push(`adelay=${delayMs}|${delayMs}`);

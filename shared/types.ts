@@ -2,7 +2,18 @@ export type AspectRatioId = '9:16' | '16:9' | '1:1' | '4:5';
 export type MediaKind = 'video' | 'audio' | 'image';
 export type TrackType = 'video' | 'text' | 'audio';
 export type WorkspaceMode = 'edit' | 'script';
-export type TimelineTool = 'select' | 'blade';
+export type TimelineTool = 'select' | 'blade' | 'slip';
+export type KeyframeProperty = 'scale' | 'x' | 'y' | 'rotation' | 'opacity' | 'volume';
+export type KeyframeEasing = 'linear' | 'easeInOut';
+
+export interface KeyframePoint {
+  id: string;
+  timeMs: number; // local offset from clip.timelineStartMs (0..clip.durationMs)
+  value: number;
+  easing?: KeyframeEasing;
+}
+
+export type ClipKeyframes = Partial<Record<KeyframeProperty, KeyframePoint[]>>;
 export type CaptionPresetId = 'hormozi' | 'karaoke' | 'minimal' | 'neon' | 'cinema';
 export type ColorLookId =
   | 'none'
@@ -144,6 +155,7 @@ export interface TimelineClip {
   audioFx: ClipAudioFx;
   transform: ClipTransform;
   color: ClipColor;
+  keyframes?: ClipKeyframes;
   textStyle?: ClipTextStyle;
 }
 
@@ -184,6 +196,19 @@ export interface GroqTranscribeResult {
   words: GroqTranscribeWord[];
   fullText?: string;
   language?: string;
+  elapsedMs?: number;
+  error?: string;
+}
+
+export interface GroqTranslateRequest {
+  lines: Array<{ id: string; text: string }>;
+  targetLanguage: string;
+  apiKey?: string;
+}
+
+export interface GroqTranslateResult {
+  ok: boolean;
+  translations: Array<{ id: string; text: string }>;
   elapsedMs?: number;
   error?: string;
 }
@@ -351,6 +376,7 @@ export interface ShutDaCutBridge {
     options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
   transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
+  translateCaptionsGroq: (req: GroqTranslateRequest) => Promise<GroqTranslateResult>;
   getGroqKey: () => Promise<string>;
   saveGroqKey: (key: string) => Promise<void>;
   exportSrtFile: (srtContent: string, defaultName: string) => Promise<string | null>;

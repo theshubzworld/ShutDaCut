@@ -3,6 +3,7 @@ import {
   Captions,
   Download,
   KeyRound,
+  Languages,
   Loader2,
   Music2,
   Plus,
@@ -29,6 +30,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
     selectedClipId,
     transcriptWords,
     setTranscriptWordsFromGroq,
+    applyTranslatedCaptions,
     buildSrtContent,
     toggleTranscriptWordDeleted,
     markAllFillerWordsDeleted,
@@ -57,6 +59,8 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
   const [groqMode, setGroqMode] = useState<'speech' | 'lyrics'>('speech');
   const [promptHint, setPromptHint] = useState('');
   const [transcribing, setTranscribing] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translateTarget, setTranslateTarget] = useState<string>('Hinglish (Romanized Hindi)');
   const [groqStatus, setGroqStatus] = useState('');
 
   useEffect(() => {
@@ -356,6 +360,74 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
               <Download className="w-3 h-3" /> SRT
             </button>
           </div>
+
+          {/* 1-Click AI Subtitle Translation (reuses saved Groq key, preserves exact T1 timestamps) */}
+          {captionClips.length > 0 && (
+            <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
+              <select
+                disabled={translating}
+                value={translateTarget}
+                onChange={(e) => setTranslateTarget(e.target.value)}
+                className="w-full min-w-0 h-6 px-1.5 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] outline-none truncate"
+                title="Target language for AI Subtitle Translation"
+              >
+                <option value="Hinglish (Romanized Hindi)">Hinglish (Roman)</option>
+                <option value="English">English</option>
+                <option value="Hindi (Devanagari)">Hindi (हिन्दी)</option>
+                <option value="Spanish">Spanish</option>
+                <option value="French">French</option>
+                <option value="German">German</option>
+                <option value="Urdu">Urdu</option>
+                <option value="Punjabi">Punjabi</option>
+                <option value="Arabic">Arabic</option>
+                <option value="Japanese">Japanese</option>
+              </select>
+              <button
+                type="button"
+                disabled={translating}
+                onClick={async () => {
+                  if (!window.shutdacut) {
+                    pushToast('AI Translate runs inside the ShutDaCut desktop app', 'info');
+                    return;
+                  }
+                  const lines = captionClips.map((c) => ({
+                    id: c.id,
+                    text: c.textStyle?.text || '',
+                  }));
+                  if (lines.length === 0) return;
+                  setTranslating(true);
+                  setGroqStatus(`Translating ${lines.length} lines → ${translateTarget}…`);
+                  try {
+                    const res = await window.shutdacut.translateCaptionsGroq({
+                      lines,
+                      targetLanguage: translateTarget,
+                      apiKey: groqKey.trim() || undefined,
+                    });
+                    if (res.ok && res.translations.length > 0) {
+                      applyTranslatedCaptions(res.translations, translateTarget);
+                      setGroqStatus(
+                        `Translated ${res.translations.length} lines in ${((res.elapsedMs || 0) / 1000).toFixed(1)}s`
+                      );
+                    } else {
+                      setGroqStatus('');
+                      pushToast(res.error || 'Translation failed', 'error');
+                    }
+                  } finally {
+                    setTranslating(false);
+                  }
+                }}
+                className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-semibold text-[#F1F3F5] flex items-center gap-1 disabled:opacity-40"
+                title="Translate all T1 captions while preserving exact timing"
+              >
+                {translating ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
+                ) : (
+                  <Languages className="w-3 h-3 text-signal-500" />
+                )}
+                <span>Translate</span>
+              </button>
+            </div>
+          )}
 
           {groqStatus && (
             <div className="px-2 py-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-signal-500 truncate">

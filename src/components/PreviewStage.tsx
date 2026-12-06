@@ -25,6 +25,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { evaluateClipVolume } from '../../shared/keyframes';
 import {
   ASPECT_RATIO_DIMENSIONS,
   DEFAULT_AUDIO_FX,
@@ -417,7 +418,8 @@ export const PreviewStage: React.FC = () => {
       chain.treble.gain.value = fx.eqTreble || 0;
       chain.panner.pan.value = Math.max(-1, Math.min(1, fx.pan || 0));
       chain.compressor.ratio.value = fx.compressor || clip.voiceEnhance ? 4 : 1;
-      chain.gain.gain.value = muted ? 0 : Math.max(0, Math.min(2, clip.volume * fadeGain));
+      const liveVol = evaluateClipVolume(clip, getPlayheadMs());
+      chain.gain.gain.value = muted ? 0 : Math.max(0, Math.min(2, liveVol * fadeGain));
     };
 
     const tick = (now: number) => {
