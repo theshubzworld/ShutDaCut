@@ -243,6 +243,83 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
   }
 }
 
+const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+
+const PREFERRED_TRANSLATE_MODELS = [
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
+  'qwen/qwen3-32b',
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+];
+
+let cachedGroqChatModels: { fetchedAt: number; models: string[] } | null = null;
+
+async function resolveGroqTranslateModels(apiKey: string): Promise<string[]> {
+  const now = Date.now();
+  if (cachedGroqChatModels && now - cachedGroqChatModels.fetchedAt < 10 * 60 * 1000) {
+    return cachedGroqChatModels.models;
+  }
+  try {
+    const resp = await fetch(GROQ_MODELS_URL, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        data?: Array<{ id?: string; active?: boolean }>;
+      };
+      const liveIds = (data.data || [])
+        .filter((m) => m.active !== false && typeof m.id === 'string')
+        .map((m) => m.id!)
+        .filter(
+          (id) =>
+            !/whisper|orpheus|guard|safeguard|tts|playai|distil-whisper|embedding/i.test(id)
+        );
+      if (liveIds.length > 0) {
+        const liveSet = new Set(liveIds);
+        const ordered: string[] = [];
+        for (const pref of PREFERRED_TRANSLATE_MODELS) {
+          if (liveSet.has(pref)) ordered.push(pref);
+        }
+        // Also prioritize any newer gpt-oss / qwen / llama chat models automatically
+        for (const id of liveIds) {
+          if (!ordered.includes(id) && /gpt-oss|qwen|llama/i.test(id)) ordered.push(id);
+        }
+        for (const id of liveIds) {
+          if (!ordered.includes(id)) ordered.push(id);
+        }
+        cachedGroqChatModels = { fetchedAt: now, models: ordered };
+        return ordered;
+      }
+    }
+  } catch {
+    // Fall back to static preference list if /models lookup fails
+  }
+  return PREFERRED_TRANSLATE_MODELS;
+}
+
+function extractTranslationJson(content: string): { translations?: Array<{ id?: string; text?: string }> } {
+  // Strip optional <think>...</think> blocks or ```json fences
+  const stripped = content
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(stripped) as { translations?: Array<{ id?: string; text?: string }> };
+  } catch {
+    const start = stripped.indexOf('{');
+    const end = stripped.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(stripped.slice(start, end + 1)) as {
+        translations?: Array<{ id?: string; text?: string }>;
+      };
+    }
+    throw new Error('Could not parse JSON translation response.');
+  }
+}
+
 export async function translateCaptionsWithGroq(
   req: GroqTranslateRequest
 ): Promise<GroqTranslateResult> {
@@ -267,57 +344,79 @@ export async function translateCaptionsWithGroq(
       lines: req.lines,
     });
 
-    const resp = await fetch(GROQ_CHAT_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        temperature: 0.15,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPayload },
-        ],
-      }),
-    });
+    const candidateModels = await resolveGroqTranslateModels(apiKey);
+    let lastError = 'No compatible Groq chat model available.';
 
-    const raw = await resp.text();
-    if (!resp.ok) {
-      return {
-        ok: false,
-        translations: [],
-        elapsedMs: Date.now() - t0,
-        error: `Groq translate error (${resp.status}): ${raw.slice(0, 180)}`,
+    for (const model of candidateModels.slice(0, 4)) {
+      const resp = await fetch(GROQ_CHAT_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.15,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPayload },
+          ],
+        }),
+      });
+
+      const raw = await resp.text();
+      if (!resp.ok) {
+        lastError = `Groq translate error (${resp.status} on ${model}): ${raw.slice(0, 200)}`;
+        if (resp.status === 401) {
+          return {
+            ok: false,
+            translations: [],
+            elapsedMs: Date.now() - t0,
+            error: 'Invalid Groq API key (401). Check your key at console.groq.com/keys.',
+          };
+        }
+        // Retry next live model on model_not_found / decommissioned / unsupported response_format
+        if (
+          resp.status === 404 ||
+          resp.status === 400 ||
+          /model_not_found|decommissioned|does not exist/i.test(raw)
+        ) {
+          cachedGroqChatModels = null;
+          continue;
+        }
+        return {
+          ok: false,
+          translations: [],
+          elapsedMs: Date.now() - t0,
+          error: lastError,
+        };
+      }
+
+      const parsed = JSON.parse(raw) as {
+        choices?: Array<{ message?: { content?: string } }>;
       };
-    }
+      const content = parsed.choices?.[0]?.message?.content || '{}';
+      const inner = extractTranslationJson(content);
+      const translations = (inner.translations || [])
+        .filter((x) => typeof x.id === 'string' && typeof x.text === 'string' && x.text.trim().length > 0)
+        .map((x) => ({ id: x.id!, text: x.text!.trim() }));
 
-    const parsed = JSON.parse(raw) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = parsed.choices?.[0]?.message?.content || '{}';
-    const inner = JSON.parse(content) as {
-      translations?: Array<{ id?: string; text?: string }>;
-    };
-    const translations = (inner.translations || [])
-      .filter((x) => typeof x.id === 'string' && typeof x.text === 'string' && x.text.trim().length > 0)
-      .map((x) => ({ id: x.id!, text: x.text!.trim() }));
-
-    if (translations.length === 0) {
-      return {
-        ok: false,
-        translations: [],
-        elapsedMs: Date.now() - t0,
-        error: 'Groq returned empty translation response.',
-      };
+      if (translations.length > 0) {
+        return {
+          ok: true,
+          translations,
+          elapsedMs: Date.now() - t0,
+        };
+      }
+      lastError = `Groq (${model}) returned empty translation response.`;
     }
 
     return {
-      ok: true,
-      translations,
+      ok: false,
+      translations: [],
       elapsedMs: Date.now() - t0,
+      error: lastError,
     };
   } catch (err) {
     return {

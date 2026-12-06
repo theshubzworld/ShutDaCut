@@ -100,7 +100,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 ### 💬 Groq Whisper Captions, Karaoke & AI Translation
 - **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
-- **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (`llama-3.3-70b-versatile`) while preserving exact cue timings and remapping karaoke words.
+- **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
 - **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
 
 ### ⚡ Hardware NVENC Export & Social Aspect Ratios
