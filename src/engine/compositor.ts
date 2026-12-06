@@ -5,8 +5,9 @@ import {
   findOutgoingTransitionTail,
   type OutgoingTransitionTail,
 } from '../../shared/transitions';
-import type { BlendModeId, ClipColor, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import type { BlendModeId, ClipColor, ClipVideoFx, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
 import { ensureCustomFontLoaded } from './fontLoader';
+import type { HoverPreviewPayload } from './hoverPreview';
 import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
 
 function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
@@ -47,6 +48,9 @@ export interface RenderFrameParams {
   beforeFrameCache?: Map<string, HTMLCanvasElement>;
   imageElements: Map<string, HTMLImageElement>;
   allowCacheUpdate?: boolean;
+  hoverPreview?: HoverPreviewPayload | null;
+  hoverMediaEl?: HTMLVideoElement | HTMLImageElement | null;
+  nowMs?: number;
 }
 
 export interface ClipOverlayRect {
@@ -123,6 +127,277 @@ function computeClipFadeAlpha(clip: TimelineClip, timeMs: number): number {
   const rem = clip.durationMs - local;
   if (clip.fadeOutMs > 20 && rem < clip.fadeOutMs) a = Math.min(a, Math.max(0, rem / clip.fadeOutMs));
   return a;
+}
+
+let grainTileCanvas: HTMLCanvasElement | null = null;
+let scanlineTileCanvas: HTMLCanvasElement | null = null;
+let fxWorkCanvas: HTMLCanvasElement | null = null;
+let adjSnapCanvas: HTMLCanvasElement | null = null;
+
+function getGrainTileCanvas(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (grainTileCanvas) return grainTileCanvas;
+  const c = document.createElement('canvas');
+  c.width = 192;
+  c.height = 192;
+  const gctx = c.getContext('2d');
+  if (gctx) {
+    const img = gctx.createImageData(192, 192);
+    const px = img.data;
+    // Fast deterministic LCG noise for organic monochrome 35mm film grain
+    let seed = 0x51a7c0de;
+    for (let i = 0; i < px.length; i += 4) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const a = (seed >>> 24) & 255;
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const b = (seed >>> 24) & 255;
+      const v = (a + b) >> 1; // triangular distribution looks like real film grain
+      px[i] = v;
+      px[i + 1] = v;
+      px[i + 2] = v;
+      px[i + 3] = 255;
+    }
+    gctx.putImageData(img, 0, 0);
+  }
+  grainTileCanvas = c;
+  return c;
+}
+
+function getScanlineTileCanvas(): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (scanlineTileCanvas) return scanlineTileCanvas;
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 4;
+  const sctx = c.getContext('2d');
+  if (sctx) {
+    sctx.clearRect(0, 0, 4, 4);
+    sctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    sctx.fillRect(0, 0, 4, 2);
+  }
+  scanlineTileCanvas = c;
+  return c;
+}
+
+function ensureScratchCanvas(ref: 'fx' | 'adj', w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  let c = ref === 'fx' ? fxWorkCanvas : adjSnapCanvas;
+  if (!c) {
+    c = document.createElement('canvas');
+    if (ref === 'fx') fxWorkCanvas = c;
+    else adjSnapCanvas = c;
+  }
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  return c;
+}
+
+/**
+ * Applies built-in creative Video FX Shaders (Dream Glow, RGB Split, VHS Retro,
+ * 35mm Film Grain, Cinema 2.39:1 Letterbox Bars) in 60fps Canvas2D with 1:1 FFmpeg parity.
+ */
+function applyCreativeVideoFxToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  videoFx: ClipVideoFx | undefined,
+  nowMs: number,
+  alphaMul = 1
+): void {
+  if (!videoFx || alphaMul <= 0.01) return;
+  const dreamGlow = Math.max(0, Math.min(1, videoFx.dreamGlow || 0));
+  const rgbSplit = Math.max(0, Math.min(1, videoFx.rgbSplit || 0));
+  const vhsRetro = Math.max(0, Math.min(1, videoFx.vhsRetro || 0));
+  const filmGrain = Math.max(0, Math.min(1, videoFx.filmGrain || 0));
+  const cinemaBars = Math.max(0, Math.min(1, videoFx.cinemaBars || 0));
+  if (dreamGlow <= 0.01 && rgbSplit <= 0.01 && vhsRetro <= 0.01 && filmGrain <= 0.01 && cinemaBars <= 0.01) {
+    return;
+  }
+
+  // Snapshot current frame once if glow / RGB split / VHS chromatic drift needs it
+  let snap: HTMLCanvasElement | null = null;
+  if (dreamGlow > 0.01 || rgbSplit > 0.01 || vhsRetro > 0.01) {
+    snap = ensureScratchCanvas('fx', width, height);
+    const sctx = snap?.getContext('2d');
+    if (snap && sctx) {
+      sctx.clearRect(0, 0, width, height);
+      sctx.drawImage(ctx.canvas, 0, 0, width, height);
+    }
+  }
+
+  // 1. Soft Dream Glow / Cinema Halation
+  if (dreamGlow > 0.01 && snap) {
+    const blurPx = Math.max(4, Math.round((8 + dreamGlow * 18) * (width / 1080)));
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(0.82, dreamGlow * 0.68 * alphaMul);
+    ctx.filter = `blur(${blurPx}px) brightness(1.16) saturate(1.22)`;
+    ctx.drawImage(snap, 0, 0, width, height);
+    ctx.filter = 'none';
+    ctx.restore();
+  }
+
+  // 2. Chromatic Aberration / RGB Split
+  const totalShiftAmt = Math.max(rgbSplit, vhsRetro * 0.38);
+  if (totalShiftAmt > 0.01 && snap) {
+    const shiftPx = Math.max(2, Math.round(totalShiftAmt * width * 0.014));
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = Math.min(0.42, (0.18 + totalShiftAmt * 0.24) * alphaMul);
+    ctx.filter = 'sepia(1) hue-rotate(-52deg) saturate(5.5)';
+    ctx.drawImage(snap, -shiftPx, 0, width, height);
+    ctx.filter = 'sepia(1) hue-rotate(175deg) saturate(5.5)';
+    ctx.drawImage(snap, shiftPx, 0, width, height);
+    ctx.filter = 'none';
+    ctx.restore();
+  }
+
+  // 3. Retro VHS Scanlines + Analog Tracking Pulse
+  if (vhsRetro > 0.01) {
+    const scanTile = getScanlineTileCanvas();
+    if (scanTile) {
+      const pat = ctx.createPattern(scanTile, 'repeat');
+      if (pat) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(0.65, vhsRetro * 0.55 * alphaMul);
+        ctx.fillStyle = pat;
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+      }
+    }
+    // Subtle rolling VHS tracking bar
+    const bandY = ((nowMs * 0.08) % (height + 40)) - 20;
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = vhsRetro * 0.14 * alphaMul;
+    ctx.fillStyle = '#d8e8ff';
+    ctx.fillRect(0, bandY, width, Math.max(3, Math.round(height * 0.012)));
+    ctx.restore();
+  }
+
+  // 4. Organic 35mm Film Grain (24fps cinema cadence)
+  if (filmGrain > 0.01) {
+    const tile = getGrainTileCanvas();
+    if (tile) {
+      const pat = ctx.createPattern(tile, 'repeat');
+      if (pat) {
+        const frameTick = Math.floor(nowMs / 42);
+        const ox = (frameTick * 67) % 192;
+        const oy = (frameTick * 113) % 192;
+        ctx.save();
+        ctx.globalCompositeOperation = 'overlay';
+        ctx.globalAlpha = Math.min(0.45, filmGrain * 0.36 * alphaMul);
+        ctx.translate(-ox, -oy);
+        ctx.fillStyle = pat;
+        ctx.fillRect(ox, oy, width + 192, height + 192);
+        ctx.restore();
+      }
+    }
+  }
+
+  // 5. Cinema 2.39:1 Letterbox Bars
+  if (cinemaBars > 0.01) {
+    const barH = Math.round(height * 0.135 * cinemaBars);
+    if (barH > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alphaMul);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, width, barH);
+      ctx.fillRect(0, height - barH, width, barH);
+      ctx.restore();
+    }
+  }
+}
+
+/**
+ * Composites an Adjustment Layer clip over every visual track rendered underneath it.
+ * Supports 3D .CUBE LUTs, Color Looks, Basic Grading, Gradient Washes, Vignette,
+ * Built-in Video FX Shaders, Opacity/Keyframes, and Fade In/Out!
+ */
+function applyAdjustmentLayer(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  clip: TimelineClip,
+  timeMs: number,
+  nowMs: number
+): void {
+  const evalT = evaluateClipTransform(clip, timeMs);
+  const fadeAlpha = computeClipFadeAlpha(clip, timeMs);
+  const adjAlpha = Math.max(0, Math.min(1, evalT.opacity * fadeAlpha));
+  if (adjAlpha <= 0.005) return;
+
+  const snap = ensureScratchCanvas('adj', width, height);
+  const sctx = snap?.getContext('2d');
+  if (!snap || !sctx) return;
+  sctx.clearRect(0, 0, width, height);
+  sctx.drawImage(ctx.canvas, 0, 0, width, height);
+
+  ctx.save();
+  ctx.globalAlpha = adjAlpha;
+  const colorFilter = cssFilterForColor(clip.color);
+  ctx.filter = colorFilter;
+
+  const parsedLut =
+    clip.color.enabled && clip.color.lutPath ? getOrRequestCubeLut(clip.color.lutPath) : null;
+  const lutCanvas = parsedLut
+    ? renderDrawableWithCubeLut(snap, 0, 0, width, height, parsedLut, clip.color.intensity ?? 1)
+    : null;
+  if (lutCanvas) {
+    ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, 0, 0, width, height);
+  } else if (colorFilter !== 'none') {
+    ctx.drawImage(snap, 0, 0, width, height);
+  }
+  ctx.filter = 'none';
+
+  if (clip.color.enabled) {
+    const k = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
+    const temp = clip.color.temperature || 0;
+    if (Math.abs(temp) > 0.02) {
+      ctx.fillStyle =
+        temp > 0
+          ? `rgba(255, 162, 64, ${(temp * 0.22).toFixed(3)})`
+          : `rgba(56, 152, 255, ${(-temp * 0.22).toFixed(3)})`;
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    const tint = clip.color.tint || 0;
+    if (Math.abs(tint) > 0.02) {
+      ctx.fillStyle =
+        tint > 0
+          ? `rgba(232, 72, 168, ${(tint * 0.16).toFixed(3)})`
+          : `rgba(48, 212, 128, ${(-tint * 0.16).toFixed(3)})`;
+      ctx.globalCompositeOperation = 'soft-light';
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    if (clip.color.look === 'teal_orange' && k > 0.02) {
+      drawGradientWash(ctx, 0, 0, width, height, 'teal_cinema', 0.34 * k);
+    }
+    if ((clip.color.fadedFilm || 0) > 0.02) {
+      ctx.fillStyle = `rgba(28, 30, 36, ${(clip.color.fadedFilm * 0.22).toFixed(3)})`;
+      ctx.globalCompositeOperation = 'lighten';
+      ctx.fillRect(0, 0, width, height);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    if (clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none') {
+      drawGradientWash(ctx, 0, 0, width, height, clip.color.gradientOverlay, clip.color.gradientOpacity ?? 0.35);
+    }
+    if ((clip.color.vignette || 0) > 0.02) {
+      const rOuter = Math.max(width, height) * 0.72;
+      const grad = ctx.createRadialGradient(width / 2, height / 2, rOuter * 0.34, width / 2, height / 2, rOuter);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.88, clip.color.vignette * 0.84).toFixed(3)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, width, height);
+    }
+  }
+  ctx.restore();
+
+  applyCreativeVideoFxToCanvas(ctx, width, height, clip.videoFx, nowMs, adjAlpha);
 }
 
 function drawGradientWash(
@@ -766,6 +1041,9 @@ export function renderCompositeFrame(params: RenderFrameParams): {
     beforeFrameCache,
     imageElements,
     allowCacheUpdate = false,
+    hoverPreview = null,
+    hoverMediaEl = null,
+    nowMs = performance.now(),
   } = params;
 
   ctx.clearRect(0, 0, width, height);
@@ -847,8 +1125,138 @@ export function renderCompositeFrame(params: RenderFrameParams): {
 
   const drawnRects = new Map<string, ClipOverlayRect>();
 
+  // Resolve transient hover preview target clip (never mutates project state or undo history!)
+  const visibleVisuals = visibleNow.filter((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment');
+  let hoverVisualTargetId: string | null = null;
+  if (hoverPreview && visibleVisuals.length > 0) {
+    const selVis = visibleVisuals.find((c) => c.id === selectedClipId) ?? null;
+    if (hoverPreview.kind === 'lut') {
+      const target =
+        (selVis && (selVis.kind === 'adjustment' || !selVis.transform.blendMode || selVis.transform.blendMode === 'normal')
+          ? selVis
+          : null) ||
+        visibleVisuals.find((c) => c.trackId === 'track-v1') ||
+        visibleVisuals[0];
+      hoverVisualTargetId = target?.id ?? null;
+    } else if (
+      hoverPreview.kind === 'look' ||
+      hoverPreview.kind === 'transition' ||
+      hoverPreview.kind === 'videoFx' ||
+      (hoverPreview.kind === 'animation' && hoverPreview.target === 'visual')
+    ) {
+      hoverVisualTargetId = selVis?.id ?? visibleVisuals[visibleVisuals.length - 1]?.id ?? null;
+    }
+  }
+
+  const visibleTexts = visibleNow.filter((c) => c.kind === 'text');
+  const hoverTextTargetId =
+    hoverPreview?.kind === 'animation' && hoverPreview.target === 'text'
+      ? (visibleTexts.find((c) => c.id === selectedClipId) ?? visibleTexts[0])?.id ?? null
+      : null;
+
+  const applyHoverVisualOverride = (
+    clip: TimelineClip
+  ): { clip: TimelineClip; effTimeMs: number; forceNoAdjacent: boolean } => {
+    if (!hoverPreview || clip.id !== hoverVisualTargetId) {
+      return { clip, effTimeMs: timeMs, forceNoAdjacent: false };
+    }
+    if (hoverPreview.kind === 'lut') {
+      return {
+        clip: {
+          ...clip,
+          color: {
+            ...clip.color,
+            enabled: true,
+            lutPath: hoverPreview.lutPath,
+            intensity: clip.color.intensity ?? 1,
+          },
+        },
+        effTimeMs: timeMs,
+        forceNoAdjacent: false,
+      };
+    }
+    if (hoverPreview.kind === 'look') {
+      return {
+        clip: {
+          ...clip,
+          color: {
+            ...clip.color,
+            enabled: true,
+            look: hoverPreview.look,
+            intensity: clip.color.intensity ?? 1,
+          },
+        },
+        effTimeMs: timeMs,
+        forceNoAdjacent: false,
+      };
+    }
+    if (hoverPreview.kind === 'transition') {
+      const dur = Math.max(250, Math.min(1400, hoverPreview.durationMs || 550));
+      const cycle = dur + 450;
+      const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % cycle);
+      return {
+        clip: {
+          ...clip,
+          fadeInMs: 0,
+          fadeOutMs: 0,
+          durationMs: Math.max(clip.durationMs, dur + 600),
+          transitionIn: { type: hoverPreview.transitionType, durationMs: dur },
+        },
+        effTimeMs: clip.timelineStartMs + elapsed,
+        forceNoAdjacent: true,
+      };
+    }
+    if (hoverPreview.kind === 'animation' && hoverPreview.target === 'visual') {
+      const anim = hoverPreview.animation;
+      if (hoverPreview.slot === 'in') {
+        const dur = Math.max(250, anim.inDurMs ?? 450);
+        const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % (dur + 450));
+        return {
+          clip: { ...clip, fadeInMs: 0, fadeOutMs: 0, animation: anim },
+          effTimeMs: clip.timelineStartMs + elapsed,
+          forceNoAdjacent: false,
+        };
+      }
+      if (hoverPreview.slot === 'out') {
+        const dur = Math.max(250, anim.outDurMs ?? 450);
+        const virtDur = dur + 450;
+        const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % virtDur);
+        return {
+          clip: { ...clip, fadeInMs: 0, fadeOutMs: 0, durationMs: virtDur, animation: anim },
+          effTimeMs: clip.timelineStartMs + elapsed,
+          forceNoAdjacent: false,
+        };
+      }
+      const virtDur = 2400;
+      const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % virtDur);
+      return {
+        clip: { ...clip, fadeInMs: 0, fadeOutMs: 0, durationMs: virtDur, animation: anim },
+        effTimeMs: clip.timelineStartMs + elapsed,
+        forceNoAdjacent: false,
+      };
+    }
+    if (hoverPreview.kind === 'videoFx') {
+      return {
+        clip: {
+          ...clip,
+          videoFx: { ...(clip.videoFx || {}), ...hoverPreview.videoFx },
+        },
+        effTimeMs: timeMs,
+        forceNoAdjacent: false,
+      };
+    }
+    return { clip, effTimeMs: timeMs, forceNoAdjacent: false };
+  };
+
   const drawVisualPass = (rawBefore: boolean) => {
     for (const clip of visibleNow) {
+      if (clip.kind === 'adjustment') {
+        if (!rawBefore) {
+          const ov = applyHoverVisualOverride(clip);
+          applyAdjustmentLayer(ctx, width, height, ov.clip, ov.effTimeMs, nowMs);
+        }
+        continue;
+      }
       if (clip.kind === 'video' && clip.assetId) {
         let source: HTMLVideoElement | HTMLCanvasElement | null = null;
         if (rawBefore && clip.originalAssetId && beforeVideoElements) {
@@ -862,33 +1270,45 @@ export function renderCompositeFrame(params: RenderFrameParams): {
           source = readyVid || frameCache.get(clip.id) || null;
         }
         if (source) {
+          const ov = rawBefore
+            ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
+            : applyHoverVisualOverride(clip);
           const r = drawVisualClip(
             ctx,
             width,
             height,
-            clip,
+            ov.clip,
             source,
-            timeMs,
+            ov.effTimeMs,
             rawBefore,
-            outgoingTailMap.get(clip.id) ?? null,
-            Boolean(findAdjacentPrevClip(clip, clips))
+            ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
+            ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
           );
+          if (!rawBefore && ov.clip.videoFx) {
+            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
+          }
           if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
       } else if (clip.kind === 'image' && clip.assetId) {
         const img = imageElements.get(clip.assetId);
         if (img && img.complete && img.naturalWidth > 0) {
+          const ov = rawBefore
+            ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
+            : applyHoverVisualOverride(clip);
           const r = drawVisualClip(
             ctx,
             width,
             height,
-            clip,
+            ov.clip,
             img,
-            timeMs,
+            ov.effTimeMs,
             rawBefore,
-            outgoingTailMap.get(clip.id) ?? null,
-            Boolean(findAdjacentPrevClip(clip, clips))
+            ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
+            ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
           );
+          if (!rawBefore && ov.clip.videoFx) {
+            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
+          }
           if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
       }
@@ -914,6 +1334,44 @@ export function renderCompositeFrame(params: RenderFrameParams): {
     drawVisualPass(false);
   }
 
+  // Transient live hover preview for FX Overlays (.mp4) and Stickers (.webm / .png / .webp)
+  if (hoverPreview && (hoverPreview.kind === 'overlay' || hoverPreview.kind === 'sticker') && hoverMediaEl) {
+    const isVid = hoverMediaEl instanceof HTMLVideoElement;
+    const sw = isVid ? hoverMediaEl.videoWidth : hoverMediaEl.naturalWidth;
+    const sh = isVid ? hoverMediaEl.videoHeight : hoverMediaEl.naturalHeight;
+    const ready = isVid ? hoverMediaEl.readyState >= 2 && sw > 0 : hoverMediaEl.complete && sw > 0;
+    if (ready && sw > 0 && sh > 0) {
+      ctx.save();
+      if (hoverPreview.kind === 'overlay') {
+        const blendOp = canvasCompositeForBlend(hoverPreview.blendMode || 'screen');
+        if (blendOp !== 'source-over') ctx.globalCompositeOperation = blendOp;
+        const srcAspect = sw / sh;
+        const dstAspect = width / height;
+        let sx = 0;
+        let sy = 0;
+        let sW = sw;
+        let sH = sh;
+        if (srcAspect > dstAspect) {
+          sW = sh * dstAspect;
+          sx = (sw - sW) / 2;
+        } else {
+          sH = sw / dstAspect;
+          sy = (sh - sH) / 2;
+        }
+        ctx.drawImage(hoverMediaEl, sx, sy, sW, sH, 0, 0, width, height);
+      } else {
+        // Sticker preview: centered at 55% contain-fit matching default stack placement
+        const maxW = width * 0.55;
+        const maxH = height * 0.55;
+        const scale = Math.min(maxW / sw, maxH / sh);
+        const dw = sw * scale;
+        const dh = sh * scale;
+        ctx.drawImage(hoverMediaEl, (width - dw) / 2, (height - dh) / 2, dw, dh);
+      }
+      ctx.restore();
+    }
+  }
+
   let selectedRect: ClipOverlayRect | null = null;
 
   for (const clip of visibleNow) {
@@ -932,7 +1390,16 @@ export function renderCompositeFrame(params: RenderFrameParams): {
       }
     }
     if (clip.kind === 'text') {
-      const rect = drawTextClip(ctx, width, height, clip, timeMs);
+      let textClipToDraw = clip;
+      let textTimeMs = timeMs;
+      if (hoverPreview?.kind === 'animation' && hoverPreview.target === 'text' && clip.id === hoverTextTargetId) {
+        const anim = hoverPreview.animation;
+        const dur = Math.max(250, anim.inDurMs ?? 350);
+        const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % (dur + 450));
+        textClipToDraw = { ...clip, fadeInMs: 0, fadeOutMs: 0, animation: anim };
+        textTimeMs = clip.timelineStartMs + elapsed;
+      }
+      const rect = drawTextClip(ctx, width, height, textClipToDraw, textTimeMs);
       if (clip.id === selectedClipId && rect) {
         selectedRect = rect;
       }

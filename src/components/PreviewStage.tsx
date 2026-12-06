@@ -36,6 +36,7 @@ import {
   type TimelineClip,
 } from '../../shared/types';
 import { renderCompositeFrame, type ClipOverlayRect } from '../engine/compositor';
+import { getHoverPreview, subscribeHoverPreview } from '../engine/hoverPreview';
 import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/playheadClock';
 import {
   getCaptionStyleLook,
@@ -171,8 +172,12 @@ export const PreviewStage: React.FC = () => {
   const audioNodesRef = useRef<Map<string, AudioChainNodes>>(new Map());
   const proxyAttemptedRef = useRef<Set<string>>(new Set());
   const snapCrossRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
+  const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
+  const hoverImageRef = useRef<HTMLImageElement | null>(null);
+  const hoverMediaActiveRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
+  const [hoverBadge, setHoverBadge] = useState<string | null>(null);
   const [decodeNotice, setDecodeNotice] = useState<{ kind: 'loading' | 'error'; text: string } | null>(null);
   const [selectedRect, setSelectedRect] = useState<ClipOverlayRect | null>(null);
   const [masterMuted, setMasterMuted] = useState(false);
@@ -197,6 +202,71 @@ export const PreviewStage: React.FC = () => {
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  // Live Hover Preview media loader (reuses 1 hidden <video> / <img> — zero timeline mutation!)
+  useEffect(() => {
+    const stopHoverMedia = () => {
+      hoverMediaActiveRef.current = null;
+      const hv = hoverVideoRef.current;
+      if (hv) {
+        hv.pause();
+        hv.removeAttribute('src');
+        hv.load();
+      }
+    };
+
+    const unsub = subscribeHoverPreview((preview) => {
+      if (!preview) {
+        setHoverBadge(null);
+        stopHoverMedia();
+        return;
+      }
+      setHoverBadge(preview.label);
+      if (preview.kind === 'overlay' || preview.kind === 'sticker') {
+        const isVideo = /\.(mp4|mov|webm|mkv|m4v|avi)$/i.test(preview.filePath || preview.mediaUrl);
+        if (isVideo) {
+          let hv = hoverVideoRef.current;
+          if (!hv) {
+            hv = document.createElement('video');
+            hv.crossOrigin = 'anonymous';
+            hv.muted = true;
+            hv.loop = true;
+            hv.playsInline = true;
+            hv.preload = 'auto';
+            hoverVideoRef.current = hv;
+          }
+          if (hv.dataset.src !== preview.mediaUrl) {
+            hv.dataset.src = preview.mediaUrl;
+            hv.src = preview.mediaUrl;
+            hv.currentTime = 0;
+            hv.load();
+          }
+          hv.play().catch(() => {});
+          hoverMediaActiveRef.current = hv;
+        } else {
+          if (hoverVideoRef.current) hoverVideoRef.current.pause();
+          let hi = hoverImageRef.current;
+          if (!hi) {
+            hi = new Image();
+            hi.crossOrigin = 'anonymous';
+            hoverImageRef.current = hi;
+          }
+          if (hi.dataset.src !== preview.mediaUrl) {
+            hi.dataset.src = preview.mediaUrl;
+            hi.src = preview.mediaUrl;
+          }
+          hoverMediaActiveRef.current = hi;
+        }
+      } else {
+        stopHoverMedia();
+      }
+    });
+
+    return () => {
+      unsub();
+      stopHoverMedia();
+    };
   }, []);
 
   // Zero-rerender timecode + scrubber DOM updates
@@ -944,6 +1014,9 @@ export const PreviewStage: React.FC = () => {
             beforeFrameCache: beforeFrameCacheRef.current,
             imageElements: imagePoolRef.current,
             allowCacheUpdate: shouldCache,
+            hoverPreview: getHoverPreview(),
+            hoverMediaEl: hoverMediaActiveRef.current,
+            nowMs: now,
           });
 
           if (!st.isPlaying && now - lastOverlaySync > 80) {
@@ -1323,6 +1396,13 @@ export const PreviewStage: React.FC = () => {
         ref={viewportBoxRef}
         className="flex-1 min-h-0 p-3 flex items-center justify-center overflow-hidden relative bg-[#08090B]"
       >
+        {hoverBadge && (
+          <div className="pointer-events-none absolute top-2.5 left-1/2 -translate-x-1/2 z-30 px-2.5 py-1 rounded-full bg-[#0C0D0F]/88 border border-signal-500/70 text-[10px] font-medium text-[#F1F3F5] shadow-lg flex items-center gap-1.5 backdrop-blur-sm">
+            <span className="w-1.5 h-1.5 rounded-full bg-signal-500 animate-pulse" />
+            <span>Preview: <strong className="text-signal-400">{hoverBadge}</strong></span>
+            <span className="text-[#9AA0AC] text-[9px]">· Click to apply</span>
+          </div>
+        )}
         <div
           className="relative flex items-center justify-center ring-1 ring-white/12 shadow-2xl shrink-0"
           style={{ width: finalW, height: finalH }}

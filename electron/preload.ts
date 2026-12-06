@@ -16,6 +16,7 @@ const api: ShutDaCutBridge = {
   createPreviewProxy: (filePath: string) => ipcRenderer.invoke('sdc:create-proxy', filePath),
   detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
   syncAudioClips: (req) => ipcRenderer.invoke('sdc:sync-audio-clips', req),
+  detectBeats: (req) => ipcRenderer.invoke('sdc:detect-beats', req),
   stabilizeVideoClip: (req) => ipcRenderer.invoke('sdc:stabilize-video', req),
   transcribeGroq: (req) => ipcRenderer.invoke('sdc:transcribe-groq', req),
   translateCaptionsGroq: (req) => ipcRenderer.invoke('sdc:translate-groq', req),

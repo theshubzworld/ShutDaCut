@@ -341,6 +341,7 @@ interface EditorState {
   removeAsset: (assetId: string) => void;
   addAssetToTimeline: (assetId: string, preferredTrackId?: string, atMs?: number) => void;
   addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number) => void;
+  addAdjustmentLayer: (atMs?: number, durationMs?: number) => void;
   selectClip: (clipId: string | null, mode?: 'replace' | 'toggle' | 'range') => void;
   selectClipIds: (clipIds: string[], append?: boolean) => void;
   selectTrackClips: (trackId: string, append?: boolean) => void;
@@ -381,6 +382,7 @@ interface EditorState {
   rippleTrimEndToPlayhead: () => void;
   extractAudioFromClips: (clipIds?: string[]) => number;
   syncSelectedClipsByAudio: () => Promise<boolean>;
+  detectBeatsOnClip: (clipId?: string, sensitivity?: number) => Promise<number>;
   swapClipAsset: (clipId: string, newAsset: MediaAsset, aiEnhancedTag: string) => void;
   placeEnhancedClipOnCompareTrack: (
     sourceClipId: string,
@@ -854,6 +856,69 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
+  addAdjustmentLayer: (atMs, durationMs) => {
+    const s = get();
+    const visualEnd = s.clips
+      .filter((c) => c.kind === 'video' || c.kind === 'image')
+      .reduce((acc, c) => Math.max(acc, c.timelineStartMs + c.durationMs), 0);
+    const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : 0;
+    const durMs =
+      durationMs !== undefined
+        ? Math.max(500, Math.round(durationMs))
+        : visualEnd > startMs + 500
+          ? visualEnd - startMs
+          : 5000;
+
+    // Place on the highest free video track above V1 (e.g. V2, or auto-spawn V3 above if V2 is occupied!)
+    const videoTracks = s.tracks.filter((t) => t.type === 'video');
+    const upperCandidates = videoTracks.filter((t) => t.id !== 'track-v1');
+    let targetTrack = upperCandidates.find(
+      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durMs)
+    );
+    let nextTracks = s.tracks;
+    if (!targetTrack) {
+      const created = createNextTrackOfType(s.tracks, 'video');
+      targetTrack = created.track;
+      nextTracks = created.tracks;
+    }
+
+    const adjCount = s.clips.filter((c) => c.kind === 'adjustment').length + 1;
+    const newClip: TimelineClip = {
+      id: makeId('adj'),
+      trackId: targetTrack.id,
+      assetId: null,
+      kind: 'adjustment',
+      name: adjCount > 1 ? `Adjustment Layer ${adjCount}` : 'Adjustment Layer',
+      timelineStartMs: startMs,
+      durationMs: durMs,
+      sourceStartMs: 0,
+      sourceDurationMs: durMs,
+      speed: 1,
+      volume: 0,
+      muted: true,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      videoFx: {},
+      transform: { ...DEFAULT_TRANSFORM, opacity: 1 },
+      color: { ...DEFAULT_COLOR, enabled: true },
+    };
+
+    set({
+      ...pushUndoSnapshot(s),
+      tracks: nextTracks,
+      clips: [...s.clips, newClip],
+      selectedClipId: newClip.id,
+      selectedClipIds: [newClip.id],
+      inspectorTab: 'color',
+    });
+    s.pushToast(
+      `Added Adjustment Layer on ${targetTrack.shortLabel} — apply any LUT, Color Grade, or Video FX to grade all clips underneath`,
+      'success'
+    );
+  },
+
   addTextClip: (text, preset = 'minimal', atMs, durationMs = 2800) => {
     const s = get();
     const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
@@ -1200,7 +1265,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       let targetStart = Math.max(0, Math.min(maxStart, Math.round(newStartMs)));
       let deltaMs = targetStart - clip.timelineStartMs;
       let nextSourceStart = clip.sourceStartMs + deltaMs * clip.speed;
-      if (clip.kind !== 'image' && clip.kind !== 'text' && nextSourceStart < 0) {
+      if (clip.kind !== 'image' && clip.kind !== 'text' && clip.kind !== 'adjustment' && nextSourceStart < 0) {
         const clampedDelta = -clip.sourceStartMs / clip.speed;
         targetStart = Math.round(clip.timelineStartMs + clampedDelta);
         nextSourceStart = 0;
@@ -1228,7 +1293,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const clip = s.clips.find((c) => c.id === clipId);
       if (!clip) return s;
       const maxMediaDur =
-        clip.kind === 'image' || clip.kind === 'text'
+        clip.kind === 'image' || clip.kind === 'text' || clip.kind === 'adjustment'
           ? 600_000
           : Math.max(35, Math.round((clip.sourceDurationMs - clip.sourceStartMs) / clip.speed));
       const clampedDur = Math.max(35, Math.min(maxMediaDur, Math.round(newDurationMs)));
@@ -1379,7 +1444,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (targetIds.size === 0) return s;
       return {
         clips: s.clips.map((c) =>
-          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment')
             ? { ...c, color: { ...c.color, ...patch } }
             : c
         ),
@@ -1405,7 +1470,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (targetIds.size === 0) return s;
       return {
         clips: s.clips.map((c) =>
-          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment')
             ? { ...c, videoFx: { ...(c.videoFx || {}), ...patch } }
             : c
         ),
@@ -1476,7 +1541,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       timelineStartMs: t,
       durationMs: rightDur,
       sourceStartMs:
-        c.kind === 'image' || c.kind === 'text'
+        c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
           ? 0
           : Math.round(c.sourceStartMs + leftDur * c.speed),
       keyframes: splitKfs.right,
@@ -1749,6 +1814,68 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       'success'
     );
     return audioClipsCreated.length;
+  },
+
+  detectBeatsOnClip: async (clipId, sensitivity = 0.55) => {
+    const s = get();
+    if (!window.shutdacut) {
+      s.pushToast('Beat Detection runs inside the ShutDaCut desktop app', 'info');
+      return 0;
+    }
+    const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+    const targetClip =
+      (clipId ? s.clips.find((c) => c.id === clipId) : null) ||
+      (s.selectedClipId ? s.clips.find((c) => c.id === s.selectedClipId) : null) ||
+      s.clips.find((c) => c.kind === 'audio' && c.assetId) ||
+      s.clips.find((c) => c.kind === 'video' && c.assetId && assetMap.get(c.assetId)?.hasAudio) ||
+      null;
+
+    if (!targetClip || !targetClip.assetId) {
+      s.pushToast('Select an audio or video clip with sound to detect beats', 'info');
+      return 0;
+    }
+    const asset = assetMap.get(targetClip.assetId);
+    if (!asset || (targetClip.kind === 'video' && !asset.hasAudio)) {
+      s.pushToast('Selected clip has no audio stream for beat detection', 'info');
+      return 0;
+    }
+
+    const res = await window.shutdacut.detectBeats({
+      filePath: asset.filePath,
+      startSec: targetClip.sourceStartMs / 1000,
+      durationSec: Math.max(0.5, (targetClip.durationMs * targetClip.speed) / 1000),
+      sensitivity,
+    });
+
+    if (!res.ok) {
+      s.pushToast(res.error || 'Beat detection failed', 'error');
+      return 0;
+    }
+    if (res.beatTimesMs.length === 0) {
+      s.pushToast('No strong musical beats detected in this clip', 'info');
+      return 0;
+    }
+
+    const cur = get();
+    // Replace previous auto-beat markers (#22C55E) while keeping all user-placed chapter markers!
+    const keptMarkers = cur.markers.filter((m) => m.color !== '#22C55E');
+    const newBeatMarkers = res.beatTimesMs
+      .map((srcOffsetMs, idx) => ({
+        id: makeId('beat'),
+        timeMs: Math.round(targetClip.timelineStartMs + srcOffsetMs / Math.max(0.1, targetClip.speed)),
+        label: `♩${idx + 1}`,
+        color: '#22C55E',
+      }))
+      .filter((m) => m.timeMs <= targetClip.timelineStartMs + targetClip.durationMs + 20);
+
+    set({
+      ...pushUndoSnapshot(cur),
+      markers: [...keptMarkers, ...newBeatMarkers].sort((a, b) => a.timeMs - b.timeMs),
+    });
+
+    const bpmStr = res.bpm > 0 ? ` (~${res.bpm} BPM)` : '';
+    s.pushToast(`Detected ${newBeatMarkers.length} beat markers${bpmStr} — clips & Blade snap to every beat!`, 'success');
+    return newBeatMarkers.length;
   },
 
   syncSelectedClipsByAudio: async () => {
@@ -2773,7 +2900,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const rawSelIds =
       s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
     const selectedVisuals = s.clips.filter(
-      (c) => rawSelIds.includes(c.id) && (c.kind === 'video' || c.kind === 'image')
+      (c) => rawSelIds.includes(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment')
     );
 
     const now = getPlayheadMs();

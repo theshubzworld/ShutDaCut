@@ -201,9 +201,274 @@ export function sampleCubeLut(
 let lutWorkCanvas: HTMLCanvasElement | null = null;
 let lutWorkCtx: CanvasRenderingContext2D | null = null;
 
+interface WebGL2LutEngine {
+  canvas: HTMLCanvasElement;
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  vao: WebGLVertexArrayObject | null;
+  srcTex: WebGLTexture;
+  lutTextures: Map<ParsedCubeLut, WebGLTexture>;
+  uImage: WebGLUniformLocation | null;
+  uLut: WebGLUniformLocation | null;
+  uSrcRect: WebGLUniformLocation | null;
+  uDomainMin: WebGLUniformLocation | null;
+  uDomainMax: WebGLUniformLocation | null;
+  uLutSize: WebGLUniformLocation | null;
+  uIntensity: WebGLUniformLocation | null;
+}
+
+let glEngine: WebGL2LutEngine | null = null;
+let glInitFailed = false;
+const MAX_CACHED_GPU_LUTS = 24;
+
+function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
+  const sh = gl.createShader(type);
+  if (!sh) return null;
+  gl.shaderSource(sh, src);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+    gl.deleteShader(sh);
+    return null;
+  }
+  return sh;
+}
+
+function getWebGL2LutEngine(): WebGL2LutEngine | null {
+  if (glInitFailed || typeof document === 'undefined') return null;
+  if (glEngine && !glEngine.gl.isContextLost()) return glEngine;
+
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', {
+    alpha: true,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    premultipliedAlpha: false,
+    powerPreference: 'high-performance',
+  });
+  if (!gl) {
+    glInitFailed = true;
+    return null;
+  }
+
+  const vsSrc = `#version 300 es
+    in vec2 aPos;
+    in vec2 aUv;
+    uniform vec4 uSrcRect;
+    out vec2 vUv;
+    void main() {
+      gl_Position = vec4(aPos, 0.0, 1.0);
+      vUv = vec2(uSrcRect.x + aUv.x * uSrcRect.z, uSrcRect.y + (1.0 - aUv.y) * uSrcRect.w);
+    }
+  `;
+
+  const fsSrc = `#version 300 es
+    precision highp float;
+    precision highp sampler3D;
+    in vec2 vUv;
+    uniform sampler2D uImage;
+    uniform sampler3D uLut;
+    uniform vec3 uDomainMin;
+    uniform vec3 uDomainMax;
+    uniform float uLutSize;
+    uniform float uIntensity;
+    out vec4 fragColor;
+    void main() {
+      vec4 c = texture(uImage, vUv);
+      vec3 normRgb = clamp((c.rgb - uDomainMin) / max(vec3(1e-5), uDomainMax - uDomainMin), 0.0, 1.0);
+      vec3 lutCoord = (normRgb * (uLutSize - 1.0) + 0.5) / uLutSize;
+      vec3 graded = texture(uLut, lutCoord).rgb;
+      fragColor = vec4(mix(c.rgb, graded, uIntensity), c.a);
+    }
+  `;
+
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    glInitFailed = true;
+    return null;
+  }
+
+  const program = gl.createProgram();
+  if (!program) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    glInitFailed = true;
+    return null;
+  }
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    glInitFailed = true;
+    return null;
+  }
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  // Triangle strip: (x, y, u, v)
+  gl.bufferData(
+    gl.ARRAY_BUFFER,
+    new Float32Array([-1, -1, 0, 0, 1, -1, 1, 0, -1, 1, 0, 1, 1, 1, 1, 1]),
+    gl.STATIC_DRAW
+  );
+  const aPos = gl.getAttribLocation(program, 'aPos');
+  const aUv = gl.getAttribLocation(program, 'aUv');
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0);
+  gl.enableVertexAttribArray(aUv);
+  gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
+  gl.bindVertexArray(null);
+
+  const srcTex = gl.createTexture();
+  if (!srcTex) {
+    gl.deleteProgram(program);
+    glInitFailed = true;
+    return null;
+  }
+  gl.bindTexture(gl.TEXTURE_2D, srcTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  glEngine = {
+    canvas,
+    gl,
+    program,
+    vao,
+    srcTex,
+    lutTextures: new Map(),
+    uImage: gl.getUniformLocation(program, 'uImage'),
+    uLut: gl.getUniformLocation(program, 'uLut'),
+    uSrcRect: gl.getUniformLocation(program, 'uSrcRect'),
+    uDomainMin: gl.getUniformLocation(program, 'uDomainMin'),
+    uDomainMax: gl.getUniformLocation(program, 'uDomainMax'),
+    uLutSize: gl.getUniformLocation(program, 'uLutSize'),
+    uIntensity: gl.getUniformLocation(program, 'uIntensity'),
+  };
+  return glEngine;
+}
+
+function getOrUploadGpuLutTexture(eng: WebGL2LutEngine, lut: ParsedCubeLut): WebGLTexture | null {
+  const existing = eng.lutTextures.get(lut);
+  if (existing) {
+    // Refresh LRU recency
+    eng.lutTextures.delete(lut);
+    eng.lutTextures.set(lut, existing);
+    return existing;
+  }
+  const { gl } = eng;
+  const tex = gl.createTexture();
+  if (!tex) return null;
+
+  const n = lut.size;
+  const total = n * n * n;
+  const rgba = new Uint8Array(total * 4);
+  const d = lut.data;
+  for (let i = 0; i < total; i++) {
+    const si = i * 3;
+    const di = i * 4;
+    rgba[di] = Math.max(0, Math.min(255, Math.round(d[si] * 255)));
+    rgba[di + 1] = Math.max(0, Math.min(255, Math.round(d[si + 1] * 255)));
+    rgba[di + 2] = Math.max(0, Math.min(255, Math.round(d[si + 2] * 255)));
+    rgba[di + 3] = 255;
+  }
+
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, n, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+
+  eng.lutTextures.set(lut, tex);
+  if (eng.lutTextures.size > MAX_CACHED_GPU_LUTS) {
+    const oldestKey = eng.lutTextures.keys().next().value;
+    if (oldestKey) {
+      const oldTex = eng.lutTextures.get(oldestKey);
+      if (oldTex) gl.deleteTexture(oldTex);
+      eng.lutTextures.delete(oldestKey);
+    }
+  }
+  return tex;
+}
+
+function getSourceFullDims(source: CanvasImageSource): { w: number; h: number } {
+  if (source instanceof HTMLVideoElement) return { w: source.videoWidth, h: source.videoHeight };
+  if (source instanceof HTMLImageElement) return { w: source.naturalWidth, h: source.naturalHeight };
+  if (source instanceof HTMLCanvasElement) return { w: source.width, h: source.height };
+  return { w: Number((source as { width?: number }).width) || 0, h: Number((source as { height?: number }).height) || 0 };
+}
+
+function renderWithWebGL2Lut(
+  source: CanvasImageSource,
+  srcX: number,
+  srcY: number,
+  srcW: number,
+  srcH: number,
+  lut: ParsedCubeLut,
+  intensity: number
+): HTMLCanvasElement | null {
+  const eng = getWebGL2LutEngine();
+  if (!eng) return null;
+  const full = getSourceFullDims(source);
+  if (full.w < 2 || full.h < 2) return null;
+
+  const lutTex = getOrUploadGpuLutTexture(eng, lut);
+  if (!lutTex) return null;
+
+  // Full native HD resolution (up to 1920px max edge) at <0.5ms on GPU — zero blur!
+  const maxEdge = 1920;
+  const scale = Math.min(1, maxEdge / Math.max(1, srcW, srcH));
+  const w = Math.max(2, Math.round(srcW * scale));
+  const h = Math.max(2, Math.round(srcH * scale));
+
+  const { gl, canvas } = eng;
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(eng.program);
+  gl.bindVertexArray(eng.vao);
+
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, eng.srcTex);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source as TexImageSource);
+
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_3D, lutTex);
+
+  gl.uniform1i(eng.uImage, 0);
+  gl.uniform1i(eng.uLut, 1);
+  gl.uniform4f(eng.uSrcRect, srcX / full.w, srcY / full.h, srcW / full.w, srcH / full.h);
+  gl.uniform3f(eng.uDomainMin, lut.domainMin[0], lut.domainMin[1], lut.domainMin[2]);
+  gl.uniform3f(eng.uDomainMax, lut.domainMax[0], lut.domainMax[1], lut.domainMax[2]);
+  gl.uniform1f(eng.uLutSize, lut.size);
+  gl.uniform1f(eng.uIntensity, intensity);
+
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindVertexArray(null);
+
+  return canvas;
+}
+
 /**
  * Applies a parsed 3D .CUBE LUT to a drawable (HTMLVideoElement/HTMLImageElement/HTMLCanvasElement)
- * onto an offscreen canvas sized for crisp 60fps playback (capped at 480px max edge for real-time speed).
+ * using full-resolution WebGL2 GPU TEXTURE_3D trilinear grading (automatic CPU fallback if unavailable).
  */
 export function renderDrawableWithCubeLut(
   source: CanvasImageSource,
@@ -218,7 +483,14 @@ export function renderDrawableWithCubeLut(
   const k = Math.max(0, Math.min(1, intensity));
   if (k <= 0.01) return null;
 
-  const maxEdge = 480;
+  try {
+    const gpuCanvas = renderWithWebGL2Lut(source, srcX, srcY, srcW, srcH, lut, k);
+    if (gpuCanvas) return gpuCanvas;
+  } catch {
+    // Fall through cleanly to CPU trilinear path
+  }
+
+  const maxEdge = 720;
   const scale = Math.min(1, maxEdge / Math.max(1, srcW, srcH));
   const w = Math.max(2, Math.round(srcW * scale));
   const h = Math.max(2, Math.round(srcH * scale));

@@ -58,6 +58,7 @@ import {
   analyzeImageFileColorStats,
   computeColorMatchPatch,
 } from '../engine/colorMatch';
+import { clearHoverPreview, scheduleHoverPreview } from '../engine/hoverPreview';
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { detectSilenceRanges } from '../engine/silenceCut';
 import {
@@ -266,6 +267,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     placeEnhancedClipOnCompareTrack,
     revertClipToOriginalAsset,
     addTextClip,
+    addAdjustmentLayer,
+    detectBeatsOnClip,
     commitHistorySnapshot,
     deleteSelectedClips,
     duplicateSelectedClip,
@@ -293,6 +296,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [speedTab, setSpeedTab] = useState<'normal' | 'curve'>('normal');
   const [animTab, setAnimTab] = useState<'in' | 'out' | 'combo'>('in');
   const [stabilizing, setStabilizing] = useState(false);
+  const [detectingBeats, setDetectingBeats] = useState(false);
   const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -380,9 +384,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const isMulti = selectedClips.length > 1;
   const primaryClip = clips.find((c) => c.id === selectedClipId) ?? selectedClips[0] ?? null;
   const visualClip =
-    primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'image')
+    primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'image' || primaryClip.kind === 'adjustment')
       ? primaryClip
-      : selectedClips.find((c) => c.kind === 'video' || c.kind === 'image') ?? null;
+      : selectedClips.find((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment') ?? null;
   const audioClip =
     primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'audio')
       ? primaryClip
@@ -392,7 +396,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
       ? primaryClip
       : selectedClips.find((c) => c.kind === 'text' && c.textStyle) ?? null;
 
-  const selectedVisualCount = selectedClips.filter((c) => c.kind === 'video' || c.kind === 'image').length;
+  const selectedVisualCount = selectedClips.filter(
+    (c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment'
+  ).length;
   const selectedAudioCount = selectedClips.filter((c) => c.kind === 'video' || c.kind === 'audio').length;
   const selectedTextCount = selectedClips.filter((c) => c.kind === 'text').length;
 
@@ -962,6 +968,61 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       </div>
                     </>
                   )}
+
+                  {/* Built-In Video FX Shaders (Works on Clips & Adjustment Layers — 1:1 FFmpeg Export!) */}
+                  <div className="pt-1.5 border-t border-[var(--hairline)] space-y-1.5">
+                    <div className="text-[10px] font-semibold text-[#9AA0AC]">Built-In Video FX Shaders</div>
+                    <ProSliderRow
+                      label="Dream Glow"
+                      value={visualClip.videoFx?.dreamGlow ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.dreamGlow ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(dreamGlow) => updateSelectedVideoFx({ dreamGlow })}
+                    />
+                    <ProSliderRow
+                      label="Film Grain"
+                      value={visualClip.videoFx?.filmGrain ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.filmGrain ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(filmGrain) => updateSelectedVideoFx({ filmGrain })}
+                    />
+                    <ProSliderRow
+                      label="RGB Split"
+                      value={visualClip.videoFx?.rgbSplit ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.rgbSplit ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(rgbSplit) => updateSelectedVideoFx({ rgbSplit })}
+                    />
+                    <ProSliderRow
+                      label="VHS Retro"
+                      value={visualClip.videoFx?.vhsRetro ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.vhsRetro ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(vhsRetro) => updateSelectedVideoFx({ vhsRetro })}
+                    />
+                    <ProSliderRow
+                      label="Cinema Bars"
+                      value={visualClip.videoFx?.cinemaBars ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.cinemaBars ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(cinemaBars) => updateSelectedVideoFx({ cinemaBars })}
+                    />
+                  </div>
                 </Accordion>
 
                 <Accordion
@@ -1001,7 +1062,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           <button
                             key={item.id}
                             type="button"
+                            onMouseEnter={() => {
+                              if (item.id === 'none') {
+                                clearHoverPreview();
+                                return;
+                              }
+                              scheduleHoverPreview({
+                                kind: 'animation',
+                                label: `${item.label} (In)`,
+                                target: 'visual',
+                                slot: 'in',
+                                animation: {
+                                  ...(visualClip.animation || {}),
+                                  inType: item.id,
+                                  inDurMs: visualClip.animation?.inDurMs ?? 450,
+                                },
+                              }, 45);
+                            }}
+                            onMouseLeave={clearHoverPreview}
                             onClick={() => {
+                              clearHoverPreview();
                               commitHistorySnapshot();
                               updateSelectedAnimation({
                                 inType: item.id,
@@ -1040,7 +1120,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           <button
                             key={item.id}
                             type="button"
+                            onMouseEnter={() => {
+                              if (item.id === 'none') {
+                                clearHoverPreview();
+                                return;
+                              }
+                              scheduleHoverPreview({
+                                kind: 'animation',
+                                label: `${item.label} (Out)`,
+                                target: 'visual',
+                                slot: 'out',
+                                animation: {
+                                  ...(visualClip.animation || {}),
+                                  outType: item.id,
+                                  outDurMs: visualClip.animation?.outDurMs ?? 450,
+                                },
+                              }, 45);
+                            }}
+                            onMouseLeave={clearHoverPreview}
                             onClick={() => {
+                              clearHoverPreview();
                               commitHistorySnapshot();
                               updateSelectedAnimation({
                                 outType: item.id,
@@ -1079,7 +1178,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           <button
                             key={item.id}
                             type="button"
+                            onMouseEnter={() => {
+                              if (item.id === 'none') {
+                                clearHoverPreview();
+                                return;
+                              }
+                              scheduleHoverPreview({
+                                kind: 'animation',
+                                label: `${item.label} (Combo)`,
+                                target: 'visual',
+                                slot: 'combo',
+                                animation: {
+                                  ...(visualClip.animation || {}),
+                                  comboType: item.id,
+                                  comboIntensity: visualClip.animation?.comboIntensity ?? 0.65,
+                                },
+                              }, 45);
+                            }}
+                            onMouseLeave={clearHoverPreview}
                             onClick={() => {
+                              clearHoverPreview();
                               commitHistorySnapshot();
                               updateSelectedAnimation({
                                 comboType: item.id,
@@ -1957,6 +2075,15 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 </div>
 
                 <button
+                  type="button"
+                  onClick={() => addAdjustmentLayer()}
+                  className="w-full h-7 rounded bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/50 text-[10.5px] font-semibold text-violet-300 flex items-center justify-center gap-1.5 transition-colors"
+                  title="Add an Adjustment Layer above your cuts to grade multiple clips at once"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>+ Add Adjustment Layer</span>
+                </button>
+                <button
                   onClick={() => setBeforeAfterEnabled(!beforeAfterEnabled)}
                   className={`w-full h-7 rounded border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
                     beforeAfterEnabled
@@ -2258,6 +2385,27 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       </div>
                     </div>
                   )}
+                  <button
+                    type="button"
+                    disabled={detectingBeats}
+                    onClick={async () => {
+                      setDetectingBeats(true);
+                      try {
+                        await detectBeatsOnClip(audioClip.id);
+                      } finally {
+                        setDetectingBeats(false);
+                      }
+                    }}
+                    className="w-full h-7 mt-1 rounded bg-carbon-800 hover:bg-carbon-750 border border-emerald-500/45 text-[10.5px] font-semibold text-emerald-400 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                    title="Auto-detect musical kicks & drops and place snap-able beat markers along the timeline ruler"
+                  >
+                    {detectingBeats ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    <span>{detectingBeats ? 'Detecting Beats…' : 'Detect Beats (Auto Markers)'}</span>
+                  </button>
                   {audioClip.kind === 'video' && (
                     <button
                       onClick={() => extractAudioFromClips()}
@@ -2577,7 +2725,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     <button
                       key={item.id}
                       type="button"
+                      onMouseEnter={() => {
+                        if (item.id === 'none') {
+                          clearHoverPreview();
+                          return;
+                        }
+                        scheduleHoverPreview({
+                          kind: 'animation',
+                          label: `${item.label} (Caption)`,
+                          target: 'text',
+                          slot: 'in',
+                          animation: {
+                            ...(textClip.animation || {}),
+                            inType: item.id,
+                            inDurMs: textClip.animation?.inDurMs ?? 350,
+                          },
+                        }, 45);
+                      }}
+                      onMouseLeave={clearHoverPreview}
                       onClick={() => {
+                        clearHoverPreview();
                         commitHistorySnapshot();
                         updateSelectedAnimation({
                           inType: item.id,

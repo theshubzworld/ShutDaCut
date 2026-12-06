@@ -114,17 +114,28 @@ function readTrueTypeFamilyName(filePath: string): string | null {
   }
 }
 
-function detectBlendModeFromDir(dirPath: string): BlendModeId {
-  // 1. Check clean folder name (e.g. Overlays\Screen, Overlays\Multiply, Overlays\Normal)
-  const dirName = path.basename(dirPath).toLowerCase();
-  if (dirName === 'screen') return 'screen';
-  if (dirName === 'add' || dirName === 'addition' || dirName === 'linear dodge') return 'add';
-  if (dirName === 'multiply') return 'multiply';
-  if (dirName === 'overlay') return 'overlay';
-  if (dirName === 'lighten') return 'lighten';
-  if (dirName === 'normal') return 'normal';
+function detectBlendModeFromDir(dirPath: string, baseName = ''): BlendModeId {
+  // 1. Check explicit filename hint first (e.g. *_multiply.mp4, *_screen.png, *_overlay.mp4)
+  const bLower = baseName.toLowerCase();
+  if (/(?:^|[_\-\s])multiply$/i.test(bLower)) return 'multiply';
+  if (/(?:^|[_\-\s])screen$/i.test(bLower)) return 'screen';
+  if (/(?:^|[_\-\s])overlay$/i.test(bLower)) return 'overlay';
+  if (/(?:^|[_\-\s])(?:add|addition)$/i.test(bLower)) return 'add';
+  if (/(?:^|[_\-\s])lighten$/i.test(bLower)) return 'lighten';
+  if (/(?:^|[_\-\s])normal$/i.test(bLower)) return 'normal';
 
-  // 2. Fallback: parse sibling filter.xml (<BlendType>) for legacy packs
+  // 2. Check current folder AND parent folder (e.g. Overlays\Overlay\Film Grain or Overlays\Normal\Film Frames)
+  const dirNames = [path.basename(dirPath).toLowerCase(), path.basename(path.dirname(dirPath)).toLowerCase()];
+  for (const dirName of dirNames) {
+    if (dirName === 'screen') return 'screen';
+    if (dirName === 'add' || dirName === 'addition' || dirName === 'linear dodge') return 'add';
+    if (dirName === 'multiply') return 'multiply';
+    if (dirName === 'overlay') return 'overlay';
+    if (dirName === 'lighten') return 'lighten';
+    if (dirName === 'normal') return 'normal';
+  }
+
+  // 3. Fallback: parse sibling filter.xml (<BlendType>) for legacy packs
   try {
     const filterXml = path.join(dirPath, 'filter.xml');
     if (fs.existsSync(filterXml)) {
@@ -157,6 +168,15 @@ function findThumbnailForAsset(fileDir: string, baseName: string, rootDir: strin
   const lowerDir = path.basename(fileDir).toLowerCase();
   const isSharedFlatFolder = ['luts', 'stickers', 'overlays', 'screen', 'multiply', 'add', 'normal', 'overlay', 'lighten'].includes(lowerDir);
   if (isSharedFlatFolder) return null;
+  // Don't borrow another asset's PNG in multi-asset pack subfolders (like Optical Flares or Film Frames)
+  try {
+    const mediaCount = fs
+      .readdirSync(fileDir)
+      .filter((n) => /\.(cube|mp4|mov|webm)$/i.test(n)).length;
+    if (mediaCount > 1) return null;
+  } catch {
+    return null;
+  }
 
   const checkDir = (d: string): string | null => {
     try {
@@ -192,6 +212,21 @@ function findThumbnailForAsset(fileDir: string, baseName: string, rootDir: strin
     if (parentThumb) return parentThumb;
   }
   return checkDir(fileDir);
+}
+
+function deriveGroupFromPath(fileDir: string, rootDir: string, category: LocalEffectCategory): string {
+  const rel = path.relative(rootDir, fileDir);
+  if (!rel || rel === '.' || rel.startsWith('..')) return 'Core Pack';
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  const topLower = (parts[0] || '').toLowerCase();
+  const isRedundantTop =
+    (category === 'lut' && (topLower === 'luts' || topLower === 'lut')) ||
+    (category === 'overlay' && (topLower === 'overlays' || topLower === 'overlay' || topLower === 'fx')) ||
+    (category === 'sticker' && (topLower === 'stickers' || topLower === 'sticker')) ||
+    (category === 'audio' && (topLower === 'audio' || topLower === 'sounds'));
+  const subParts = isRedundantTop ? parts.slice(1) : parts;
+  if (subParts.length === 0) return 'Core Pack';
+  return subParts.map((p) => prettifyName(p) || p).join(' · ');
 }
 
 export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResult {
@@ -300,8 +335,26 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
         else if (dirLower === 'music') subLabel = 'Music';
       } else if (ext === '.mp4' || ext === '.mov') {
         category = 'overlay';
-        blendMode = detectBlendModeFromDir(dir);
+        blendMode = detectBlendModeFromDir(dir, base);
         subLabel = blendMode;
+      } else if (ext === '.png') {
+        // Standalone transparent PNG overlays/frames/stickers (skip sibling thumbnails & preview snapshots!)
+        const lowerBase = base.toLowerCase();
+        const isSiblingThumb =
+          fileNames.has(`${lowerBase}.cube`) ||
+          fileNames.has(`${lowerBase}.mp4`) ||
+          fileNames.has(`${lowerBase}.mov`) ||
+          fileNames.has(`${lowerBase}.webm`) ||
+          /^(?:snap|thumb|preview)/i.test(lowerBase);
+        if (isSiblingThumb) continue;
+        const relLower = path.relative(rootResolved, dir).toLowerCase();
+        if (relLower.includes('sticker')) {
+          category = 'sticker';
+        } else {
+          category = 'overlay';
+          blendMode = detectBlendModeFromDir(dir, base);
+          subLabel = blendMode === 'normal' ? 'PNG' : blendMode;
+        }
       }
 
       if (!category) continue;
@@ -328,12 +381,18 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       if (sizeBytes < 256) continue;
 
       const thumbnailUrl =
-        category === 'audio' ? null : findThumbnailForAsset(dir, base, rootResolved);
+        category === 'audio'
+          ? null
+          : ext === '.png'
+            ? toMediaUrl(full)
+            : findThumbnailForAsset(dir, base, rootResolved);
+      const group = deriveGroupFromPath(dir, rootResolved, category);
 
       items.push({
         id: `efx-${items.length + 1}`,
         name: displayName,
         category,
+        group,
         subLabel,
         filePath: full,
         mediaUrl: toMediaUrl(full),

@@ -140,6 +140,14 @@ function sliceWaveformPeaks(asset: MediaAsset | null, clip: TimelineClip, maxBar
 }
 
 function clipTheme(clip: TimelineClip): { bg: string; border: string; wave: string; label: string } {
+  if (clip.kind === 'adjustment') {
+    return {
+      bg: 'bg-[#261B3B]',
+      border: 'border-violet-400/65',
+      wave: '',
+      label: 'text-violet-200',
+    };
+  }
   if (clip.kind === 'text') {
     return {
       bg: 'bg-[#2A2118]',
@@ -234,6 +242,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     rippleTrimEndToPlayhead,
     extractAudioFromClips,
     syncSelectedClipsByAudio,
+    detectBeatsOnClip,
     insertFreezeFrameAsset,
     toggleSelectedClipsDisabled,
     copySelectedClips,
@@ -1326,24 +1335,45 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                   </div>
                 ))}
 
-                {/* Named Chapter Markers */}
-                {markers.map((mk) => (
-                  <button
-                    key={mk.id}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => setPlayheadMs(mk.timeMs)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      deleteMarker(mk.id);
-                    }}
-                    className="absolute bottom-0.5 flex items-center gap-0.5 -ml-1 px-1 py-0.5 rounded-sm bg-signal-500/20 hover:bg-signal-500/35 border border-signal-500/60 text-[9px] font-mono text-signal-300 z-20"
-                    style={{ left: (mk.timeMs / 1000) * pxPerSec }}
-                    title={`${mk.label} — click to jump, right-click to remove`}
-                  >
-                    <span className="w-1.5 h-1.5 rounded-full bg-signal-500" />
-                    <span>{mk.label}</span>
-                  </button>
-                ))}
+                {/* Named Chapter Markers & Compact Emerald Auto-Beat Diamonds */}
+                {markers.map((mk) => {
+                  const isBeat = mk.color === '#22C55E';
+                  if (isBeat) {
+                    return (
+                      <button
+                        key={mk.id}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => setPlayheadMs(mk.timeMs)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          deleteMarker(mk.id);
+                        }}
+                        className="absolute bottom-1 -translate-x-1/2 w-2.5 h-2.5 flex items-center justify-center z-20 group/beat"
+                        style={{ left: (mk.timeMs / 1000) * pxPerSec }}
+                        title={`Beat ${mk.label} (${(mk.timeMs / 1000).toFixed(2)}s) — click to jump, right-click to remove`}
+                      >
+                        <span className="w-1.5 h-1.5 rotate-45 bg-emerald-400 group-hover/beat:scale-125 group-hover/beat:bg-emerald-300 transition-transform shadow-sm" />
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={mk.id}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => setPlayheadMs(mk.timeMs)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        deleteMarker(mk.id);
+                      }}
+                      className="absolute bottom-0.5 flex items-center gap-0.5 -ml-1 px-1 py-0.5 rounded-sm bg-signal-500/20 hover:bg-signal-500/35 border border-signal-500/60 text-[9px] font-mono text-signal-300 z-20"
+                      style={{ left: (mk.timeMs / 1000) * pxPerSec }}
+                      title={`${mk.label} — click to jump, right-click to remove`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full bg-signal-500" />
+                      <span>{mk.label}</span>
+                    </button>
+                  );
+                })}
 
                 {/* Floating Playhead Timecode Pill (zero-rerender ref, clamped left so it never overlaps 5 TRK) */}
                 <div
@@ -2013,6 +2043,20 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               <span className="pl-5">Ripple Trim End to Playhead</span>
               <span className="text-[9px] font-mono text-[#636976]">W</span>
             </button>
+
+            {(ctxClip.kind === 'audio' || (ctxClip.kind === 'video' && ctxAsset?.hasAudio)) && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  void detectBeatsOnClip(ctxClip.id);
+                }}
+                className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2 font-medium text-emerald-400">
+                  <AudioWaveform className="w-3.5 h-3.5" /> Detect Beats (Auto Markers)
+                </span>
+              </button>
+            )}
 
             {ctxClip.kind === 'video' && ctxAsset && (
               <>

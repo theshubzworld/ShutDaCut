@@ -359,9 +359,13 @@ export async function runProjectExport(
   );
   const totalSec = totalDurationMs / 1000;
 
-  // Video & image clips sorted bottom-to-top (higher track index = lower z-order, V1 below V2)
+  // Video, image & adjustment-layer clips sorted bottom-to-top (higher track index = lower z-order, V1 below V2)
   const visualClips = activeClips
-    .filter((c) => (c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
+    .filter(
+      (c) =>
+        c.kind === 'adjustment' ||
+        ((c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
+    )
     .sort((a, b) => {
       const oa = trackMap.get(a.trackId)?.order ?? 0;
       const ob = trackMap.get(b.trackId)?.order ?? 0;
@@ -410,7 +414,7 @@ export async function runProjectExport(
   // Track unique input index per clip-need so seeking/trimming stays exact and fast
   const visualInputs: Array<{
     clip: TimelineClip;
-    asset: MediaAsset;
+    asset: MediaAsset | null;
     inputIdx: number;
     gradInputIdx?: number;
   }> = [];
@@ -420,21 +424,25 @@ export async function runProjectExport(
 
   for (let i = 0; i < visualClips.length; i++) {
     const clip = visualClips[i];
-    const asset = assetMap.get(clip.assetId!)!;
-    const outTail = findOutgoingTransitionTail(clip, visualClips);
-    const effDurMs = clip.durationMs + (outTail ? outTail.durationMs : 0);
-    if (clip.kind === 'image') {
-      args.push('-loop', '1', '-t', (effDurMs / 1000).toFixed(3), '-i', asset.filePath);
-    } else {
-      // Force libvpx / libvpx-vp9 decoder for .webm clips so FFmpeg preserves alpha transparency (yuva420p)
-      const ext = path.extname(asset.filePath).toLowerCase();
-      if (ext === '.webm') {
-        const codecLower = (asset.codec || '').toLowerCase();
-        args.push('-c:v', codecLower === 'vp9' ? 'libvpx-vp9' : 'libvpx');
+    let asset: MediaAsset | null = null;
+    let vidIdx = -1;
+    if (clip.kind !== 'adjustment') {
+      asset = assetMap.get(clip.assetId!)!;
+      const outTail = findOutgoingTransitionTail(clip, visualClips);
+      const effDurMs = clip.durationMs + (outTail ? outTail.durationMs : 0);
+      if (clip.kind === 'image') {
+        args.push('-loop', '1', '-t', (effDurMs / 1000).toFixed(3), '-i', asset.filePath);
+      } else {
+        // Force libvpx / libvpx-vp9 decoder for .webm clips so FFmpeg preserves alpha transparency (yuva420p)
+        const ext = path.extname(asset.filePath).toLowerCase();
+        if (ext === '.webm') {
+          const codecLower = (asset.codec || '').toLowerCase();
+          args.push('-c:v', codecLower === 'vp9' ? 'libvpx-vp9' : 'libvpx');
+        }
+        args.push('-i', asset.filePath);
       }
-      args.push('-i', asset.filePath);
+      vidIdx = nextInputIdx++;
     }
-    const vidIdx = nextInputIdx++;
     let gradInputIdx: number | undefined;
     if (clip.color.enabled && clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none') {
       const pam = buildGradientPamFile(
@@ -466,15 +474,153 @@ export async function runProjectExport(
   const filterParts: string[] = [];
   let currentVideoLabel = '0:v';
 
+  const appendCreativeVideoFxFilters = (
+    inLabel: string,
+    tagPrefix: string,
+    vfx: TimelineClip['videoFx'],
+    enableExpr?: string
+  ): string => {
+    if (!vfx) return inLabel;
+    const dreamGlow = Math.max(0, Math.min(1, vfx.dreamGlow || 0));
+    const rgbSplit = Math.max(0, Math.min(1, vfx.rgbSplit || 0));
+    const vhsRetro = Math.max(0, Math.min(1, vfx.vhsRetro || 0));
+    const filmGrain = Math.max(0, Math.min(1, vfx.filmGrain || 0));
+    const cinemaBars = Math.max(0, Math.min(1, vfx.cinemaBars || 0));
+    if (dreamGlow <= 0.01 && rgbSplit <= 0.01 && vhsRetro <= 0.01 && filmGrain <= 0.01 && cinemaBars <= 0.01) {
+      return inLabel;
+    }
+
+    let cur = inLabel;
+    const enOpt = enableExpr ? `:enable='${enableExpr}'` : '';
+
+    // 1. Soft Dream Glow / Halation (screen blend with blurred highlight bloom)
+    if (dreamGlow > 0.01) {
+      const sigma = Math.max(6, Math.round((8 + dreamGlow * 18) * (outW / 1080)));
+      const op = Math.min(0.82, dreamGlow * 0.65).toFixed(3);
+      const s0 = `${tagPrefix}dg0`;
+      const s1 = `${tagPrefix}dg1`;
+      const b1 = `${tagPrefix}dgb`;
+      const out = `${tagPrefix}dgo`;
+      filterParts.push(`[${cur}]format=rgb24,split=2[${s0}][${s1}]`);
+      filterParts.push(`[${s1}]gblur=sigma=${sigma},eq=brightness=0.06:saturation=1.2,format=rgb24[${b1}]`);
+      filterParts.push(`[${s0}][${b1}]blend=all_mode=screen:all_opacity=${op}${enOpt}[${out}]`);
+      cur = out;
+    }
+
+    const simpleChain: string[] = [];
+    // 2. Chromatic Aberration / RGB Split
+    const totalShift = Math.max(rgbSplit, vhsRetro * 0.38);
+    if (totalShift > 0.01) {
+      const sh = Math.max(2, Math.round(totalShift * outW * 0.012));
+      simpleChain.push('format=rgba', `rgbashift=rh=-${sh}:bh=${sh}${enOpt}`);
+    }
+    // 3. Retro VHS Scanlines
+    if (vhsRetro > 0.01) {
+      const alpha = Math.min(0.45, vhsRetro * 0.36).toFixed(2);
+      simpleChain.push(`drawgrid=w=0:h=4:t=2:c=black@${alpha}${enOpt}`);
+    }
+    // 4. Organic 35mm Film Grain
+    if (filmGrain > 0.01) {
+      const strength = Math.max(4, Math.round(6 + filmGrain * 30));
+      simpleChain.push('format=yuv420p', `noise=alls=${strength}:allf=t+u${enOpt}`);
+    }
+    // 5. Cinema 2.39:1 Letterbox Bars
+    if (cinemaBars > 0.01) {
+      const barH = Math.max(2, Math.round(outH * 0.135 * cinemaBars));
+      simpleChain.push(
+        `drawbox=x=0:y=0:w=iw:h=${barH}:color=black@1:t=fill${enOpt}`,
+        `drawbox=x=0:y=ih-${barH}:w=iw:h=${barH}:color=black@1:t=fill${enOpt}`
+      );
+    }
+
+    if (simpleChain.length > 0) {
+      const out = `${tagPrefix}fxo`;
+      filterParts.push(`[${cur}]${simpleChain.join(',')}[${out}]`);
+      cur = out;
+    }
+    return cur;
+  };
+
   visualInputs.forEach(({ clip, inputIdx, gradInputIdx }, idx) => {
+    const tlStartNum = clip.timelineStartMs / 1000;
+    const tlStart = tlStartNum.toFixed(3);
+    const tlEndNum = (clip.timelineStartMs + clip.durationMs) / 1000;
+    const tlEndAdj = tlEndNum.toFixed(3);
+
+    // Adjustment Layer: grades & applies Video FX to every visual track rendered underneath it!
+    if (clip.kind === 'adjustment') {
+      const origLbl = `adjorig${idx}`;
+      const workLbl = `adjwrk${idx}`;
+      const nextBase = `vb${idx}`;
+      filterParts.push(`[${currentVideoLabel}]split=2[${origLbl}][${workLbl}]`);
+
+      let adjCur = workLbl;
+      const colorFilters = buildColorFilters(clip.color);
+      const hasCubeLut = Boolean(
+        clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath)
+      );
+      const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
+
+      if (colorFilters.length > 0) {
+        const cOut = `adjcol${idx}`;
+        filterParts.push(`[${adjCur}]${colorFilters.join(',')}[${cOut}]`);
+        adjCur = cOut;
+      }
+      if (hasCubeLut && lutIntensity > 0.02) {
+        const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+        if (lutIntensity >= 0.95) {
+          const lOut = `adjlut${idx}`;
+          filterParts.push(`[${adjCur}]format=rgb24,lut3d=file='${escapedLut}':interp=trilinear[${lOut}]`);
+          adjCur = lOut;
+        } else {
+          const la = `adjla${idx}`;
+          const lb = `adjlb${idx}`;
+          const lc = `adjlc${idx}`;
+          const lOut = `adjlut${idx}`;
+          filterParts.push(`[${adjCur}]format=rgb24,split=2[${la}][${lb}]`);
+          filterParts.push(`[${lb}]lut3d=file='${escapedLut}':interp=trilinear[${lc}]`);
+          filterParts.push(`[${la}][${lc}]blend=all_expr='A*(1-${lutIntensity.toFixed(3)})+B*${lutIntensity.toFixed(3)}'[${lOut}]`);
+          adjCur = lOut;
+        }
+      }
+      if (gradInputIdx !== undefined) {
+        const grOut = `adjgr${idx}`;
+        const goOut = `adjgo${idx}`;
+        filterParts.push(`[${gradInputIdx}:v]scale=${outW}:${outH},format=rgba[${grOut}]`);
+        filterParts.push(`[${adjCur}]format=rgba[${adjCur}r]`);
+        filterParts.push(`[${adjCur}r][${grOut}]overlay=0:0:shortest=0[${goOut}]`);
+        adjCur = goOut;
+      }
+
+      adjCur = appendCreativeVideoFxFilters(adjCur, `adjfx${idx}`, clip.videoFx);
+
+      const alphaChain: string[] = ['format=rgba'];
+      if (clip.transform.opacity < 0.99) {
+        alphaChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
+      }
+      if (clip.fadeInMs > 30) {
+        alphaChain.push(`fade=t=in:st=${tlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
+      }
+      if (clip.fadeOutMs > 30) {
+        const foDur = Math.min(clip.durationMs / 2, clip.fadeOutMs) / 1000;
+        const foSt = Math.max(tlStartNum, tlEndNum - foDur).toFixed(3);
+        alphaChain.push(`fade=t=out:st=${foSt}:d=${foDur.toFixed(3)}:alpha=1`);
+      }
+      const finAdj = `adjfin${idx}`;
+      filterParts.push(`[${adjCur}]${alphaChain.join(',')}[${finAdj}]`);
+      filterParts.push(
+        `[${origLbl}][${finAdj}]overlay=0:0:eof_action=pass:enable='between(t,${tlStart},${tlEndAdj})'[${nextBase}]`
+      );
+      currentVideoLabel = nextBase;
+      return;
+    }
+
     const outTail = findOutgoingTransitionTail(clip, visualClips);
     const hasPrevClip = Boolean(findAdjacentPrevClip(clip, visualClips));
     const outTailSecNum = outTail ? outTail.durationMs / 1000 : 0;
     const effDurMs = clip.durationMs + (outTail ? outTail.durationMs : 0);
     const srcStart = (clip.sourceStartMs / 1000).toFixed(3);
     const srcDur = ((effDurMs * clip.speed) / 1000).toFixed(3);
-    const tlStartNum = clip.timelineStartMs / 1000;
-    const tlStart = tlStartNum.toFixed(3);
     const rawCutSecNum = (clip.timelineStartMs + clip.durationMs) / 1000;
     let effectiveTlStartNum = tlStartNum;
     let effectiveTlEndNum = (clip.timelineStartMs + effDurMs) / 1000;
@@ -830,6 +976,14 @@ export async function runProjectExport(
       );
     }
     currentVideoLabel = nextBase;
+    if (clip.videoFx) {
+      currentVideoLabel = appendCreativeVideoFxFilters(
+        currentVideoLabel,
+        `cvfx${idx}`,
+        clip.videoFx,
+        `between(t,${tlEnableStart},${tlEnd})`
+      );
+    }
   });
 
   // Burn in ASS subtitles/captions if present (with optional custom fontsdir for .TTF/.OTF parity!)

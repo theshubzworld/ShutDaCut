@@ -1,25 +1,90 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Film,
   FolderOpen,
+  Layers,
   LayoutGrid,
   Loader2,
   Music,
   Palette,
+  Play,
   RefreshCw,
   Search,
   Sparkles,
+  Square,
+  Star,
   Sticker,
   Wand2,
+  Zap,
 } from 'lucide-react';
 import { TRANSITION_CATALOG } from '../../shared/transitions';
 import type {
+  ClipVideoFx,
   LocalEffectCategory,
   LocalEffectItem,
   LocalEffectsScanResult,
   SplitScreenPresetId,
 } from '../../shared/types';
+import { clearHoverPreview, scheduleHoverPreview } from '../engine/hoverPreview';
+import { getOrQueueLutThumb, setLutThumbSourceDataUrl, subscribeLutThumbs } from '../engine/lutThumbCache';
 import { useEditorStore } from '../store/editorStore';
+
+const FAV_STORAGE_KEY = 'shutdacut-effect-favorites-v1';
+
+function loadFavoritePaths(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FAV_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x): x is string => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+const BUILTIN_VIDEO_FX: Array<{
+  key: keyof Pick<ClipVideoFx, 'filmGrain' | 'dreamGlow' | 'rgbSplit' | 'vhsRetro' | 'cinemaBars'>;
+  label: string;
+  desc: string;
+  defaultVal: number;
+  previewGrad: string;
+}> = [
+  {
+    key: 'dreamGlow',
+    label: 'Dream Glow',
+    desc: 'Soft cinema halation bloom on bright highlights',
+    defaultVal: 0.65,
+    previewGrad: 'radial-gradient(circle at 60% 40%, rgba(255,220,170,0.85), rgba(242,140,40,0.25) 55%, #12151f 100%)',
+  },
+  {
+    key: 'filmGrain',
+    label: '35mm Film Grain',
+    desc: 'Organic 24fps analog film texture',
+    defaultVal: 0.55,
+    previewGrad: 'linear-gradient(135deg, #272b36 0%, #3d3f4a 50%, #171a21 100%)',
+  },
+  {
+    key: 'rgbSplit',
+    label: 'RGB Split',
+    desc: 'Chromatic aberration / glitch prism separation',
+    defaultVal: 0.55,
+    previewGrad: 'linear-gradient(90deg, rgba(244,63,94,0.75) 0%, #151822 50%, rgba(56,189,248,0.75) 100%)',
+  },
+  {
+    key: 'vhsRetro',
+    label: 'VHS Retro',
+    desc: 'Analog scanlines + subtle tape color drift',
+    defaultVal: 0.6,
+    previewGrad: 'repeating-linear-gradient(0deg, #1b1830 0px, #1b1830 2px, #2b2448 2px, #2b2448 4px)',
+  },
+  {
+    key: 'cinemaBars',
+    label: 'Cinema 2.39:1',
+    desc: 'Crisp anamorphic widescreen letterbox bars',
+    defaultVal: 1.0,
+    previewGrad: 'linear-gradient(180deg, #000 0%, #000 24%, #253449 25%, #3b4f6b 75%, #000 76%, #000 100%)',
+  },
+];
 
 const DISSOLVE_ITEMS = TRANSITION_CATALOG.filter((t) => t.group === 'dissolve');
 const MOTION_ITEMS = TRANSITION_CATALOG.filter((t) => t.group === 'motion');
@@ -82,20 +147,30 @@ function SplitThumb({ id }: { id: SplitScreenPresetId }) {
 
 export const EffectsLibrary: React.FC = () => {
   const {
+    assets,
     clips,
     selectedClipId,
     applyCubeLutToSelected,
     setSelectedClipTransition,
     applySplitScreenLayout,
     addEffectAssetToTimeline,
+    addAdjustmentLayer,
+    updateSelectedVideoFx,
+    commitHistorySnapshot,
     pushToast,
   } = useEditorStore();
 
-  const [section, setSection] = useState<'pack' | 'transitions' | 'split'>('pack');
+  const [section, setSection] = useState<'pack' | 'fx' | 'transitions' | 'split'>('pack');
   const [packScan, setPackScan] = useState<LocalEffectsScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [category, setCategory] = useState<'all' | LocalEffectCategory>('all');
+  const [selectedGroup, setSelectedGroup] = useState<string>('all');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavoritePaths());
+  const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const auditionAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [, setLutThumbTick] = useState(0);
   const [search, setSearch] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(48);
   const [transitionDurMs, setTransitionDurMs] = useState(500);
@@ -103,14 +178,81 @@ export const EffectsLibrary: React.FC = () => {
   const selectedClip = clips.find((c) => c.id === selectedClipId) ?? null;
   const activeLutClip =
     (selectedClip &&
-    (selectedClip.kind === 'video' || selectedClip.kind === 'image') &&
-    (!selectedClip.transform.blendMode || selectedClip.transform.blendMode === 'normal')
+    (selectedClip.kind === 'video' || selectedClip.kind === 'image' || selectedClip.kind === 'adjustment') &&
+    (selectedClip.kind === 'adjustment' || !selectedClip.transform.blendMode || selectedClip.transform.blendMode === 'normal')
       ? selectedClip
       : null) ||
     clips.find((c) => c.trackId === 'track-v1' && (c.kind === 'video' || c.kind === 'image')) ||
     clips.find((c) => c.kind === 'video' || c.kind === 'image') ||
     null;
   const activeLutPath = activeLutClip?.color.lutPath || null;
+
+  // Feed current project's real video/image frame into WebGL2 Auto LUT Thumbnail generator!
+  const firstVisualThumb = useMemo(() => {
+    const a = assets.find((x) => (x.kind === 'video' || x.kind === 'image') && x.thumbnailDataUrl);
+    return a?.thumbnailDataUrl || null;
+  }, [assets]);
+
+  useEffect(() => {
+    setLutThumbSourceDataUrl(firstVisualThumb);
+  }, [firstVisualThumb]);
+
+  useEffect(() => {
+    const unsubThumbs = subscribeLutThumbs(() => setLutThumbTick((n) => n + 1));
+    return () => {
+      unsubThumbs();
+      clearHoverPreview();
+      if (auditionAudioRef.current) {
+        auditionAudioRef.current.pause();
+        auditionAudioRef.current.removeAttribute('src');
+        auditionAudioRef.current.load();
+      }
+    };
+  }, []);
+
+  const stopAudition = () => {
+    if (auditionAudioRef.current) {
+      auditionAudioRef.current.pause();
+      auditionAudioRef.current.currentTime = 0;
+    }
+    setPlayingAudioId(null);
+  };
+
+  const toggleAudition = (item: LocalEffectItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (playingAudioId === item.id) {
+      stopAudition();
+      return;
+    }
+    let el = auditionAudioRef.current;
+    if (!el) {
+      el = document.createElement('audio');
+      el.crossOrigin = 'anonymous';
+      el.onended = () => setPlayingAudioId(null);
+      auditionAudioRef.current = el;
+    }
+    el.pause();
+    el.src = item.mediaUrl;
+    el.currentTime = 0;
+    el.volume = 0.85;
+    el.play().catch(() => {});
+    setPlayingAudioId(item.id);
+  };
+
+  const toggleFavorite = (filePath: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      try {
+        localStorage.setItem(FAV_STORAGE_KEY, JSON.stringify(Array.from(next)));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!window.shutdacut) return;
@@ -134,6 +276,7 @@ export const EffectsLibrary: React.FC = () => {
       const res = await window.shutdacut.chooseEffectsPackFolder();
       if (res.ok) {
         setPackScan(res);
+        setSelectedGroup('all');
         setVisibleLimit(48);
         pushToast(
           `Linked local pack (${res.counts.lut} LUTs, ${res.counts.overlay} overlays, ${res.counts.sticker} stickers, ${res.counts.audio} audio)`,
@@ -155,23 +298,48 @@ export const EffectsLibrary: React.FC = () => {
     try {
       const res = await window.shutdacut.scanEffectsPack(packScan?.folderPath);
       setPackScan(res);
+      setSelectedGroup('all');
       setVisibleLimit(48);
     } finally {
       setScanning(false);
     }
   };
 
+  const availableGroups = useMemo(() => {
+    if (!packScan?.items) return [];
+    const counts = new Map<string, number>();
+    for (const item of packScan.items) {
+      if (category !== 'all' && item.category !== category) continue;
+      const g = item.group || 'Core Pack';
+      counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => {
+        if (a.name === 'Core Pack') return -1;
+        if (b.name === 'Core Pack') return 1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [packScan, category]);
+
   const filteredItems = useMemo(() => {
     if (!packScan?.items) return [];
     const q = search.trim().toLowerCase();
     return packScan.items.filter((item) => {
+      if (favoritesOnly && !favorites.has(item.filePath)) return false;
       if (category !== 'all' && item.category !== category) return false;
-      if (q && !item.name.toLowerCase().includes(q)) return false;
+      if (selectedGroup !== 'all' && (item.group || 'Core Pack') !== selectedGroup) return false;
+      if (q) {
+        const nameHit = item.name.toLowerCase().includes(q);
+        const groupHit = (item.group || '').toLowerCase().includes(q);
+        if (!nameHit && !groupHit) return false;
+      }
       return true;
     });
-  }, [packScan, category, search]);
+  }, [packScan, category, selectedGroup, search, favoritesOnly, favorites]);
 
   const handleApplyEffectItem = async (item: LocalEffectItem) => {
+    clearHoverPreview();
     if (item.category === 'lut') {
       applyCubeLutToSelected(item.filePath, item.name, { preferMainFootage: true });
       return;
@@ -208,20 +376,25 @@ export const EffectsLibrary: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-      {/* Sub-tabs: Pack | Transitions | Split */}
+      {/* Sub-tabs: Pack | FX | Trans | Split */}
       <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
-        <div className="grid grid-cols-3 gap-1">
+        <div className="grid grid-cols-4 gap-1">
           {(
             [
               { id: 'pack', label: 'Pack', icon: Sparkles },
-              { id: 'transitions', label: 'Transitions', icon: Wand2 },
+              { id: 'fx', label: 'FX', icon: Zap },
+              { id: 'transitions', label: 'Trans', icon: Wand2 },
               { id: 'split', label: 'Split', icon: LayoutGrid },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
-              onClick={() => setSection(id)}
+              onClick={() => {
+                clearHoverPreview();
+                stopAudition();
+                setSection(id);
+              }}
               className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors min-w-0 ${
                 section === id
                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
@@ -234,6 +407,91 @@ export const EffectsLibrary: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {/* BUILT-IN VIDEO FX SHADERS & ADJUSTMENT LAYERS (Zero Downloads Needed!) */}
+      {section === 'fx' && (
+        <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-3">
+          {/* 1-Click Adjustment Layer Card */}
+          <button
+            type="button"
+            onClick={() => addAdjustmentLayer()}
+            className="w-full p-2.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/50 text-left transition-colors flex items-center gap-2.5"
+          >
+            <div className="w-8 h-8 rounded bg-violet-500/25 border border-violet-400/40 flex items-center justify-center shrink-0 text-violet-300">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-bold text-[#F1F3F5]">+ Add Adjustment Layer</div>
+              <div className="text-[9.5px] text-[#9AA0AC] leading-tight">
+                Grade 10+ clips underneath at once with any LUT, Color or Video FX
+              </div>
+            </div>
+          </button>
+
+          <div className="space-y-1.5">
+            <div className="text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+              Built-In Video FX (Hover to Preview · 1:1 Export)
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {BUILTIN_VIDEO_FX.map((fx) => {
+                const curVal = activeLutClip?.videoFx?.[fx.key] ?? 0;
+                const isActive = curVal > 0.01;
+                return (
+                  <button
+                    key={fx.key}
+                    type="button"
+                    onMouseEnter={() =>
+                      scheduleHoverPreview(
+                        {
+                          kind: 'videoFx',
+                          label: `${fx.label} (FX)`,
+                          videoFx: { [fx.key]: fx.defaultVal },
+                        },
+                        45
+                      )
+                    }
+                    onMouseLeave={clearHoverPreview}
+                    onClick={() => {
+                      clearHoverPreview();
+                      if (!selectedClip || (selectedClip.kind !== 'video' && selectedClip.kind !== 'image' && selectedClip.kind !== 'adjustment')) {
+                        pushToast('Select a video, image, or Adjustment Layer clip first', 'info');
+                        return;
+                      }
+                      commitHistorySnapshot();
+                      updateSelectedVideoFx({ [fx.key]: isActive ? 0 : fx.defaultVal });
+                    }}
+                    title={`${fx.desc} — hover to preview, click to ${isActive ? 'disable' : 'apply'}`}
+                    className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors ${
+                      isActive
+                        ? 'border-signal-500 ring-1 ring-signal-500/40'
+                        : 'border-[var(--hairline)] hover:border-signal-500/60'
+                    }`}
+                  >
+                    <div
+                      className="h-12 relative flex items-center justify-center"
+                      style={{ background: fx.previewGrad }}
+                    >
+                      <span
+                        className={`absolute top-1 left-1 px-1 py-0.5 rounded text-[8px] font-mono uppercase ${
+                          isActive ? 'bg-signal-500 text-[#0C0D0F] font-bold' : 'bg-black/75 text-white'
+                        }`}
+                      >
+                        {isActive ? `${Math.round(curVal * 100)}%` : 'FX'}
+                      </span>
+                    </div>
+                    <div className="px-1.5 py-1">
+                      <div className="text-[10px] font-semibold text-[#F1F3F5] truncate">{fx.label}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[9.5px] text-[#636976] leading-relaxed pt-1">
+              Fine-tune any active FX intensity in <strong>Inspector → Video → Video FX &amp; Cleanup</strong>.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* BUILT-IN TRANSITIONS & TRUE A→B DISSOLVES */}
       {section === 'transitions' && (
@@ -286,7 +544,19 @@ export const EffectsLibrary: React.FC = () => {
                   <button
                     key={tr.id}
                     type="button"
-                    onClick={() => setSelectedClipTransition(tr.id, transitionDurMs)}
+                    onMouseEnter={() =>
+                      scheduleHoverPreview({
+                        kind: 'transition',
+                        label: `${tr.label} (Transition)`,
+                        transitionType: tr.id,
+                        durationMs: transitionDurMs,
+                      }, 45)
+                    }
+                    onMouseLeave={clearHoverPreview}
+                    onClick={() => {
+                      clearHoverPreview();
+                      setSelectedClipTransition(tr.id, transitionDurMs);
+                    }}
                     title={tr.desc}
                     className={`h-8 px-1.5 rounded border text-[10px] font-medium flex items-center justify-center text-center transition-colors ${
                       active
@@ -312,7 +582,19 @@ export const EffectsLibrary: React.FC = () => {
                   <button
                     key={tr.id}
                     type="button"
-                    onClick={() => setSelectedClipTransition(tr.id, transitionDurMs)}
+                    onMouseEnter={() =>
+                      scheduleHoverPreview({
+                        kind: 'transition',
+                        label: `${tr.label} (Transition)`,
+                        transitionType: tr.id,
+                        durationMs: transitionDurMs,
+                      }, 45)
+                    }
+                    onMouseLeave={clearHoverPreview}
+                    onClick={() => {
+                      clearHoverPreview();
+                      setSelectedClipTransition(tr.id, transitionDurMs);
+                    }}
                     title={tr.desc}
                     className={`h-8 px-1.5 rounded border text-[10px] font-medium flex items-center justify-center text-center transition-colors ${
                       active
@@ -392,18 +674,36 @@ export const EffectsLibrary: React.FC = () => {
 
             {packScan?.ok && (
               <>
-                <div className="relative">
-                  <Search className="w-3 h-3 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setVisibleLimit(48);
+                <div className="flex items-center gap-1">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-3 h-3 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setVisibleLimit(48);
+                      }}
+                      placeholder={`Search ${packScan.items.length} local assets…`}
+                      className="w-full h-6 pl-6 pr-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder-[#636976] outline-none focus:border-signal-500/60"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFavoritesOnly((v) => !v);
+                      setVisibleLimit(60);
                     }}
-                    placeholder={`Search ${packScan.items.length} local assets…`}
-                    className="w-full h-6 pl-6 pr-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder-[#636976] outline-none focus:border-signal-500/60"
-                  />
+                    title={favoritesOnly ? 'Showing Starred Favorites (click to show all)' : `Filter Starred Favorites (${favorites.size})`}
+                    className={`h-6 px-1.5 rounded border text-[9.5px] font-mono flex items-center gap-1 shrink-0 transition-colors ${
+                      favoritesOnly
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-400 font-bold'
+                        : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-amber-400'
+                    }`}
+                  >
+                    <Star className={`w-2.5 h-2.5 ${favoritesOnly ? 'fill-amber-400' : ''}`} />
+                    {favorites.size > 0 && <span>{favorites.size}</span>}
+                  </button>
                 </div>
                 <div className="grid grid-cols-5 gap-1">
                   {(
@@ -420,6 +720,7 @@ export const EffectsLibrary: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setCategory(pill.id);
+                        setSelectedGroup('all');
                         setVisibleLimit(48);
                       }}
                       title={`${
@@ -439,6 +740,29 @@ export const EffectsLibrary: React.FC = () => {
                     </button>
                   ))}
                 </div>
+                {availableGroups.length > 1 && (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[9px] font-mono uppercase text-[#636976] shrink-0">Pack</span>
+                    <select
+                      value={selectedGroup}
+                      onChange={(e) => {
+                        setSelectedGroup(e.target.value);
+                        setVisibleLimit(60);
+                      }}
+                      className="flex-1 min-w-0 h-6 px-1.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500/60 text-[10px] text-[#F1F3F5] outline-none truncate"
+                      title="Filter by subfolder pack inside your linked local folder"
+                    >
+                      <option value="all">
+                        All Folders ({availableGroups.reduce((s, g) => s + g.count, 0)})
+                      </option>
+                      {availableGroups.map((g) => (
+                        <option key={g.name} value={g.name}>
+                          {g.name} ({g.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 {activeLutPath && (
                   <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-signal-500/12 border border-signal-500/35 text-[9px]">
                     <span className="text-signal-500 font-semibold truncate">
@@ -478,27 +802,55 @@ export const EffectsLibrary: React.FC = () => {
               <div className="space-y-1">
                 {filteredItems.slice(0, visibleLimit).map((item) => {
                   const isBusy = busyId === item.id;
+                  const isPlayingThis = playingAudioId === item.id;
+                  const isFav = favorites.has(item.filePath);
                   return (
-                    <button
+                    <div
                       key={item.id}
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleApplyEffectItem(item)}
-                      title={`${item.name} — click to drop on audio track`}
-                      className="w-full px-2 py-1.5 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 flex items-center gap-2 text-left transition-colors"
+                      onClick={() => !isBusy && handleApplyEffectItem(item)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && !isBusy) handleApplyEffectItem(item);
+                      }}
+                      title={`${item.name} — click ▶ to audition, click row to drop on audio track`}
+                      className="w-full px-1.5 py-1.5 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 flex items-center gap-1.5 text-left transition-colors cursor-pointer"
                     >
-                      {isBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-signal-500 shrink-0" />
-                      ) : (
-                        <Music className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => toggleAudition(item, e)}
+                        className={`w-5 h-5 rounded flex items-center justify-center shrink-0 transition-colors ${
+                          isPlayingThis
+                            ? 'bg-emerald-500 text-[#0C0D0F]'
+                            : 'bg-carbon-800 hover:bg-emerald-500/25 text-emerald-400'
+                        }`}
+                        title={isPlayingThis ? 'Stop preview' : 'Audition sound'}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        ) : isPlayingThis ? (
+                          <Square className="w-2.5 h-2.5 fill-current" />
+                        ) : (
+                          <Play className="w-2.5 h-2.5 fill-current ml-0.5" />
+                        )}
+                      </button>
                       <span className="text-[10.5px] font-medium text-[#F1F3F5] truncate flex-1">
                         {item.name}
                       </span>
                       <span className="px-1 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[8px] font-mono uppercase text-[#9AA0AC] shrink-0">
                         {item.subLabel || 'Audio'}
                       </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={(e) => toggleFavorite(item.filePath, e)}
+                        className={`w-4 h-4 grid place-items-center shrink-0 transition-colors ${
+                          isFav ? 'text-amber-400' : 'text-[#636976] hover:text-amber-400'
+                        }`}
+                        title={isFav ? 'Remove from Favorites' : 'Add to Favorites'}
+                      >
+                        <Star className={`w-2.5 h-2.5 ${isFav ? 'fill-amber-400' : ''}`} />
+                      </button>
+                    </div>
                   );
                 })}
                 {filteredItems.length > visibleLimit && (
@@ -517,6 +869,12 @@ export const EffectsLibrary: React.FC = () => {
                   {filteredItems.slice(0, visibleLimit).map((item) => {
                     const isBusy = busyId === item.id;
                     const isActiveLut = item.category === 'lut' && activeLutPath === item.filePath;
+                    const isFav = favorites.has(item.filePath);
+                    const autoLutThumb =
+                      item.category === 'lut' && !item.thumbnailUrl
+                        ? getOrQueueLutThumb(item.filePath)
+                        : null;
+                    const resolvedThumb = item.thumbnailUrl || autoLutThumb;
                     const Icon =
                       item.category === 'lut'
                         ? Palette
@@ -526,28 +884,56 @@ export const EffectsLibrary: React.FC = () => {
                             ? Sticker
                             : Music;
                     return (
-                      <button
+                      <div
                         key={item.id}
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleApplyEffectItem(item)}
-                        title={`${item.name} — click to ${
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isBusy) handleApplyEffectItem(item);
+                        }}
+                        onMouseEnter={() => {
+                          if (item.category === 'lut') {
+                            scheduleHoverPreview({
+                              kind: 'lut',
+                              label: `${item.name} (LUT)`,
+                              lutPath: item.filePath,
+                            });
+                          } else if (item.category === 'overlay') {
+                            scheduleHoverPreview({
+                              kind: 'overlay',
+                              label: `${item.name} (FX)`,
+                              mediaUrl: item.mediaUrl,
+                              filePath: item.filePath,
+                              blendMode: item.blendMode || 'screen',
+                            }, 85);
+                          } else if (item.category === 'sticker') {
+                            scheduleHoverPreview({
+                              kind: 'sticker',
+                              label: `${item.name} (Sticker)`,
+                              mediaUrl: item.mediaUrl,
+                              filePath: item.filePath,
+                            }, 85);
+                          }
+                        }}
+                        onMouseLeave={clearHoverPreview}
+                        onClick={() => !isBusy && handleApplyEffectItem(item)}
+                        title={`${item.name}${item.group ? ` [${item.group}]` : ''} — hover to preview, click to ${
                           isActiveLut
                             ? 'remove 3D LUT'
                             : item.category === 'lut'
                               ? 'apply 3D LUT to footage'
                               : 'stack onto timeline'
                         }`}
-                        className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors ${
+                        className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors cursor-pointer ${
                           isActiveLut
                             ? 'border-signal-500 ring-1 ring-signal-500/40'
                             : 'border-[var(--hairline)] hover:border-signal-500/60'
                         }`}
                       >
                         <div className="h-14 bg-[#08090B] relative flex items-center justify-center overflow-hidden">
-                          {item.thumbnailUrl ? (
+                          {resolvedThumb ? (
                             <img
-                              src={item.thumbnailUrl}
+                              src={resolvedThumb}
                               alt={item.name}
                               loading="lazy"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform"
@@ -570,6 +956,18 @@ export const EffectsLibrary: React.FC = () => {
                                   ? item.blendMode
                                   : item.category}
                           </span>
+                          <button
+                            type="button"
+                            onClick={(e) => toggleFavorite(item.filePath, e)}
+                            title={isFav ? 'Remove from Favorites' : 'Star Favorite'}
+                            className={`absolute top-1 right-1 w-4 h-4 rounded bg-black/65 grid place-items-center transition-opacity ${
+                              isFav
+                                ? 'opacity-100 text-amber-400'
+                                : 'opacity-0 group-hover:opacity-100 text-white/80 hover:text-amber-400'
+                            }`}
+                          >
+                            <Star className={`w-2.5 h-2.5 ${isFav ? 'fill-amber-400' : ''}`} />
+                          </button>
                           {isBusy && (
                             <div className="absolute inset-0 bg-black/60 flex items-center justify-center">
                               <Loader2 className="w-4 h-4 animate-spin text-signal-500" />
@@ -580,8 +978,13 @@ export const EffectsLibrary: React.FC = () => {
                           <div className="text-[10px] font-medium text-[#F1F3F5] truncate">
                             {item.name}
                           </div>
+                          {item.group && item.group !== 'Core Pack' && selectedGroup === 'all' && (
+                            <div className="text-[8.5px] text-[#636976] truncate">
+                              {item.group}
+                            </div>
+                          )}
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

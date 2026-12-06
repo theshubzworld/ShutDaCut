@@ -130,6 +130,26 @@ export const CommandPalette: React.FC = () => {
         },
       },
       {
+        id: 'add-adjustment-layer',
+        label: 'Add Adjustment Layer',
+        hint: 'Grade multiple clips at once on V2/V3',
+        keywords: 'adjustment layer color grade lut vignette film grain glow',
+        icon: Sparkles,
+        run: () => {
+          useEditorStore.getState().addAdjustmentLayer();
+        },
+      },
+      {
+        id: 'detect-beats',
+        label: 'Detect Beats (Auto Markers)',
+        hint: 'Place snap-able beat markers along music',
+        keywords: 'beat beats rhythm bpm music markers snap sync',
+        icon: AudioWaveform,
+        run: async () => {
+          await useEditorStore.getState().detectBeatsOnClip();
+        },
+      },
+      {
         id: 'add-title',
         label: 'Add Title / Hook Overlay',
         hint: 'Insert on T1 at playhead',

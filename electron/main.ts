@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import type {
   AiUpscaleRequest,
   AudioSyncRequest,
+  BeatDetectRequest,
   ExportConfig,
   GroqTranscribeRequest,
   GroqTranslateRequest,
@@ -12,6 +13,7 @@ import type {
   StabilizeVideoRequest,
 } from '../shared/types';
 import { syncAudioClipsOffset } from './audioSync';
+import { detectAudioBeats } from './beatDetect';
 import { stabilizeVideoClip } from './videoStabilize';
 import { cancelActiveExport, runProjectExport } from './exporter';
 import {
@@ -260,6 +262,7 @@ function createWindow(): void {
 function registerIpc(): void {
   ipcMain.handle('sdc:capabilities', () => detectCapabilities());
   ipcMain.handle('sdc:sync-audio-clips', (_ev, req: AudioSyncRequest) => syncAudioClipsOffset(req));
+  ipcMain.handle('sdc:detect-beats', (_ev, req: BeatDetectRequest) => detectAudioBeats(req));
   ipcMain.handle('sdc:stabilize-video', (_ev, req: StabilizeVideoRequest) => stabilizeVideoClip(req));
 
   ipcMain.handle('sdc:pick-media', async () => {

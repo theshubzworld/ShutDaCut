@@ -53,9 +53,9 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | ✂️ Split, ripple-trim, dissolve or slip/slide | `B` / `Q` / `W` / `Y` / `Shift+D` | Zero-glitch blade cuts, true A→B Cross Dissolves, 1-frame stepping (`←`/`→`), and edge auto-scroll. |
 | ⚡ Speed curves, animations & cleanup | **Inspector → Video** | 6 Speed Curves + Smooth Slow-Mo, 15 In/Out/Combo animations, Blurred Bg, De-Noise, De-Flicker & 2-Pass Stabilize. |
 | ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 FFmpeg export. |
-| 🎨 Grade with 3D `.CUBE` LUTs or Match | **Color Tab** | Load any `.CUBE` 3D LUT, auto-match colors from a reference image, or drag the Before/After wipe. |
-| ✨ Stack overlays, stickers & custom fonts | **Media \| Effects** | Link any local asset pack (`.cube`, `.mp4`, alpha `.webm`, `.mp3`, `.ttf`) + 13 transitions & split-screen. |
-| 🎙️ Sync audio, Voice FX & translate captions | **Timeline / Audio / Script** | 1-click Audio Waveform Sync, 6 Voice Changers, multi-track `T1/T2/T3` karaoke + 10-language AI translation. |
+| 🎨 Grade with WebGL2 3D `.CUBE` LUTs & Adjustment Layers | **Color / Effects** | Full-res GPU LUTs with Live Hover Preview, auto-generated LUT thumbnails, AI Color Match & Adjustment Layers. |
+| ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
+| 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
 | 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
@@ -98,15 +98,15 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **15 Clip & Caption Animations (`In / Out / Combo`):** Live 60fps preview + 1:1 FFmpeg export for **In** (`Pop In`, `Slide Up/Down`, `Focus Pull`, `Spin In`), **Out** (`Fade Out`, `Zoom Out`, `Slide Out`, `Blur Out`), and **Combo** (`Slow Zoom In/Out`, `Pendulum Sway`, `Beat Pulse`, `Handheld Drift`).
 - **Blurred Video Background, De-Noise, De-Flicker & 2-Pass Stabilize:** 1-click **Blurred Video Background** behind vertical/letterboxed footage, **Reduce Image Noise** (`hqdn3d`), **Remove Flicker** (`deflicker`), and Hollywood **2-Pass Video Stabilization** (`vidstabdetect` → `vidstabtransform`) saved cleanly into your workspace.
 
-### 🎨 1:1 WYSIWYG Color Grading, 3D `.CUBE` LUTs, AI Color Palette & Split-Wipe Compare
-- **Universal 3D `.CUBE` LUT Engine:** Load any standard `.CUBE` 3D LUT file with real-time trilinear preview, adjustable intensity, and exact 1:1 FFmpeg `lut3d` export parity.
-- **AI Color Palette (100% Local Match):** Pick any movie still or reference image to extract a 5-swatch palette and auto-match exposure, contrast, warmth, tint & saturation locally with 1:1 export parity.
-- **Clip Blend Modes, Native Transitions & Split-Screen:** `Screen`, `Add`, `Lighten`, `Multiply`, and `Overlay` blend modes for light leaks/bokeh on `V2`, 8 built-in entrance transitions (`Fade`, `Dissolve`, `Slide L/R`, `Wipe L/R`, `Zoom In`, `Iris Open`), and 1-click Split-Screen / PiP layouts (`2-Up`, `3-Up`, `4-Grid`, `PiP`) — all 100% local and exported 1:1.
-- **Local Effects Pack Browser (`Media | Effects`) & Custom Fonts:** Link any local folder on your PC containing `.CUBE` LUTs, `.MP4` overlays, transparent alpha `.WEBM` stickers, `.MP3`/`.WAV` SFX & music, or `.TTF`/`.OTF` fonts. Dropping stacked effects auto-creates upper tracks (`V3`, `V4` / `A3`) cleanly, `.CUBE` LUTs target main footage intelligently, and custom `.TTF`/`.OTF` fonts load live in Canvas2D and burn 1:1 via FFmpeg `ass=fontsdir=...`.
-- **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
-- **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
+### 🎨 1:1 WYSIWYG Color Grading, WebGL2 3D `.CUBE` LUTs, Adjustment Layers & Video FX
+- **Full-Res WebGL2 GPU 3D `.CUBE` LUT Engine + Live Hover Preview:** Glide your mouse over any `.CUBE` LUT, FX Overlay, Sticker, Transition, Animation, or built-in Video FX card to see it live at full native HD resolution on your Cinema Monitor (zero Undo clutter!). Missing `.CUBE` thumbnails auto-generate on the GPU using a frame from your active video.
+- **Adjustment Layers:** Drop a single violet **Adjustment Layer** onto `V2`/`V3` above 10+ cut clips to apply a LUT, Color Grade, Vignette, or Video FX across every clip underneath at once — with 1:1 FFmpeg export parity.
+- **5 Built-In Video FX Shaders (Zero Downloads Needed):** **Dream Glow (Halation)**, **35mm Film Grain**, **RGB Split (Chromatic Aberration)**, **VHS Retro Scanlines**, and **Cinema 2.39:1 Letterbox Bars** — live hover preview, `0%–100%` intensity sliders, and exact 1:1 FFmpeg export.
+- **Smart Local Effects Pack (`Pack | FX | Trans | Split`):** Link any local folder on your PC (`.cube`, `.mp4`, transparent `.png` frames/bars, alpha `.webm` stickers, `.mp3`/`.wav` SFX & music, `.ttf`/`.otf` fonts) with **automatic subfolder `Pack` filters**, **`★` Favorites**, and **1-click `▶` Audio Audition**.
+- **AI Color Palette, Blend Modes & Split-Wipe Compare:** Local reference-image color match, `Screen`/`Add`/`Lighten`/`Multiply`/`Overlay` blend modes, 5 cinematic Gradient Washes, and interactive **Before / After Split-Wipe** right on the Cinema Monitor.
 
-### 🎙️ Live WebAudio Mixing, Voice Changer, Waveform Sync & Cut Da Silence
+### 🎙️ Live WebAudio Mixing, Beat Detection, Voice Changer, Waveform Sync & Cut Da Silence
+- **1-Click Beat Detection (Auto-Snap Markers):** Local audio onset analysis estimates BPM and drops compact emerald beat diamonds (`◆`) onto the timeline ruler so clips and Blade cuts snap directly to every musical kick and drop.
 - **1-Click Audio Waveform Sync:** Select 2+ clips recorded to the same song or multi-cam audio and click **Sync Audio** — local FFT cross-correlation aligns them to the exact millisecond (`0 ms` accuracy) automatically.
 - **6 Live Voice Changer Presets:** `Deep Voice`, `High / Chipmunk`, `Radio / Megaphone`, `Robot`, `Echo Hall`, and `Lo-Fi Warm` — heard live via WebAudio DSP and exported 1:1 via FFmpeg.
 - **Real-Time Audio Chain & Auto-Fit Music:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, keyframed Volume automation, Stereo VU Meter, 1-click `Trim / Loop Fit` or `Stretch to Fit` BGM, and **Cut Da Silence** dead-air remover.

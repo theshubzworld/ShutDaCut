@@ -59,6 +59,26 @@ export interface ClipVideoFx {
   deflicker?: boolean; // FFmpeg deflicker LED/timelapse flicker removal
   blurBg?: boolean; // Live blurred video background fill (great for 16:9 inside 9:16!)
   blurBgStrength?: number; // 0.2..1.0 (default 0.65)
+  // Built-in Creative Video FX Shaders (0..1 intensity — live preview + 1:1 FFmpeg export)
+  filmGrain?: number; // 35mm organic film grain
+  dreamGlow?: number; // Soft cinematic halation / highlight bloom
+  rgbSplit?: number; // Chromatic aberration / RGB channel offset
+  vhsRetro?: number; // Retro VHS scanlines + analog color drift
+  cinemaBars?: number; // 2.39:1 widescreen cinematic letterbox bars
+}
+
+export interface BeatDetectRequest {
+  filePath: string;
+  startSec?: number;
+  durationSec?: number;
+  sensitivity?: number; // 0.2..1.0 (default 0.55)
+}
+
+export interface BeatDetectResult {
+  ok: boolean;
+  bpm: number;
+  beatTimesMs: number[]; // relative to clip startSec (0..durationMs)
+  error?: string;
 }
 
 export interface ClipAnimation {
@@ -98,6 +118,7 @@ export interface LocalEffectItem {
   id: string;
   name: string;
   category: LocalEffectCategory;
+  group?: string; // Auto-detected subfolder / pack name (e.g. 'ON1 · Portrait', 'Screen', 'SFX')
   subLabel?: string; // e.g. 'SFX', 'Music', 'Screen', 'Multiply'
   filePath: string;
   mediaUrl: string;
@@ -261,7 +282,7 @@ export interface TimelineClip {
   id: string;
   trackId: string;
   assetId: string | null;
-  kind: 'video' | 'audio' | 'image' | 'text';
+  kind: 'video' | 'audio' | 'image' | 'text' | 'adjustment';
   name: string;
   timelineStartMs: number;
   durationMs: number;
@@ -525,6 +546,7 @@ export interface ShutDaCutBridge {
     options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
   syncAudioClips: (req: AudioSyncRequest) => Promise<AudioSyncResult>;
+  detectBeats: (req: BeatDetectRequest) => Promise<BeatDetectResult>;
   stabilizeVideoClip: (req: StabilizeVideoRequest) => Promise<StabilizeVideoResult>;
   transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
   translateCaptionsGroq: (req: GroqTranslateRequest) => Promise<GroqTranslateResult>;
