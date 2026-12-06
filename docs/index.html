@@ -77,7 +77,7 @@
             href="https://github.com/theshubzworld/ShutDaCut/releases"
             class="btn btn-primary btn-sm"
           >
-            Get App <span class="btn-text-hide" data-latest-version>v0.1.0</span>
+            Get App <span class="btn-text-hide" data-latest-version>v0.3.2</span>
           </a>
         </div>
       </div>
@@ -97,9 +97,9 @@
               Grade. <span class="accent">Upscale.</span>
             </h1>
             <p class="hero-sub">
-              A free, open-source Windows creator video editor with a 60fps multi-track timeline, Groq Whisper
-              word-synced lyrics, Premiere-style Color &amp; WebAudio EQ, and standalone NVIDIA NGX 4K upscaling — zero
-              watermarks, zero login.
+              A free, open-source Windows creator video editor with 60fps multi-track editing, full Keyframing, 3D
+              <code>.CUBE</code> LUTs &amp; Local Asset Packs, Groq Whisper karaoke + AI translation, custom fonts, a
+              Universal Workspace, and optional NVIDIA NGX 4K upscaling — zero watermarks, zero login.
             </p>
 
             <div class="hero-cta-row">
@@ -126,7 +126,7 @@
             </div>
 
             <div class="release-meta">
-              <span class="meta-pill">Version: <strong data-latest-version>v0.1.0</strong></span>
+              <span class="meta-pill">Version: <strong data-latest-version>v0.3.2</strong></span>
               <span class="meta-pill">Export: <strong>NVENC + x264</strong></span>
               <span class="meta-pill">License: <strong>Apache 2.0</strong></span>
               <span class="meta-pill">Account: <strong>None required</strong></span>
@@ -269,14 +269,14 @@
                 <span class="feature-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
                 </span>
-                <span class="feature-tag">B · Q · W</span>
+                <span class="feature-tag">B · Q · W · Y</span>
               </div>
-              <h3>60fps Multi-Track &amp; Multi-Select</h3>
-              <p>Five dedicated tracks (<code>V2</code>, <code>V1</code>, <code>T1</code>, <code>A1</code>, <code>A2</code>) with marquee box selection, locked group drag, and batch Inspector edits.</p>
+              <h3>60fps Multi-Track, Keyframing &amp; Slip/Slide</h3>
+              <p>Dynamic multi-track stacking (<code>V1</code>–<code>V4+</code>, <code>T1</code>, <code>A1</code>–<code>A3+</code>) with keyframe diamonds, marquee multi-select, and Exact Duration control.</p>
               <ul class="feature-bullets">
-                <li>Blade split (<code>B</code>/<code>C</code>), ripple trim (<code>Q</code>/<code>W</code>), &amp; Copy/Paste Attributes</li>
-                <li>Extract Audio (<code>Ctrl+Shift+A</code>), Track Solo (<code>S</code>), &amp; Disable Clip (<code>E</code>)</li>
-                <li>FFmpeg Freeze Frame, Monitor Snapshot PNG &amp; smooth zoom</li>
+                <li>Animate Scale, Pos X/Y, Rotation, Opacity &amp; Volume (1:1 FFmpeg parity)</li>
+                <li>Blade (<code>B</code>/<code>C</code>), Ripple Trim (<code>Q</code>/<code>W</code>), &amp; Slip/Slide (<code>Y</code> / <code>Shift+Y</code>)</li>
+                <li>8 built-in Transitions + gapless Split-Screen &amp; PiP layouts</li>
               </ul>
             </article>
 
@@ -285,14 +285,14 @@
                 <span class="feature-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
                 </span>
-                <span class="feature-tag">1:1 Parity</span>
+                <span class="feature-tag">3D LUT + Match</span>
               </div>
-              <h3>Premiere Color, Washes &amp; Split-Wipe</h3>
-              <p>Dial in Exposure, Contrast, Saturation, Temp, Tint, Highlights, Shadows, Vignette, Sharpen, and cinematic gradient washes.</p>
+              <h3>3D .CUBE LUTs, AI Color Match &amp; Blend Modes</h3>
+              <p>Load any Adobe <code>.CUBE</code> 3D LUT, auto-match colors from a movie still locally, and composite overlays with <code>Screen</code>/<code>Add</code>/<code>Multiply</code> blend modes.</p>
               <ul class="feature-bullets">
-                <li>Interactive Before/After wipe right on the Cinema Monitor</li>
-                <li>Identical RGBA overlay &amp; color curves in FFmpeg export</li>
-                <li>Monitor viewport stays neutral <code>#08090B</code> dark in all themes</li>
+                <li>Local Effects Pack Browser (<code>.cube</code>, <code>.mp4</code>, alpha <code>.webm</code>, <code>.mp3</code>, <code>.ttf</code>)</li>
+                <li>Interactive Before/After split-wipe right on the Cinema Monitor</li>
+                <li>Exact trilinear <code>lut3d</code>, blend &amp; <code>libvpx</code> alpha parity on export</li>
               </ul>
             </article>
 
@@ -301,14 +301,14 @@
                 <span class="feature-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 </span>
-                <span class="feature-tag">Groq Whisper</span>
+                <span class="feature-tag">Groq AI + Fonts</span>
               </div>
-              <h3>Word-Synced Lyrics &amp; Karaoke</h3>
-              <p>Transcribe English, Hindi, or Hinglish in under a second using your own free Groq key with exact per-word timing.</p>
+              <h3>Word Karaoke, AI Translation &amp; Custom Fonts</h3>
+              <p>Transcribe English, Hindi, or Hinglish in under a second, translate captions into 10 languages in 1 click, and style with custom <code>.TTF</code>/<code>.OTF</code> fonts.</p>
               <ul class="feature-bullets">
-                <li>5 creator caption styles: Hormozi, Karaoke, Minimal, Neon, Cinema</li>
-                <li>Smart pause &amp; punctuation cue grouping + inline lyric editor</li>
-                <li>Export <code>.SRT</code> or burn exact ASS <code>\k</code> karaoke into MP4</li>
+                <li>5 viral styles: Hormozi, Karaoke, Minimal, Neon, Cinema</li>
+                <li>1-click AI translation preserving timestamps &amp; karaoke word sync</li>
+                <li>Custom <code>.TTF</code>/<code>.OTF</code> fonts rendered live &amp; via ASS <code>fontsdir</code></li>
               </ul>
             </article>
 
@@ -319,12 +319,12 @@
                 </span>
                 <span class="feature-tag">Live WebAudio</span>
               </div>
-              <h3>3-Band EQ, Compressor &amp; Cut Silence</h3>
-              <p>Shape voice and music live during playback with zero-latency WebAudio DSP and a stereo VU meter.</p>
+              <h3>3-Band EQ, Auto-Fit Music &amp; Cut Silence</h3>
+              <p>Shape voice and music live during playback with zero-latency WebAudio DSP, keyframed Volume automation, and 1-click BGM Auto-Fit.</p>
               <ul class="feature-bullets">
                 <li>Live Low/Mid/High EQ, Stereo Pan, Compressor &amp; Fade In/Out</li>
+                <li><strong>Auto-Fit Music:</strong> 1-click Trim/Loop Fit or Stretch to Timeline</li>
                 <li>1-click <strong>Cut Da Silence</strong> local dead-air remover</li>
-                <li>Audio filters mirrored cleanly into FFmpeg export chain</li>
               </ul>
             </article>
 
@@ -349,14 +349,14 @@
                 <span class="feature-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                 </span>
-                <span class="feature-tag">NVENC MP4</span>
+                <span class="feature-tag">NVENC + Workspace</span>
               </div>
-              <h3>Hardware Export &amp; Social Ratios</h3>
-              <p>Auto-detects <strong>NVIDIA NVENC (<code>h264_nvenc</code>)</strong> with automatic <code>libx264</code> fallback for every Windows PC.</p>
+              <h3>Universal Workspace &amp; Hardware Export</h3>
+              <p>One customizable <code>ShutDaCut\</code> folder holds Projects, Exports, Upscaled &amp; Snapshots, with auto-detected <strong>NVIDIA NVENC</strong> export.</p>
               <ul class="feature-bullets">
+                <li>Instant in-place <code>Ctrl+S</code>, Recent Projects &amp; 45s Auto-Recovery</li>
                 <li>1-click <code>9:16</code> Reels/Shorts, <code>16:9</code> YouTube, <code>1:1</code> &amp; <code>4:5</code> canvas</li>
-                <li>Toggleable TikTok / Reels / Shorts Safe Zone guides</li>
-                <li>4 cozy Studio Themes saved automatically to <code>localStorage</code></li>
+                <li>4 cozy Studio Themes + toggleable Safe Zone guides</li>
               </ul>
             </article>
           </div>
@@ -459,14 +459,20 @@
                   <td><span class="check-no">✕</span> Creative Cloud required</td>
                 </tr>
                 <tr>
-                  <td>60fps Multi-Track Timeline + NVENC Export</td>
+                  <td>60fps Multi-Track Timeline, Keyframing + NVENC</td>
                   <td class="col-shutdacut"><span class="check-yes">✓</span> Local FFmpeg + NVENC</td>
                   <td><span class="check-yes">✓</span></td>
                   <td><span class="check-yes">✓</span></td>
                 </tr>
                 <tr>
-                  <td>Word-Synced Karaoke &amp; Hinglish Lyrics</td>
-                  <td class="col-shutdacut"><span class="check-yes">✓</span> Free BYOK Groq Whisper</td>
+                  <td>3D .CUBE LUTs, Blend Modes &amp; Local Asset Packs</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> + Custom .TTF/.OTF Fonts</td>
+                  <td><span class="check-no">✕</span> Locked behind Pro</td>
+                  <td><span class="check-yes">✓</span></td>
+                </tr>
+                <tr>
+                  <td>Word-Synced Karaoke, Hinglish &amp; AI Translation</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Free BYOK Groq</td>
                   <td><span class="check-no">✕</span> Locked behind Pro</td>
                   <td>Basic captions</td>
                 </tr>
@@ -500,13 +506,13 @@
           <div class="trust-card">
             <div>
               <div class="section-kicker">Latest Release · <span id="latest-date">Open Source on GitHub</span></div>
-              <h3>ShutDaCut Studio <span data-latest-version>v0.1.0</span></h3>
+              <h3>ShutDaCut Studio <span data-latest-version>v0.3.2</span></h3>
             </div>
             <ul class="release-notes-list" id="latest-notes-list">
-              <li><strong>60fps Multi-Track Engine:</strong> Zero-rerender playhead clock, marquee multi-select, Blade/Q/W ripple &amp; Extract Audio.</li>
-              <li><strong>Groq Whisper Word Karaoke:</strong> Sub-second English/Hindi/Hinglish word timing + 5 viral caption presets + ASS <code>\k</code> burn-in.</li>
-              <li><strong>1:1 Color &amp; Live WebAudio EQ:</strong> Premiere-style grading, gradient washes, 3-band EQ, Compressor &amp; Cut Da Silence.</li>
-              <li><strong>Built-in Studio Sharp + 1-Click RTX NGX:</strong> Works on any PC out of the box, plus 1-click separate RTX NGX Pack (453 MB) for VSR 4K &amp; DLSS-FG.</li>
+              <li><strong>Universal ShutDaCut Workspace:</strong> One customizable folder for Projects, Exports, Upscaled &amp; Snapshots, with instant <code>Ctrl+S</code>, Recent Projects &amp; 45s Auto-Recovery.</li>
+              <li><strong>Universal Effects &amp; Custom Fonts:</strong> 3D <code>.CUBE</code> LUTs, Blend Modes, transparent <code>.webm</code> stickers, 8 Transitions, gapless Split-Screen, and local <code>.TTF</code>/<code>.OTF</code> fonts.</li>
+              <li><strong>Pro Creator Pack:</strong> Full Keyframing (Scale/Pos/Rot/Opacity/Volume), AI Color Match, Exact Duration, Audio Auto-Fit, Slip/Slide (<code>Y</code>), and 1-click AI Subtitle Translation.</li>
+              <li><strong>Built-in Studio Sharp + 1-Click RTX NGX:</strong> Works on any PC out of the box, plus 1-click separate RTX NGX Pack (453 MB) for VSR 4K, DLSS-FG &amp; DLSS 5.</li>
             </ul>
             <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
               <a
@@ -514,7 +520,7 @@
                 href="https://github.com/theshubzworld/ShutDaCut/releases/latest"
                 class="btn btn-primary btn-sm"
               >
-                Download (<span data-latest-version>v0.1.1</span>)
+                Download (<span data-latest-version>v0.3.2</span>)
               </a>
               <a
                 href="https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip"

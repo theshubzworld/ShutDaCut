@@ -162,6 +162,7 @@ interface EditorState {
   nativeHeight: number;
   fps: number;
   bgColor: string;
+  currentProjectPath: string | null;
   lastSavedText: string;
 
   // Workspace layout state
@@ -233,6 +234,7 @@ interface EditorState {
   setPxPerSec: (v: number) => void;
   setExportModalOpen: (v: boolean) => void;
   setCapabilities: (caps: SystemCapabilities) => void;
+  setCurrentProjectPath: (filePath: string | null) => void;
   setLastSavedText: (text: string) => void;
   pushToast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
@@ -389,6 +391,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   nativeHeight: 1080,
   fps: 30,
   bgColor: '#08090B',
+  currentProjectPath: null,
   lastSavedText: 'Local session',
 
   theme: loadSavedTheme(),
@@ -498,6 +501,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(18, Math.min(260, pxPerSec)) }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setCapabilities: (capabilities) => set({ capabilities }),
+  setCurrentProjectPath: (currentProjectPath) => set({ currentProjectPath }),
   setLastSavedText: (lastSavedText) => set({ lastSavedText }),
 
   pushToast: (message, tone = 'info') => {
@@ -2914,6 +2918,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       isPlaying: false,
       undoStack: [],
       redoStack: [],
+      currentProjectPath: null,
       lastSavedText: 'New project',
     });
   },

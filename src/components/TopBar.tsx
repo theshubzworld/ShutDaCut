@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Clock,
   Cpu,
   Download,
+  ExternalLink,
   FileText,
   Film,
+  FolderCog,
   FolderOpen,
   HelpCircle,
   Minus,
@@ -12,6 +15,7 @@ import {
   PanelLeft,
   PanelRight,
   Plus,
+  RotateCcw,
   Save,
   Scissors,
   Square,
@@ -19,7 +23,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { WorkspaceMode } from '../../shared/types';
+import type { WorkspaceInfo, WorkspaceMode } from '../../shared/types';
 import { useEditorStore, type StudioThemeId } from '../store/editorStore';
 import { BrandMark } from './BrandMark';
 
@@ -50,6 +54,8 @@ export const TopBar: React.FC = () => {
   const {
     projectName,
     setProjectName,
+    currentProjectPath,
+    setCurrentProjectPath,
     lastSavedText,
     setLastSavedText,
     theme,
@@ -75,8 +81,25 @@ export const TopBar: React.FC = () => {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const themeRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshWorkspaceInfo = () => {
+    if (!window.shutdacut) return;
+    window.shutdacut
+      .getWorkspaceInfo()
+      .then((info) => setWorkspaceInfo(info))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshWorkspaceInfo();
+  }, []);
+
+  useEffect(() => {
+    if (menuOpen) refreshWorkspaceInfo();
+  }, [menuOpen]);
 
   useEffect(() => {
     const close = (e: MouseEvent) => {
@@ -87,14 +110,26 @@ export const TopBar: React.FC = () => {
     return () => window.removeEventListener('mousedown', close);
   }, []);
 
-  const handleSave = async () => {
+  const handleSave = async (forceSaveAs = false) => {
     setMenuOpen(false);
     const payload = JSON.stringify(getProjectPayload(), null, 2);
     if (window.shutdacut) {
-      const saved = await window.shutdacut.saveProjectFile(payload, projectName);
+      const saved = await window.shutdacut.saveProjectFile(
+        payload,
+        projectName,
+        currentProjectPath,
+        forceSaveAs
+      );
       if (saved) {
-        setLastSavedText('Saved just now');
-        pushToast('Project saved', 'success');
+        const wasNew = !currentProjectPath || forceSaveAs;
+        setCurrentProjectPath(saved);
+        const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        setLastSavedText(`Saved ${t}`);
+        pushToast(
+          wasNew ? `Saved to ${saved.split(/[\\/]/).slice(-2).join('/')}` : 'Project saved',
+          'success'
+        );
+        refreshWorkspaceInfo();
       }
     } else {
       localStorage.setItem('shutdacut-project', payload);
@@ -103,15 +138,54 @@ export const TopBar: React.FC = () => {
     }
   };
 
-  const handleOpen = async () => {
+  const handleOpen = async (specificPath?: string) => {
     setMenuOpen(false);
     if (window.shutdacut) {
-      const res = await window.shutdacut.openProjectFile();
-      if (res && loadProjectJson(res.json)) pushToast('Project opened', 'success');
+      const res = await window.shutdacut.openProjectFile(specificPath);
+      if (res && loadProjectJson(res.json)) {
+        setCurrentProjectPath(res.filePath);
+        setLastSavedText('Opened');
+        pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
+        refreshWorkspaceInfo();
+      }
     } else {
       const raw = localStorage.getItem('shutdacut-project');
       if (raw && loadProjectJson(raw)) pushToast('Loaded saved project', 'success');
     }
+  };
+
+  const handleRecoverAutosave = async () => {
+    setMenuOpen(false);
+    if (!window.shutdacut) return;
+    const auto = await window.shutdacut.readAutosave();
+    if (auto && loadProjectJson(auto.json)) {
+      setCurrentProjectPath(null);
+      setLastSavedText('Recovered autosave');
+      pushToast('Recovered last autosaved timeline', 'success');
+    } else {
+      pushToast('No autosave backup found', 'info');
+    }
+  };
+
+  const handleChooseWorkspace = async () => {
+    if (!window.shutdacut) return;
+    const info = await window.shutdacut.chooseWorkspaceFolder();
+    if (info) {
+      setWorkspaceInfo(info);
+      pushToast(
+        info.createdSubfolder
+          ? `Created ShutDaCut workspace at ${info.rootDir}`
+          : `Workspace set to ${info.rootDir}`,
+        'success'
+      );
+    }
+  };
+
+  const handleResetWorkspace = async () => {
+    if (!window.shutdacut) return;
+    const info = await window.shutdacut.resetWorkspaceFolder();
+    setWorkspaceInfo(info);
+    pushToast(`Workspace reset to ${info.rootDir}`, 'info');
   };
 
   const handleImport = async () => {
@@ -163,7 +237,7 @@ export const TopBar: React.FC = () => {
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-10 z-50 w-52 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-xs">
+            <div className="absolute left-0 top-10 z-50 w-72 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-xs">
               <button
                 onClick={() => {
                   setMenuOpen(false);
@@ -175,7 +249,7 @@ export const TopBar: React.FC = () => {
                 <Plus className="w-3.5 h-3.5 text-[#9AA0AC]" /> New Project
               </button>
               <button
-                onClick={handleOpen}
+                onClick={() => handleOpen()}
                 className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center justify-between text-[#F1F3F5]"
               >
                 <span className="flex items-center gap-2">
@@ -184,14 +258,56 @@ export const TopBar: React.FC = () => {
                 <span className="text-[10px] font-mono text-[#636976]">Ctrl+O</span>
               </button>
               <button
-                onClick={handleSave}
+                onClick={() => handleSave(false)}
                 className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center justify-between text-[#F1F3F5]"
               >
                 <span className="flex items-center gap-2">
-                  <Save className="w-3.5 h-3.5 text-[#9AA0AC]" /> Save Project…
+                  <Save className="w-3.5 h-3.5 text-[#9AA0AC]" />
+                  {currentProjectPath ? 'Save Project' : 'Save Project…'}
                 </span>
                 <span className="text-[10px] font-mono text-[#636976]">Ctrl+S</span>
               </button>
+              <button
+                onClick={() => handleSave(true)}
+                className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center justify-between text-[#F1F3F5]"
+              >
+                <span className="flex items-center gap-2">
+                  <Save className="w-3.5 h-3.5 text-[#636976]" /> Save Project As…
+                </span>
+                <span className="text-[10px] font-mono text-[#636976]">Ctrl+Shift+S</span>
+              </button>
+
+              {workspaceInfo?.hasAutosave && (
+                <button
+                  onClick={handleRecoverAutosave}
+                  className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center justify-between text-signal-500"
+                >
+                  <span className="flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5" /> Recover Last Autosave
+                  </span>
+                </button>
+              )}
+
+              {workspaceInfo && workspaceInfo.recentProjects.length > 0 && (
+                <>
+                  <div className="my-1 border-t border-[var(--hairline)]" />
+                  <div className="px-3 py-1 text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+                    Recent Projects
+                  </div>
+                  {workspaceInfo.recentProjects.slice(0, 4).map((rp) => (
+                    <button
+                      key={rp.filePath}
+                      onClick={() => handleOpen(rp.filePath)}
+                      title={rp.filePath}
+                      className="w-full px-3 py-1 text-left hover:bg-carbon-750 flex items-center justify-between gap-2 text-[#F1F3F5]"
+                    >
+                      <span className="truncate text-[11px]">{rp.name}</span>
+                      <span className="text-[9px] font-mono text-[#636976] shrink-0">.sdcproj</span>
+                    </button>
+                  ))}
+                </>
+              )}
+
               <div className="my-1 border-t border-[var(--hairline)]" />
               <button
                 onClick={handleImport}
@@ -205,6 +321,61 @@ export const TopBar: React.FC = () => {
               >
                 <Film className="w-3.5 h-3.5 text-signal-500" /> Load Sample Kit
               </button>
+
+              {workspaceInfo && (
+                <>
+                  <div className="my-1 border-t border-[var(--hairline)]" />
+                  <div className="px-3 py-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+                        Universal Workspace
+                      </span>
+                      {workspaceInfo.isCustom && (
+                        <button
+                          type="button"
+                          onClick={handleResetWorkspace}
+                          className="text-[9px] font-mono text-[#9AA0AC] hover:text-signal-500 flex items-center gap-0.5"
+                          title="Reset to default Videos/ShutDaCut folder"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" /> Reset
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className="px-2 py-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] truncate"
+                      title={workspaceInfo.rootDir}
+                    >
+                      {workspaceInfo.rootDir}
+                    </div>
+                    <div className="text-[9px] text-[#636976] leading-snug">
+                      Holds <strong className="text-[#9AA0AC]">Projects</strong>,{' '}
+                      <strong className="text-[#9AA0AC]">Exports</strong>,{' '}
+                      <strong className="text-[#9AA0AC]">Upscaled</strong> &amp;{' '}
+                      <strong className="text-[#9AA0AC]">Snapshots</strong>. Custom picks auto-create a{' '}
+                      <span className="font-mono text-[#9AA0AC]">ShutDaCut</span> folder inside.
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleChooseWorkspace}
+                        className="h-6 px-2 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
+                      >
+                        <FolderCog className="w-3 h-3 text-signal-500" /> Change…
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          window.shutdacut?.openWorkspaceFolder('root');
+                        }}
+                        className="h-6 px-2 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3 text-[#9AA0AC]" /> Open Folder
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

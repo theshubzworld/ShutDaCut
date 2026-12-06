@@ -12,6 +12,7 @@ import type {
   UpscaleCapabilities,
 } from '../shared/types';
 import { detectCapabilities, probeMediaFile, resolveFfmpegPath, resolveFfprobePath } from './mediaProbe';
+import { getWorkspaceInfo } from './workspace';
 
 const execFileAsync = promisify(execFile);
 
@@ -637,7 +638,7 @@ export async function runAiUpscale(
   const tmpDir = path.join(os.tmpdir(), `shutdacut-ngx-${Date.now()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  const defaultOutDir = path.join(os.homedir(), 'Videos', 'ShutDaCut Upscaled');
+  const defaultOutDir = getWorkspaceInfo().upscaledDir;
   const outExt = isNgxTask && req.vsrHdr ? '.mkv' : '.mp4';
   let finalDest = req.outputPath;
   if (!finalDest) {

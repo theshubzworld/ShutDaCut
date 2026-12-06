@@ -154,12 +154,22 @@ export default function App() {
         e.preventDefault();
         const payload = JSON.stringify(s.getProjectPayload(), null, 2);
         if (window.shutdacut) {
-          window.shutdacut.saveProjectFile(payload, s.projectName).then((saved) => {
-            if (saved) {
-              s.setLastSavedText('Saved just now');
-              s.pushToast('Project saved', 'success');
-            }
-          });
+          const forceSaveAs = e.shiftKey;
+          window.shutdacut
+            .saveProjectFile(payload, s.projectName, s.currentProjectPath, forceSaveAs)
+            .then((saved) => {
+              if (saved) {
+                s.setCurrentProjectPath(saved);
+                const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                s.setLastSavedText(`Saved ${t}`);
+                s.pushToast(
+                  forceSaveAs || !s.currentProjectPath
+                    ? `Saved to ${saved.split(/[\\/]/).slice(-2).join('/')}`
+                    : 'Project saved',
+                  'success'
+                );
+              }
+            });
         } else {
           localStorage.setItem('shutdacut-project', payload);
           s.setLastSavedText('Saved locally');
@@ -169,7 +179,11 @@ export default function App() {
         e.preventDefault();
         if (window.shutdacut) {
           window.shutdacut.openProjectFile().then((res) => {
-            if (res && s.loadProjectJson(res.json)) s.pushToast('Project opened', 'success');
+            if (res && s.loadProjectJson(res.json)) {
+              s.setCurrentProjectPath(res.filePath);
+              s.setLastSavedText('Opened');
+              s.pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
+            }
           });
         }
       } else if (e.key === 'Home') {
@@ -200,6 +214,21 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Silent rolling autosave every 45s into ShutDaCut/Projects/_autosave.sdcproj
+  useEffect(() => {
+    if (!window.shutdacut) return;
+    let lastHash = '';
+    const timer = window.setInterval(() => {
+      const s = useEditorStore.getState();
+      if (s.clips.length === 0) return;
+      const payload = JSON.stringify(s.getProjectPayload());
+      if (payload === lastHash) return;
+      lastHash = payload;
+      window.shutdacut?.writeAutosave(payload).catch(() => {});
+    }, 45_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   // Smooth RAF-coalesced splitter drag helper (zero text-selection jitter)

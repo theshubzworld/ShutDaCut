@@ -64,6 +64,25 @@ export interface LocalEffectItem {
   sizeBytes?: number;
 }
 
+export interface RecentProjectEntry {
+  name: string;
+  filePath: string;
+  updatedAt: number;
+}
+
+export interface WorkspaceInfo {
+  rootDir: string;
+  projectsDir: string;
+  exportsDir: string;
+  upscaledDir: string;
+  snapshotsDir: string;
+  isCustom: boolean;
+  createdSubfolder?: boolean;
+  recentProjects: RecentProjectEntry[];
+  hasAutosave?: boolean;
+  autosaveUpdatedAt?: number;
+}
+
 export interface LocalEffectsScanResult {
   ok: boolean;
   folderPath: string;
@@ -459,8 +478,20 @@ export interface ShutDaCutBridge {
   scanEffectsPack: (folderPath?: string) => Promise<LocalEffectsScanResult>;
   pickCubeLutFile: () => Promise<{ filePath: string; name: string } | null>;
   readLutFile: (filePath: string) => Promise<string | null>;
-  saveProjectFile: (json: string, defaultName: string) => Promise<string | null>;
-  openProjectFile: () => Promise<{ filePath: string; json: string } | null>;
+  saveProjectFile: (
+    json: string,
+    defaultName: string,
+    existingFilePath?: string | null,
+    forceSaveAs?: boolean
+  ) => Promise<string | null>;
+  openProjectFile: (specificFilePath?: string) => Promise<{ filePath: string; json: string } | null>;
+  getWorkspaceInfo: () => Promise<WorkspaceInfo>;
+  chooseWorkspaceFolder: () => Promise<WorkspaceInfo | null>;
+  resetWorkspaceFolder: () => Promise<WorkspaceInfo>;
+  openWorkspaceFolder: (subfolder?: 'root' | 'projects' | 'exports' | 'upscaled' | 'snapshots') => Promise<void>;
+  writeAutosave: (json: string) => Promise<string>;
+  readAutosave: () => Promise<{ filePath: string; json: string; updatedAt: number } | null>;
+  clearAutosave: () => Promise<void>;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
   getPathForFile: (file: File) => string;
 }

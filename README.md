@@ -50,11 +50,12 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 | You want to… | Shortcut / Tool | What happens |
 | :-- | :-: | :-- |
-| ✂️ Split or ripple-trim at playhead | `B` / `Q` / `W` | Precision blade cuts and Premiere-style start/end ripple trims at 60fps. |
-| 🧲 Select & style multiple clips | `Drag` / `Ctrl+Click` | Marquee rubber-band box, locked group drag, and batch Inspector styling. |
-| 🎙️ Generate word-synced lyrics | **Script → Transcribe** | Groq Whisper returns word-level timestamps in ~460 ms (EN / HI / Hinglish) + ASS `\k` karaoke. |
-| 🔇 Strip dead air automatically | **Cut Da Silence** | Local WebAudio energy detector trims silent pauses out of talking-head clips in one click. |
-| 🎨 Grade & compare side by side | **Compare Wipe** | Drag a live Before/After divider for Ungraded vs Graded or **Original 720p vs AI 4K**. |
+| ✂️ Split, ripple-trim or slip/slide | `B` / `Q` / `W` / `Y` | Precision blade cuts, ripple trims, and Slip/Slide edits (`Shift+Y` / `Alt+Drag`) at 60fps. |
+| ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 FFmpeg export. |
+| 🎨 Grade with 3D `.CUBE` LUTs or Match | **Color Tab** | Load any `.CUBE` 3D LUT, auto-match colors from a reference image, or drag the Before/After wipe. |
+| ✨ Stack overlays, stickers & custom fonts | **Media \| Effects** | Link any local asset pack (`.cube`, `.mp4`, alpha `.webm`, `.mp3`, `.ttf`) + 8 transitions & split-screen. |
+| 🎙️ Transcribe & translate captions | **Script → Groq** | Word-synced karaoke lyrics (EN / HI / Hinglish) + 1-click AI translation into 10 languages + custom fonts. |
+| 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
 | 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
 ### ShutDaCut at a glance
@@ -63,11 +64,12 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | :-- | :-: | :-: | :-: |
 | Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
 | Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
-| 60fps multi-track timeline + NVENC | ✅ Local FFmpeg + NVENC | ✅ | ✅ |
-| Word-synced karaoke & Hinglish lyrics | ✅ Free BYOK Groq Whisper | 🔒 Pro | ⚠️ Basic |
-| Live WebAudio 3-Band EQ, Pan & Compressor | ✅ Real-time + exported | ⚠️ Limited | ✅ |
+| 60fps multi-track timeline + Keyframing + NVENC | ✅ Local FFmpeg + NVENC | ✅ | ✅ |
+| 3D `.CUBE` LUTs, Blend Modes & Local Asset Packs | ✅ + Custom `.TTF`/`.OTF` Fonts | 🔒 Pro | ✅ |
+| Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
+| Live WebAudio 3-Band EQ, Auto-Fit Music & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
 | Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
-| Cozy Studio Themes | ✅ **4 themes** (Paper, Matcha, Dark, Espresso) | ❌ | ❌ |
+| Cozy Studio Themes & Universal Workspace | ✅ **4 themes** + 1-click folder | ❌ | ❌ |
 
 ---
 
@@ -92,7 +94,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **Universal 3D `.CUBE` LUT Engine:** Load any standard `.CUBE` 3D LUT file with real-time trilinear preview, adjustable intensity, and exact 1:1 FFmpeg `lut3d` export parity.
 - **AI Color Palette (100% Local Match):** Pick any movie still or reference image to extract a 5-swatch palette and auto-match exposure, contrast, warmth, tint & saturation locally with 1:1 export parity.
 - **Clip Blend Modes, Native Transitions & Split-Screen:** `Screen`, `Add`, `Lighten`, `Multiply`, and `Overlay` blend modes for light leaks/bokeh on `V2`, 8 built-in entrance transitions (`Fade`, `Dissolve`, `Slide L/R`, `Wipe L/R`, `Zoom In`, `Iris Open`), and 1-click Split-Screen / PiP layouts (`2-Up`, `3-Up`, `4-Grid`, `PiP`) — all 100% local and exported 1:1.
-- **Local Effects Pack Browser (`Media | Effects`):** Link any local folder on your PC containing `.CUBE` LUTs, `.MP4` overlays, alpha `.WEBM` stickers, or `.MP3` SFX/music for instant visual thumbnail browsing and 1-click timeline drops.
+- **Local Effects Pack Browser (`Media | Effects`) & Custom Fonts:** Link any local folder on your PC containing `.CUBE` LUTs, `.MP4` overlays, transparent alpha `.WEBM` stickers, `.MP3`/`.WAV` SFX & music, or `.TTF`/`.OTF` fonts. Dropping stacked effects auto-creates upper tracks (`V3`, `V4` / `A3`) cleanly, `.CUBE` LUTs target main footage intelligently, and custom `.TTF`/`.OTF` fonts load live in Canvas2D and burn 1:1 via FFmpeg `ass=fontsdir=...`.
 - **Exact Monitor-to-Export Parity:** Exposure, Contrast, Saturation, Temperature, Tint, Highlights, Shadows, Vignette, Sharpen, and 5 cinematic Gradient Washes (`Cinema`, `Sunset`, `Neon`, `Emerald`, `Midnight`) render identically in preview and FFmpeg export.
 - **Interactive Before/After Split-Wipe:** Drag the divider directly on the Cinema Monitor to compare Ungraded vs Graded — or **Original Source vs NVIDIA NGX 4K** at full 1920px compare resolution.
 
@@ -106,7 +108,8 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
 - **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
 
-### ⚡ Hardware NVENC Export & Social Aspect Ratios
+### ⚡ Universal Workspace, Hardware NVENC Export & Social Aspect Ratios
+- **Universal `ShutDaCut` Workspace:** One customizable workspace folder (defaults to `Videos\ShutDaCut\`, or pick any custom drive/folder — automatically creates a `ShutDaCut\` folder inside) neatly holding `Projects\`, `Exports\`, `Upscaled\`, and `Snapshots\`. Includes instant in-place `Ctrl+S`, `Ctrl+Shift+S` Save As, **Recent Projects**, and **45s rolling Auto-Recovery**.
 - Auto-detects **NVIDIA NVENC (`h264_nvenc`)** with automatic `libx264` fallback.
 - 1-click `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait canvas modes with toggleable Safe Zone guides.
 
@@ -130,10 +133,12 @@ Switch instantly from the Top Bar palette button (persisted in `localStorage`). 
 | Shortcut | Action |
 | :-- | :-- |
 | `Space` | Play / Pause 60fps preview |
-| `V` / `B` (or `C`) | Selection Tool / Blade Split Tool |
+| `V` / `B` (or `C`) / `Y` | Selection / Blade Split / Slip & Slide Tool (`Shift+Y` or `Alt+Drag`) |
 | `Q` / `W` | Ripple Trim Clip Start / End to Playhead |
 | `E` | Enable / Disable Selected Clip(s) |
 | `S` | Solo Track (from track header) |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save Project In-Place / Save Project As… |
+| `Ctrl+O` | Open Project from Universal Workspace |
 | `Ctrl+Shift+A` | Extract / Detach Audio onto `A1` |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / Cut / Paste Clips at Playhead |
 | `Ctrl+Shift+C` / `Ctrl+Alt+V` | Copy / Paste Clip Attributes (Color, EQ, Style) |

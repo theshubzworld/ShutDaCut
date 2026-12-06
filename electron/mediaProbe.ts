@@ -643,9 +643,13 @@ export async function generateSampleMediaFiles(): Promise<MediaAsset[]> {
  * Extracts a full-resolution PNG still frame from a video at an exact source timestamp
  * for Premiere-style Freeze Frame insertion on the timeline.
  */
-export async function extractFreezeFrame(filePath: string, timeSec: number): Promise<MediaAsset> {
+export async function extractFreezeFrame(
+  filePath: string,
+  timeSec: number,
+  destDir?: string
+): Promise<MediaAsset> {
   const ffmpeg = resolveFfmpegPath();
-  const freezeDir = path.join(os.tmpdir(), 'shutdacut-freezes');
+  const freezeDir = destDir || path.join(os.tmpdir(), 'shutdacut-freezes');
   fs.mkdirSync(freezeDir, { recursive: true });
   const base = path.basename(filePath, path.extname(filePath)).replace(/[^a-zA-Z0-9-_]/g, '').slice(0, 24) || 'Frame';
   const tsTag = Math.max(0, timeSec).toFixed(2).replace('.', '_');

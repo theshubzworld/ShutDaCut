@@ -58,9 +58,22 @@ const api: ShutDaCutBridge = {
   scanEffectsPack: (folderPath?: string) => ipcRenderer.invoke('sdc:effects-scan', folderPath),
   pickCubeLutFile: () => ipcRenderer.invoke('sdc:pick-cube-lut'),
   readLutFile: (filePath: string) => ipcRenderer.invoke('sdc:read-lut-file', filePath),
-  saveProjectFile: (json: string, defaultName: string) =>
-    ipcRenderer.invoke('sdc:save-project', json, defaultName),
-  openProjectFile: () => ipcRenderer.invoke('sdc:open-project'),
+  saveProjectFile: (
+    json: string,
+    defaultName: string,
+    existingFilePath?: string | null,
+    forceSaveAs?: boolean
+  ) => ipcRenderer.invoke('sdc:save-project', json, defaultName, existingFilePath, forceSaveAs),
+  openProjectFile: (specificFilePath?: string) =>
+    ipcRenderer.invoke('sdc:open-project', specificFilePath),
+  getWorkspaceInfo: () => ipcRenderer.invoke('sdc:workspace-info'),
+  chooseWorkspaceFolder: () => ipcRenderer.invoke('sdc:workspace-choose'),
+  resetWorkspaceFolder: () => ipcRenderer.invoke('sdc:workspace-reset'),
+  openWorkspaceFolder: (subfolder?: 'root' | 'projects' | 'exports' | 'upscaled' | 'snapshots') =>
+    ipcRenderer.invoke('sdc:workspace-open', subfolder),
+  writeAutosave: (json: string) => ipcRenderer.invoke('sdc:autosave-write', json),
+  readAutosave: () => ipcRenderer.invoke('sdc:autosave-read'),
+  clearAutosave: () => ipcRenderer.invoke('sdc:autosave-clear'),
   windowControl: (action) => ipcRenderer.invoke('sdc:window-control', action),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 };

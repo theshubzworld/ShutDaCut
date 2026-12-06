@@ -17,6 +17,15 @@ import {
   scanLocalEffectsFolder,
 } from './effectsPack';
 import {
+  clearProjectAutosave,
+  getWorkspaceInfo,
+  readProjectAutosave,
+  recordRecentProject,
+  resetWorkspaceFolder,
+  setCustomWorkspaceFolder,
+  writeProjectAutosave,
+} from './workspace';
+import {
   loadSavedGroqKey,
   saveGroqKey,
   transcribeWithGroq,
@@ -281,9 +290,10 @@ function registerIpc(): void {
   ipcMain.handle('sdc:save-groq-key', (_ev, key: string) => saveGroqKey(key));
   ipcMain.handle('sdc:export-srt', async (_ev, srtContent: string, defaultName: string) => {
     if (!mainWindow) return null;
+    const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Subtitles (.SRT)',
-      defaultPath: path.join(app.getPath('videos'), `${defaultName || 'subtitles'}.srt`),
+      defaultPath: path.join(ws.exportsDir, `${defaultName || 'subtitles'}.srt`),
       filters: [{ name: 'SubRip Subtitles', extensions: ['srt'] }],
     });
     if (res.canceled || !res.filePath) return null;
@@ -293,9 +303,10 @@ function registerIpc(): void {
 
   ipcMain.handle('sdc:save-snapshot-png', async (_ev, dataUrl: string, defaultName: string) => {
     if (!mainWindow) return null;
+    const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Save Monitor Frame Snapshot (PNG)',
-      defaultPath: path.join(app.getPath('pictures'), `${defaultName || 'ShutDaCut-Frame'}.png`),
+      defaultPath: path.join(ws.snapshotsDir, `${defaultName || 'ShutDaCut-Frame'}.png`),
       filters: [{ name: 'PNG Image', extensions: ['png'] }],
     });
     if (res.canceled || !res.filePath) return null;
@@ -305,7 +316,7 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('sdc:extract-freeze-frame', (_ev, filePath: string, timeSec: number) =>
-    extractFreezeFrame(filePath, timeSec)
+    extractFreezeFrame(filePath, timeSec, getWorkspaceInfo().snapshotsDir)
   );
 
   ipcMain.handle('sdc:upscale-capabilities', () => getUpscaleCapabilities());
@@ -355,12 +366,10 @@ function registerIpc(): void {
 
   ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string) => {
     if (!mainWindow) return null;
-    const videosDir = app.getPath('videos');
-    const defaultDir = path.join(videosDir, 'ShutDaCut Exports');
-    fs.mkdirSync(defaultDir, { recursive: true });
+    const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export MP4 Video',
-      defaultPath: path.join(defaultDir, defaultFileName),
+      defaultPath: path.join(ws.exportsDir, defaultFileName),
       filters: [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath || null;
@@ -429,29 +438,99 @@ function registerIpc(): void {
   });
   ipcMain.handle('sdc:read-lut-file', (_ev, filePath: string) => readCubeLutFile(filePath));
 
-  ipcMain.handle('sdc:save-project', async (_ev, json: string, defaultName: string) => {
-    if (!mainWindow) return null;
-    const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Save ShutDaCut Project',
-      defaultPath: path.join(app.getPath('documents'), `${defaultName || 'Untitled'}.sdcproj`),
-      filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
-    });
-    if (res.canceled || !res.filePath) return null;
-    fs.writeFileSync(res.filePath, json, 'utf8');
-    return res.filePath;
-  });
+  ipcMain.handle(
+    'sdc:save-project',
+    async (
+      _ev,
+      json: string,
+      defaultName: string,
+      existingFilePath?: string | null,
+      forceSaveAs?: boolean
+    ) => {
+      if (!mainWindow) return null;
+      const ws = getWorkspaceInfo();
+      const safeName = (defaultName || 'Untitled').replace(/[<>:"/\\|?*]+/g, '_').trim() || 'Untitled';
 
-  ipcMain.handle('sdc:open-project', async () => {
+      // Instant in-place Ctrl+S when project already has a saved path
+      if (existingFilePath && !forceSaveAs) {
+        const resolved = path.resolve(existingFilePath);
+        fs.mkdirSync(path.dirname(resolved), { recursive: true });
+        fs.writeFileSync(resolved, json, 'utf8');
+        recordRecentProject(resolved, defaultName);
+        return resolved;
+      }
+
+      const defaultDest =
+        existingFilePath && fs.existsSync(path.dirname(existingFilePath))
+          ? existingFilePath
+          : path.join(ws.projectsDir, `${safeName}.sdcproj`);
+
+      const res = await dialog.showSaveDialog(mainWindow, {
+        title: forceSaveAs ? 'Save ShutDaCut Project As…' : 'Save ShutDaCut Project',
+        defaultPath: defaultDest,
+        filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+      fs.writeFileSync(res.filePath, json, 'utf8');
+      recordRecentProject(res.filePath, defaultName);
+      return res.filePath;
+    }
+  );
+
+  ipcMain.handle('sdc:open-project', async (_ev, specificFilePath?: string) => {
     if (!mainWindow) return null;
+    const ws = getWorkspaceInfo();
+    if (specificFilePath) {
+      const resolved = path.resolve(specificFilePath);
+      if (!fs.existsSync(resolved)) return null;
+      const json = fs.readFileSync(resolved, 'utf8');
+      recordRecentProject(resolved);
+      return { filePath: resolved, json };
+    }
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Open ShutDaCut Project',
+      defaultPath: ws.projectsDir,
       properties: ['openFile'],
       filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     const filePath = res.filePaths[0];
+    recordRecentProject(filePath);
     return { filePath, json: fs.readFileSync(filePath, 'utf8') };
   });
+
+  ipcMain.handle('sdc:workspace-info', () => getWorkspaceInfo());
+  ipcMain.handle('sdc:workspace-choose', async () => {
+    if (!mainWindow) return null;
+    const current = getWorkspaceInfo();
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose Workspace Location (a "ShutDaCut" folder will be created inside if needed)',
+      defaultPath: path.dirname(current.rootDir),
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return setCustomWorkspaceFolder(res.filePaths[0]);
+  });
+  ipcMain.handle('sdc:workspace-reset', () => resetWorkspaceFolder());
+  ipcMain.handle(
+    'sdc:workspace-open',
+    (_ev, subfolder?: 'root' | 'projects' | 'exports' | 'upscaled' | 'snapshots') => {
+      const ws = getWorkspaceInfo();
+      const map = {
+        root: ws.rootDir,
+        projects: ws.projectsDir,
+        exports: ws.exportsDir,
+        upscaled: ws.upscaledDir,
+        snapshots: ws.snapshotsDir,
+      };
+      const target = map[subfolder || 'root'] || ws.rootDir;
+      fs.mkdirSync(target, { recursive: true });
+      shell.openPath(target);
+    }
+  );
+  ipcMain.handle('sdc:autosave-write', (_ev, json: string) => writeProjectAutosave(json));
+  ipcMain.handle('sdc:autosave-read', () => readProjectAutosave());
+  ipcMain.handle('sdc:autosave-clear', () => clearProjectAutosave());
 
   ipcMain.handle('sdc:window-control', (_ev, action: 'minimize' | 'maximize' | 'close') => {
     if (!mainWindow) return;
