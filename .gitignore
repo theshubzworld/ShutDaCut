@@ -4,6 +4,9 @@ dist-electron/
 release/
 /engine/
 *.log
+*.obj
+*.pdb
+ENGINEERING_PLAYBOOK.md
 .env
 .env.*
 .DS_Store

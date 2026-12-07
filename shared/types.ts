@@ -194,7 +194,16 @@ export interface LocalEffectsScanResult {
   counts: Record<LocalEffectCategory, number>;
   error?: string;
 }
-export type ExportPresetId = 'source' | 'reels' | 'youtube_1080' | 'youtube_4k' | 'square' | 'compact';
+export type ExportPresetId =
+  | 'source'
+  | 'youtube_4k'
+  | 'youtube_1080'
+  | 'reels'
+  | 'instagram_feed'
+  | 'twitter_hd'
+  | 'vimeo_4k'
+  | 'square'
+  | 'compact';
 export type GroqWhisperModel = 'whisper-large-v3-turbo' | 'whisper-large-v3';
 export type AiUpscaleTask =
   | 'studio_sharp'
@@ -441,11 +450,19 @@ export interface ExportConfig {
   fps: number;
   preset: ExportPresetId;
   encoder: 'auto' | 'nvenc' | 'x264';
+  codec?: 'h264' | 'hevc';
   quality: 'fast' | 'balanced' | 'high';
+  rateControl?: 'cq' | 'vbr';
+  targetBitrateMbps?: number;
+  maxBitrateMbps?: number;
+  gopFrames?: number;
+  audioSampleRate?: 44100 | 48000;
+  audioBitrateKbps?: 128 | 192 | 256 | 320;
   audioVoicePolish: boolean;
   audioDuckMusic: boolean;
   useInOutRange?: boolean;
   aiEnhance?: ExportAiEnhanceId;
+  performanceMode?: 'smooth' | 'turbo'; // 'smooth' = VRAM-safe (no PC lag), 'turbo' = higher concurrency on >=12GB GPUs
   titleOverlayPaths?: Record<string, string>; // clipId -> lossless RGBA overlay .mov rendered from Canvas2D
 }
 
@@ -508,6 +525,16 @@ export interface ExportProgressEvent {
   percent: number;
   message: string;
   speed?: string;
+  elapsedSec?: number;
+  etaSec?: number | null;
+  renderedSec?: number;
+  totalSec?: number;
+  fps?: number;
+  engineLabel?: string;
+  completedChunks?: number;
+  totalChunks?: number;
+  writtenBytes?: number;
+  outputBytes?: number;
   outputPath?: string;
   error?: string;
 }
@@ -516,6 +543,9 @@ export interface SystemCapabilities {
   ffmpegAvailable: boolean;
   ffprobeAvailable: boolean;
   nvencAvailable: boolean;
+  libplaceboVulkanAvailable?: boolean;
+  gpuName?: string;
+  gpuVramMb?: number;
   encoderLabel: string;
 }
 

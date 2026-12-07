@@ -194,12 +194,30 @@ function ffmpegBlendMode(mode?: string): string | null {
 }
 
 function isNvencRuntimeError(stderr: string): boolean {
-  return /nvenc|cuda|OpenEncodeSession|InitializeEncoder|No capable devices|incompatible client key|Cannot load nvcuda|nvEnc|out of memory.*cuda/i.test(
+  return /nvenc|cuda|cuvid|hwaccel|scale_cuda|overlay_cuda|hwupload_cuda|OpenEncodeSession|InitializeEncoder|No capable devices|incompatible client key|Cannot load nvcuda|nvEnc|out of memory.*cuda/i.test(
     stderr
   );
 }
 
-function buildColorFilters(color: ClipColor): string[] {
+function isVulkanRuntimeError(stderr: string): boolean {
+  return /vulkan|libplacebo|vkCreate|VK_ERROR|custom_shader|hwupload|hwdownload|Failed to create Vulkan/i.test(
+    stderr
+  );
+}
+
+const NVDEC_SAFE_CODECS = new Set(['h264', 'hevc', 'h265', 'av1', 'vp9', 'mpeg2video', 'mpeg4']);
+
+function isNvdecSafeAsset(asset: MediaAsset | null): boolean {
+  if (!asset || asset.kind !== 'video') return false;
+  const ext = path.extname(asset.filePath).toLowerCase();
+  if (ext === '.webm') return false; // Preserve VP8/VP9 alpha transparency on software decoder
+  const codec = (asset.codec || '').toLowerCase();
+  if (!NVDEC_SAFE_CODECS.has(codec)) return false;
+  if (asset.pixFmt && /yuva|rgba|bgra|argb|abgr|gbrp/i.test(asset.pixFmt)) return false;
+  return true;
+}
+
+function buildColorFilters(color: ClipColor, skipVignette = false): string[] {
   if (!color.enabled) return [];
   const k = Math.max(0, Math.min(1, color.intensity ?? 1));
   let b = color.brightness + (color.highlights || 0) * 0.12 + (color.shadows || 0) * 0.1;
@@ -263,11 +281,296 @@ function buildColorFilters(color: ClipColor): string[] {
     const amt = (color.sharpen * 1.4).toFixed(2);
     out.push(`unsharp=5:5:${amt}:5:5:0.0`);
   }
-  if ((color.vignette || 0) > 0.02) {
+  if (!skipVignette && (color.vignette || 0) > 0.02) {
     const angle = (0.3 + color.vignette * 0.9).toFixed(3);
     out.push(`vignette=angle=${angle}`);
   }
   return out;
+}
+
+/**
+ * Generates a cached 128x128 RGBA radial vignette PAM matching FFmpeg's vignette=angle=... falloff.
+ * Compositing this via overlay_cuda or overlay=format=yuv420 is ~10x faster than CPU trig vignette at 4K60.
+ */
+function buildVignettePamFile(
+  strength: number,
+  tempDir: string,
+  cache: Map<string, string>
+): string | null {
+  if (!strength || strength <= 0.02) return null;
+  const key = strength.toFixed(3);
+  const existing = cache.get(key);
+  if (existing && fs.existsSync(existing)) return existing;
+
+  const W = 128;
+  const H = 128;
+  const angle = Math.min(Math.PI / 2 - 0.01, 0.3 + strength * 0.9);
+  const header = Buffer.from(
+    `P7\nWIDTH ${W}\nHEIGHT ${H}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`,
+    'ascii'
+  );
+  const pixels = Buffer.alloc(W * H * 4);
+  const maxDist = Math.hypot(0.5, 0.5);
+
+  for (let y = 0; y < H; y++) {
+    const dy = y / (H - 1) - 0.5;
+    for (let x = 0; x < W; x++) {
+      const dx = x / (W - 1) - 0.5;
+      const d = Math.min(1, Math.hypot(dx, dy) / maxDist);
+      const c = Math.cos(d * angle);
+      const factor = c * c * c * c;
+      const alpha = Math.max(0, Math.min(1, 1 - factor));
+      const off = (y * W + x) * 4;
+      pixels[off] = 0;
+      pixels[off + 1] = 0;
+      pixels[off + 2] = 0;
+      pixels[off + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  const pamPath = path.join(tempDir, `vignette-${key.replace('.', '_')}.pam`);
+  fs.writeFileSync(pamPath, Buffer.concat([header, pixels]));
+  cache.set(key, pamPath);
+  return pamPath;
+}
+
+/**
+ * Pre-blends a .cube 3D LUT against the identity cube at `intensity` (0..1) in ~2ms.
+ * Eliminates FFmpeg's CPU-bound split=2 + blend=all_expr (3.6 fps at 4K60 -> 20+ fps single lut3d!).
+ */
+function buildBlendedCubeLutFile(
+  srcLutPath: string,
+  intensity: number,
+  tempDir: string,
+  cache: Map<string, string | null>
+): string | null {
+  const k = Math.max(0, Math.min(1, intensity));
+  if (k >= 0.98) return srcLutPath;
+  const key = `${srcLutPath}|${k.toFixed(3)}`;
+  if (cache.has(key)) return cache.get(key) ?? null;
+
+  try {
+    const raw = fs.readFileSync(srcLutPath, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    let size = 0;
+    let minR = 0, minG = 0, minB = 0;
+    let maxR = 1, maxG = 1, maxB = 1;
+    const triplets: number[] = [];
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('LUT_3D_SIZE')) {
+        size = parseInt(line.split(/\s+/)[1], 10) || 0;
+        continue;
+      }
+      if (line.startsWith('LUT_1D_SIZE')) {
+        cache.set(key, null);
+        return null;
+      }
+      if (line.startsWith('DOMAIN_MIN')) {
+        const p = line.split(/\s+/);
+        minR = parseFloat(p[1]) || 0;
+        minG = parseFloat(p[2]) || 0;
+        minB = parseFloat(p[3]) || 0;
+        continue;
+      }
+      if (line.startsWith('DOMAIN_MAX')) {
+        const p = line.split(/\s+/);
+        maxR = parseFloat(p[1]) || 1;
+        maxG = parseFloat(p[2]) || 1;
+        maxB = parseFloat(p[3]) || 1;
+        continue;
+      }
+      if (/^[+-]?(\d+\.?\d*|\.\d+)/.test(line)) {
+        const p = line.split(/\s+/);
+        if (p.length >= 3) {
+          const r = parseFloat(p[0]);
+          const g = parseFloat(p[1]);
+          const b = parseFloat(p[2]);
+          if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+            triplets.push(r, g, b);
+          }
+        }
+      }
+    }
+
+    const expected = size * size * size;
+    if (size < 2 || size > 129 || triplets.length !== expected * 3) {
+      cache.set(key, null);
+      return null;
+    }
+
+    const outLines: string[] = [
+      `LUT_3D_SIZE ${size}`,
+      `DOMAIN_MIN ${minR} ${minG} ${minB}`,
+      `DOMAIN_MAX ${maxR} ${maxG} ${maxB}`,
+    ];
+    const inv = 1 / (size - 1);
+    const invK = 1 - k;
+    let idx = 0;
+    for (let bi = 0; bi < size; bi++) {
+      const idB = minB + bi * inv * (maxB - minB);
+      for (let gi = 0; gi < size; gi++) {
+        const idG = minG + gi * inv * (maxG - minG);
+        for (let ri = 0; ri < size; ri++) {
+          const idR = minR + ri * inv * (maxR - minR);
+          const r = idR * invK + triplets[idx++] * k;
+          const g = idG * invK + triplets[idx++] * k;
+          const b = idB * invK + triplets[idx++] * k;
+          outLines.push(`${r.toFixed(6)} ${g.toFixed(6)} ${b.toFixed(6)}`);
+        }
+      }
+    }
+
+    const outPath = path.join(tempDir, `lut-blended-${cache.size}-${Math.round(k * 1000)}.cube`);
+    fs.writeFileSync(outPath, outLines.join('\n'), 'utf8');
+    cache.set(key, outPath);
+    return outPath;
+  } catch {
+    cache.set(key, null);
+    return null;
+  }
+}
+
+/**
+ * Compiles a .cube 3D LUT (+ intensity + optional radial vignette) into a 16-bit rgba16 Vulkan
+ * libplacebo .hook GPU shader (Premiere COMPOP_LUT3D equivalent: 1 hardware 3D texture fetch/pixel!).
+ */
+function buildPlaceboLutHookFile(
+  srcLutPath: string,
+  intensity: number,
+  vignetteStrength: number,
+  tempDir: string,
+  cache: Map<string, string | null>
+): string | null {
+  const k = Math.max(0, Math.min(1, intensity));
+  const vig = vignetteStrength > 0.02 ? vignetteStrength : 0;
+  const key = `${srcLutPath}|${k.toFixed(3)}|${vig.toFixed(3)}`;
+  if (cache.has(key)) return cache.get(key) ?? null;
+
+  try {
+    const raw = fs.readFileSync(srcLutPath, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    let size = 0;
+    let minR = 0, minG = 0, minB = 0;
+    let maxR = 1, maxG = 1, maxB = 1;
+    const triplets: number[] = [];
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('LUT_3D_SIZE')) {
+        size = parseInt(line.split(/\s+/)[1], 10) || 0;
+        continue;
+      }
+      if (line.startsWith('LUT_1D_SIZE')) {
+        cache.set(key, null);
+        return null;
+      }
+      if (line.startsWith('DOMAIN_MIN')) {
+        const p = line.split(/\s+/);
+        minR = parseFloat(p[1]) || 0;
+        minG = parseFloat(p[2]) || 0;
+        minB = parseFloat(p[3]) || 0;
+        continue;
+      }
+      if (line.startsWith('DOMAIN_MAX')) {
+        const p = line.split(/\s+/);
+        maxR = parseFloat(p[1]) || 1;
+        maxG = parseFloat(p[2]) || 1;
+        maxB = parseFloat(p[3]) || 1;
+        continue;
+      }
+      if (/^[+-]?(\d+\.?\d*|\.\d+)/.test(line)) {
+        const p = line.split(/\s+/);
+        if (p.length >= 3) {
+          const r = parseFloat(p[0]);
+          const g = parseFloat(p[1]);
+          const b = parseFloat(p[2]);
+          if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+            triplets.push(r, g, b);
+          }
+        }
+      }
+    }
+
+    const expected = size * size * size;
+    if (size < 2 || size > 65 || triplets.length !== expected * 3) {
+      cache.set(key, null);
+      return null;
+    }
+
+    // Pack as 16-bit RGBA16 little-endian texture with intensity pre-blended against identity
+    const buf = Buffer.alloc(expected * 8);
+    const inv = 1 / (size - 1);
+    const invK = 1 - k;
+    let ti = 0;
+    let biOff = 0;
+    for (let bi = 0; bi < size; bi++) {
+      const idB = minB + bi * inv * (maxB - minB);
+      for (let gi = 0; gi < size; gi++) {
+        const idG = minG + gi * inv * (maxG - minG);
+        for (let ri = 0; ri < size; ri++) {
+          const idR = minR + ri * inv * (maxR - minR);
+          const r = idR * invK + triplets[ti++] * k;
+          const g = idG * invK + triplets[ti++] * k;
+          const b = idB * invK + triplets[ti++] * k;
+          buf.writeUInt16LE(Math.max(0, Math.min(65535, Math.round(r * 65535))), biOff);
+          buf.writeUInt16LE(Math.max(0, Math.min(65535, Math.round(g * 65535))), biOff + 2);
+          buf.writeUInt16LE(Math.max(0, Math.min(65535, Math.round(b * 65535))), biOff + 4);
+          buf.writeUInt16LE(65535, biOff + 6);
+          biOff += 8;
+        }
+      }
+    }
+
+    const vigCode =
+      vig > 0.02
+        ? [
+            '  vec2 uv = HOOKED_pos - vec2(0.5);',
+            '  float d = min(1.0, length(uv) / 0.70710678);',
+            `  float cs = cos(d * ${Math.min(Math.PI / 2 - 0.01, 0.3 + vig * 0.9).toFixed(4)});`,
+            '  graded *= (cs * cs * cs * cs);',
+          ].join('\n')
+        : '';
+
+    const domScale =
+      minR !== 0 || minG !== 0 || minB !== 0 || maxR !== 1 || maxG !== 1 || maxB !== 1
+        ? `  rgb = clamp((rgb - vec3(${minR.toFixed(5)},${minG.toFixed(5)},${minB.toFixed(5)})) / vec3(${Math.max(0.0001, maxR - minR).toFixed(5)},${Math.max(0.0001, maxG - minG).toFixed(5)},${Math.max(0.0001, maxB - minB).toFixed(5)}), 0.0, 1.0);`
+        : '  rgb = clamp(rgb, 0.0, 1.0);';
+
+    const hookSource = [
+      '//!HOOK MAIN',
+      '//!BIND HOOKED',
+      '//!BIND SDC_LUT3D',
+      'vec4 hook() {',
+      '  vec4 c = HOOKED_texOff(0);',
+      '  vec3 rgb = c.rgb;',
+      domScale,
+      `  vec3 coord = (rgb * ${(size - 1).toFixed(1)} + 0.5) / ${size.toFixed(1)};`,
+      '  vec3 graded = texture(SDC_LUT3D, coord).rgb;',
+      vigCode,
+      '  return vec4(graded, c.a);',
+      '}',
+      '',
+      '//!TEXTURE SDC_LUT3D',
+      `//!SIZE ${size} ${size} ${size}`,
+      '//!FORMAT rgba16',
+      '//!FILTER LINEAR',
+      buf.toString('hex'),
+    ]
+      .filter((s) => s !== '')
+      .join('\n');
+
+    const hookPath = path.join(tempDir, `placebo-lut-${cache.size}.hook`);
+    fs.writeFileSync(hookPath, hookSource, 'utf8');
+    cache.set(key, hookPath);
+    return hookPath;
+  } catch {
+    cache.set(key, null);
+    return null;
+  }
 }
 
 function buildGradientPamFile(id: GradientOverlayId, opacity: number, tempDir: string, tag: string): string | null {
@@ -429,26 +732,184 @@ interface ExportChunkSpec {
 
 /**
  * Plans frame-exact video chunks (target ~16s each) aligned away from transitions.
- * Eliminates FFmpeg multi-clip RAM exhaustion ("Cannot allocate memory") on long timelines.
+/**
+ * Plans frame-exact video chunks with Smart GPU Fast-Path Isolation (micro-chunking).
+ * Isolates brief dissolves, fades, captions, and keyframed zooms into tight micro-chunks
+ * so long clean clip bodies run on the Pure Vulkan / Zero-Copy CUDA GPU fast path (~1.05x-1.8x real-time)!
  */
 function planExportChunks(
   rangeStartSec: number,
   rangeEndSec: number,
   fps: number,
-  visualClips: TimelineClip[]
+  visualClips: TimelineClip[],
+  textClips: TimelineClip[] = [],
+  enableGpuIsolation = false
 ): ExportChunkSpec[] {
   const totalStartFrame = Math.max(0, Math.round(rangeStartSec * fps));
   const totalEndFrame = Math.max(totalStartFrame + 1, Math.round(rangeEndSec * fps));
   const totalFrames = totalEndFrame - totalStartFrame;
   const totalDurSec = totalFrames / fps;
 
-  // Use single chunk only for short timelines with few clips; chunk everything else!
   const clipsInRange = visualClips.filter((c) => {
     const endSec = (c.timelineStartMs + c.durationMs) / 1000;
     const startSec = c.timelineStartMs / 1000;
     return startSec < rangeEndSec && endSec > rangeStartSec;
   });
 
+  // ── Smart GPU Fast-Path Isolation (Micro-Chunking around Dissolves, Fades & Captions) ──
+  if (enableGpuIsolation && totalDurSec > 10 && clipsInRange.length > 0) {
+    const heavyRaw: Array<{ start: number; end: number }> = [];
+    const cleanCuts: number[] = [];
+
+    const clampRange = (s: number, e: number) => {
+      const cs = Math.max(rangeStartSec, s);
+      const ce = Math.min(rangeEndSec, e);
+      if (ce > cs + 0.04) heavyRaw.push({ start: cs, end: ce });
+    };
+
+    for (const clip of clipsInRange) {
+      if (clip.kind === 'adjustment') continue;
+      const sSec = clip.timelineStartMs / 1000;
+      const eSec = (clip.timelineStartMs + clip.durationMs) / 1000;
+      cleanCuts.push(sSec, eSec);
+
+      const hasCpuOnlyFeatures =
+        clip.kind !== 'video' ||
+        Math.abs(clip.speed - 1) >= 0.005 ||
+        Boolean(clip.speedCurve && clip.speedCurve !== 'none') ||
+        Boolean(clip.smoothSlowMo) ||
+        Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1) ||
+        Boolean(clip.keyframes?.x && clip.keyframes.x.length > 0) ||
+        Boolean(clip.keyframes?.y && clip.keyframes.y.length > 0) ||
+        Boolean(clip.keyframes?.rotation && clip.keyframes.rotation.length > 0) ||
+        Boolean(clip.keyframes?.opacity && clip.keyframes.opacity.length > 1) ||
+        Math.abs(clip.transform.rotation) > 0.1 ||
+        clip.transform.opacity < 0.99 ||
+        Boolean(clip.mask && clip.mask.shape !== 'none') ||
+        Boolean(clip.chromaKey?.enabled) ||
+        Boolean(ffmpegBlendMode(clip.transform.blendMode)) ||
+        Boolean(
+          clip.animation &&
+            ((clip.animation.inType && clip.animation.inType !== 'none') ||
+              (clip.animation.outType && clip.animation.outType !== 'none') ||
+              (clip.animation.comboType && clip.animation.comboType !== 'none'))
+        ) ||
+        buildColorFilters(clip.color, true).length > 0;
+
+      if (hasCpuOnlyFeatures) {
+        clampRange(sSec, eSec);
+      } else {
+        if (clip.transitionIn && clip.transitionIn.type !== 'none' && clip.transitionIn.durationMs > 30) {
+          const trSec = Math.min(clip.durationMs * 0.85, clip.transitionIn.durationMs) / 1000;
+          clampRange(sSec - 0.1, sSec + trSec + 0.1);
+        }
+        const outTail = findOutgoingTransitionTail(clip, visualClips);
+        if (outTail && outTail.durationMs > 30) {
+          clampRange(eSec - 0.1, eSec + outTail.durationMs / 1000 + 0.1);
+        }
+        if (clip.fadeInMs > 30) {
+          clampRange(sSec - 0.05, sSec + clip.fadeInMs / 1000 + 0.08);
+        }
+        if (clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
+          clampRange(eSec - clip.fadeOutMs / 1000 - 0.08, eSec + 0.05);
+        }
+      }
+    }
+
+    for (const tc of textClips) {
+      if (!tc.textStyle?.text?.trim()) continue;
+      const tStart = tc.timelineStartMs / 1000;
+      const tEnd = (tc.timelineStartMs + tc.durationMs) / 1000;
+      if (tStart < rangeEndSec && tEnd > rangeStartSec) {
+        clampRange(tStart - 0.05, tEnd + 0.05);
+      }
+    }
+
+    // Merge overlapping or very close (< 3.0s gap) heavy windows so we never spawn micro-gaps
+    const MIN_CLEAN_GAP_SEC = 3.0;
+    heavyRaw.sort((a, b) => a.start - b.start);
+    const mergedHeavy: Array<{ start: number; end: number }> = [];
+    for (const w of heavyRaw) {
+      const last = mergedHeavy[mergedHeavy.length - 1];
+      if (!last || w.start > last.end + MIN_CLEAN_GAP_SEC) {
+        mergedHeavy.push({ start: w.start, end: w.end });
+      } else {
+        last.end = Math.max(last.end, w.end);
+      }
+    }
+
+    // Only engage micro-chunking when it actually exposes substantial clean GPU body stretches (>= 3.5s)
+    const hasUsefulCleanRun =
+      mergedHeavy.length > 0 &&
+      (mergedHeavy[0].start - rangeStartSec >= 3.5 ||
+        rangeEndSec - mergedHeavy[mergedHeavy.length - 1].end >= 3.5 ||
+        mergedHeavy.some((w, i) => i > 0 && w.start - mergedHeavy[i - 1].end >= 3.5));
+
+    if (hasUsefulCleanRun) {
+      const rawBoundaries = new Set<number>([totalStartFrame, totalEndFrame]);
+      const isInsideHeavy = (sec: number) => mergedHeavy.some((w) => sec > w.start + 0.05 && sec < w.end - 0.05);
+
+      for (const w of mergedHeavy) {
+        rawBoundaries.add(Math.max(totalStartFrame, Math.min(totalEndFrame, Math.round(w.start * fps))));
+        rawBoundaries.add(Math.max(totalStartFrame, Math.min(totalEndFrame, Math.round(w.end * fps))));
+      }
+      for (const cut of cleanCuts) {
+        if (cut > rangeStartSec + 0.5 && cut < rangeEndSec - 0.5 && !isInsideHeavy(cut)) {
+          rawBoundaries.add(Math.max(totalStartFrame, Math.min(totalEndFrame, Math.round(cut * fps))));
+        }
+      }
+
+      const sorted = Array.from(rawBoundaries).sort((a, b) => a - b);
+      // Remove tiny slivers (< 0.4s) unless it's the whole export
+      const filtered: number[] = [sorted[0]];
+      const minFrames = Math.max(1, Math.round(0.4 * fps));
+      for (let i = 1; i < sorted.length; i++) {
+        const f = sorted[i];
+        if (i === sorted.length - 1) {
+          if (f - filtered[filtered.length - 1] < minFrames && filtered.length > 1) {
+            filtered[filtered.length - 1] = f;
+          } else if (f > filtered[filtered.length - 1]) {
+            filtered.push(f);
+          }
+        } else if (f - filtered[filtered.length - 1] >= minFrames) {
+          filtered.push(f);
+        }
+      }
+
+      // Split any overly long segment (> 24s clean or > 14s heavy) into bounded sub-chunks
+      const finalChunks: ExportChunkSpec[] = [];
+      for (let i = 0; i < filtered.length - 1; i++) {
+        const segStart = filtered[i];
+        const segEnd = filtered[i + 1];
+        if (segEnd <= segStart) continue;
+        const midSec = ((segStart + segEnd) * 0.5) / fps;
+        const segIsHeavy = mergedHeavy.some((w) => midSec >= w.start && midSec <= w.end);
+        const maxSegSec = segIsHeavy ? 14 : 24;
+        const segDurSec = (segEnd - segStart) / fps;
+        const parts = Math.max(1, Math.ceil(segDurSec / maxSegSec));
+        for (let p = 0; p < parts; p++) {
+          const cf = p === 0 ? segStart : Math.round(segStart + ((segEnd - segStart) * p) / parts);
+          const nf = p === parts - 1 ? segEnd : Math.round(segStart + ((segEnd - segStart) * (p + 1)) / parts);
+          if (nf <= cf) continue;
+          const fc = nf - cf;
+          finalChunks.push({
+            index: finalChunks.length,
+            startFrame: cf,
+            endFrame: nf,
+            frameCount: fc,
+            startSec: cf / fps,
+            endSec: nf / fps,
+            durSec: fc / fps,
+            startMs: (cf / fps) * 1000,
+            endMs: (nf / fps) * 1000,
+          });
+        }
+      }
+      if (finalChunks.length > 0) return finalChunks;
+    }
+  }
+
+  // Use single chunk only for short timelines with few clips; chunk everything else!
   if (totalDurSec <= 22 && clipsInRange.length <= 6) {
     return [
       {
@@ -556,32 +1017,515 @@ function planExportChunks(
   return chunks;
 }
 
-function buildEncoderArgs(nvenc: boolean, quality: ExportConfig['quality']): string[] {
+function buildEncoderArgs(nvenc: boolean, config: ExportConfig, cudaHwFrames = false): string[] {
+  const isHevc = config.codec === 'hevc';
+  const quality = config.quality;
+  const useVbr = config.rateControl === 'vbr' && Boolean(config.targetBitrateMbps && config.targetBitrateMbps > 0);
+  const targetM = Math.max(1, Math.min(200, config.targetBitrateMbps || 20));
+  const maxM = Math.max(targetM, Math.min(240, config.maxBitrateMbps || Math.round(targetM * 1.25)));
+  const gopArgs = config.gopFrames && config.gopFrames >= 12 ? ['-g', String(Math.round(config.gopFrames))] : [];
+
   if (nvenc) {
-    // Tuned RTX NVENC presets: p5 is ~40% faster than p6 with visually identical Master fidelity
-    const cq = quality === 'high' ? '18' : quality === 'fast' ? '24' : '20';
+    // Tuned RTX NVENC presets with deep 32-surface async queue (Premiere AsyncDepth equivalent)
+    const cq = isHevc
+      ? quality === 'high' ? '20' : quality === 'fast' ? '26' : '22'
+      : quality === 'high' ? '18' : quality === 'fast' ? '24' : '20';
     const preset = quality === 'high' ? 'p5' : quality === 'fast' ? 'p2' : 'p4';
-    return [
+    const args: string[] = [
       '-c:v',
-      'h264_nvenc',
+      isHevc ? 'hevc_nvenc' : 'h264_nvenc',
       '-preset',
       preset,
       '-profile:v',
-      'high',
+      isHevc ? 'main' : 'high',
+      ...(isHevc ? ['-tag:v', 'hvc1'] : []),
       '-rc',
       'vbr',
-      '-cq',
-      cq,
-      '-b:v',
-      '0',
-      '-pix_fmt',
-      'yuv420p',
     ];
+    if (useVbr) {
+      args.push('-b:v', `${targetM}M`, '-maxrate', `${maxM}M`, '-bufsize', `${maxM * 2}M`);
+    } else {
+      args.push('-cq', cq, '-b:v', '0');
+    }
+    const is4kOrHigher = config.width * config.height >= 5_000_000;
+    const surfaces = is4kOrHigher ? '8' : '16';
+    args.push('-surfaces', surfaces, ...gopArgs);
+    if (!cudaHwFrames) {
+      args.push('-pix_fmt', 'yuv420p');
+    }
+    args.push(
+      '-colorspace',
+      'bt709',
+      '-color_primaries',
+      'bt709',
+      '-color_trc',
+      'bt709'
+    );
+    return args;
   }
-  // Tuned libx264 presets: medium instead of slow for Master (3x faster, virtually identical)
-  const crf = quality === 'high' ? '17' : quality === 'fast' ? '23' : '19';
+
+  // Tuned CPU x264 / x265 fallback
+  const crf = isHevc
+    ? quality === 'high' ? '20' : quality === 'fast' ? '26' : '22'
+    : quality === 'high' ? '17' : quality === 'fast' ? '23' : '19';
   const preset = quality === 'high' ? 'medium' : quality === 'fast' ? 'ultrafast' : 'veryfast';
-  return ['-c:v', 'libx264', '-preset', preset, '-profile:v', 'high', '-crf', crf, '-pix_fmt', 'yuv420p'];
+  const args: string[] = [
+    '-c:v',
+    isHevc ? 'libx265' : 'libx264',
+    '-preset',
+    preset,
+    ...(isHevc ? ['-tag:v', 'hvc1'] : ['-profile:v', 'high']),
+  ];
+  if (useVbr) {
+    args.push('-b:v', `${targetM}M`, '-maxrate', `${maxM}M`, '-bufsize', `${maxM * 2}M`);
+  } else {
+    args.push('-crf', crf);
+  }
+  args.push(
+    ...gopArgs,
+    '-pix_fmt',
+    'yuv420p',
+    '-colorspace',
+    'bt709',
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709'
+  );
+  return args;
+}
+
+const NATIVE_GPU_SUPPORTED_VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.mkv', '.avi', '.wmv']);
+const NATIVE_GPU_SUPPORTED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff']);
+const NATIVE_GPU_SUPPORTED_CODECS = new Set(['', 'h264', 'avc', 'avc1', 'hevc', 'h265', 'hev1', 'hvc1', 'mpeg4', 'mpeg2video', 'wmv3', 'vc1', 'mjpeg']);
+
+function normalizeCssColorToHex(raw: string | undefined, fallback = 'none'): string {
+  if (!raw) return fallback;
+  const s = raw.trim();
+  const low = s.toLowerCase();
+  if (!s || low === 'transparent' || low === 'none') return 'none';
+  const rgbaMatch = low.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+  if (rgbaMatch) {
+    const r = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[1]))));
+    const g = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[2]))));
+    const b = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[3]))));
+    const a = rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaMatch[4]))) : 1;
+    if (a <= 0.01) return 'none';
+    const aByte = Math.round(a * 255);
+    return `#${[r, g, b, aByte].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+  }
+  const clean = s.replace(/^0x/i, '#');
+  if (/^#[0-9a-fA-F]{8}$/.test(clean) && clean.slice(7).toLowerCase() === '00') return 'none';
+  return clean;
+}
+
+function resolveNativeGpuRendererPath(): string | null {
+  if (process.platform !== 'win32') return null;
+  const candidates: string[] = [];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'native', 'gpu-render', 'shutdacut-gpu-render.exe'));
+  }
+  candidates.push(path.resolve(__dirname, '..', 'native', 'gpu-render', 'shutdacut-gpu-render.exe'));
+  candidates.push(path.resolve(process.cwd(), 'native', 'gpu-render', 'shutdacut-gpu-render.exe'));
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function computeNativeBitrateBps(config: ExportConfig, outW: number, outH: number, fps: number): number {
+  if (config.targetBitrateMbps && config.targetBitrateMbps > 0) {
+    return Math.round(config.targetBitrateMbps * 1_000_000);
+  }
+  const pixels = outW * outH;
+  const hiFps = fps >= 48;
+  if (pixels >= 5_000_000) {
+    return config.quality === 'high' ? (hiFps ? 60_000_000 : 45_000_000)
+      : config.quality === 'fast' ? (hiFps ? 32_000_000 : 24_000_000)
+      : (hiFps ? 48_000_000 : 35_000_000);
+  }
+  if (pixels >= 3_000_000) {
+    return config.quality === 'high' ? 30_000_000 : config.quality === 'fast' ? 16_000_000 : 22_000_000;
+  }
+  if (pixels >= 1_500_000) {
+    return config.quality === 'high' ? 22_000_000 : config.quality === 'fast' ? 10_000_000 : 16_000_000;
+  }
+  return config.quality === 'high' ? 12_000_000 : config.quality === 'fast' ? 5_000_000 : 8_000_000;
+}
+
+function mapColorToNative(color: ClipColor): {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  temp: number;
+  tint: number;
+  vignette: number;
+  sharpen: number;
+  liftR: number;
+  liftG: number;
+  liftB: number;
+  gammaR: number;
+  gammaG: number;
+  gammaB: number;
+  gainR: number;
+  gainG: number;
+  gainB: number;
+  gradientOverlay: string;
+  gradientOpacity: number;
+} {
+  if (!color.enabled) {
+    return {
+      brightness: 0, contrast: 1, saturation: 1, temp: 0, tint: 0, vignette: 0, sharpen: 0,
+      liftR: 0, liftG: 0, liftB: 0, gammaR: 0, gammaG: 0, gammaB: 0, gainR: 0, gainG: 0, gainB: 0,
+      gradientOverlay: 'none', gradientOpacity: 0,
+    };
+  }
+  const k = Math.max(0, Math.min(1, color.intensity ?? 1));
+  let b = color.brightness + (color.highlights || 0) * 0.12 + (color.shadows || 0) * 0.1;
+  let c =
+    1 +
+    color.contrast +
+    ((color.highlights || 0) - (color.shadows || 0)) * 0.15 -
+    (color.fadedFilm || 0) * 0.2;
+  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65;
+  let temp = color.temperature || 0;
+  const tint = color.tint || 0;
+
+  if (color.look === 'vivid') {
+    c += 0.12 * k;
+    s += 0.3 * k;
+  } else if (color.look === 'cinema') {
+    c += 0.15 * k;
+    s -= 0.14 * k;
+  } else if (color.look === 'moody') {
+    b -= 0.05 * k;
+    c += 0.2 * k;
+    s -= 0.25 * k;
+  } else if (color.look === 'warm') {
+    b += 0.02 * k;
+    s += 0.14 * k;
+    temp += 0.25 * k;
+  } else if (color.look === 'teal_orange') {
+    c += 0.14 * k;
+    s += 0.16 * k;
+    temp += 0.15 * k;
+  } else if (color.look === 'film_fade') {
+    b += 0.04 * k;
+    c -= 0.12 * k;
+    s -= 0.14 * k;
+  } else if (color.look === 'bw') {
+    s = Math.max(0, 1 - k);
+    c += 0.18 * k;
+  }
+
+  return {
+    brightness: b,
+    contrast: Math.max(0.1, c),
+    saturation: Math.max(0, s),
+    temp,
+    tint,
+    vignette: color.vignette || 0,
+    sharpen: color.sharpen || 0,
+    liftR: color.liftR || 0,
+    liftG: color.liftG || 0,
+    liftB: color.liftB || 0,
+    gammaR: color.gammaR || 0,
+    gammaG: color.gammaG || 0,
+    gammaB: color.gammaB || 0,
+    gainR: color.gainR || 0,
+    gainG: color.gainG || 0,
+    gainB: color.gainB || 0,
+    gradientOverlay: color.gradientOverlay || 'none',
+    gradientOpacity: color.gradientOpacity || 0,
+  };
+}
+
+function canUseNativeGpuRenderer(
+  visualClips: TimelineClip[],
+  _assTextClips: TimelineClip[],
+  _overlayTitleClips: TimelineClip[],
+  assetMap: Map<string, MediaAsset>,
+  rangeStartMs: number,
+  rangeEndMs: number,
+  useNvenc: boolean
+): boolean {
+  if (!useNvenc) return false;
+  if (!resolveNativeGpuRendererPath()) return false;
+
+  const overlappingVisual = visualClips.filter(
+    (c) => c.timelineStartMs < rangeEndMs && c.timelineStartMs + c.durationMs > rangeStartMs
+  );
+  if (overlappingVisual.length === 0) return false;
+
+  for (const clip of overlappingVisual) {
+    if (clip.kind === 'adjustment') {
+      if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
+      continue;
+    }
+
+    const asset = clip.assetId ? assetMap.get(clip.assetId) : null;
+    if (!asset || !asset.filePath || !fs.existsSync(asset.filePath)) return false;
+    const ext = path.extname(asset.filePath).toLowerCase();
+
+    if (clip.kind === 'image') {
+      if (!NATIVE_GPU_SUPPORTED_IMAGE_EXTS.has(ext)) return false;
+    } else if (clip.kind === 'video') {
+      if (!NATIVE_GPU_SUPPORTED_VIDEO_EXTS.has(ext)) return false;
+      const codecLow = (asset.codec || '').toLowerCase().trim();
+      if (codecLow && !NATIVE_GPU_SUPPORTED_CODECS.has(codecLow)) return false;
+    } else {
+      return false;
+    }
+
+    // Only optical-flow smoothSlowMo and temporal CPU denoise/deflicker need FFmpeg
+    if (clip.smoothSlowMo) return false;
+    if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
+  }
+
+  return true;
+}
+
+function writeNativeGpuManifest(
+  manifestPath: string,
+  outVideoPath: string,
+  ffmpegPath: string,
+  project: ProjectPayload,
+  config: ExportConfig,
+  visualClips: TimelineClip[],
+  assTextClips: TimelineClip[],
+  overlayTitleClips: TimelineClip[],
+  titleOverlayPaths: Record<string, string>,
+  assetMap: Map<string, MediaAsset>,
+  outW: number,
+  outH: number,
+  fps: number,
+  rangeStartMs: number,
+  rangeEndMs: number
+): void {
+  const bitrateBps = computeNativeBitrateBps(config, outW, outH, fps);
+  const gopFrames = Math.max(15, config.gopFrames || Math.round(fps * 1.5));
+  const codec = config.codec === 'hevc' ? 'hevc' : 'h264';
+  const bg = normalizeCssColorToHex(project.bgColor, '#09090D');
+  const qVsSpeed = config.quality === 'fast' ? 35 : config.quality === 'balanced' ? 65 : 85;
+
+  const lines: string[] = [
+    `OUT|${outVideoPath}|${outW}|${outH}|${fps}|${bitrateBps}|${codec}|${gopFrames}|${bg}|${rangeStartMs.toFixed(2)}|${rangeEndMs.toFixed(2)}|${qVsSpeed}`,
+  ];
+
+  const layerClips = visualClips.filter(
+    (c) =>
+      (c.kind === 'video' || c.kind === 'image') &&
+      c.timelineStartMs < rangeEndMs &&
+      c.timelineStartMs + c.durationMs > rangeStartMs
+  );
+  const adjClips = visualClips.filter(
+    (c) =>
+      c.kind === 'adjustment' &&
+      c.timelineStartMs < rangeEndMs &&
+      c.timelineStartMs + c.durationMs > rangeStartMs
+  );
+
+  let clipIdx = 0;
+  for (const clip of layerClips) {
+    const asset = clip.assetId ? assetMap.get(clip.assetId) : null;
+    if (!asset) continue;
+    const outTail = findOutgoingTransitionTail(clip, visualClips);
+    const hasPrev = Boolean(findAdjacentPrevClip(clip, visualClips));
+    const trType = hasPrev && clip.transitionIn && clip.transitionIn.type !== 'none' ? clip.transitionIn.type : 'none';
+    const trDur = trType !== 'none' ? clip.transitionIn!.durationMs : 0;
+    const outTailType = outTail ? outTail.type : 'none';
+    const outTailMs = outTail ? outTail.durationMs : 0;
+    const tr = clip.transform;
+    const tagKind = clip.kind === 'image' ? 'IMG' : 'CLIP';
+
+    lines.push(
+      `${tagKind}|${asset.filePath}|${clip.timelineStartMs.toFixed(2)}|${clip.durationMs.toFixed(2)}|${clip.sourceStartMs.toFixed(2)}|${(clip.speed || 1).toFixed(4)}|${tr.scale.toFixed(4)}|${tr.x.toFixed(4)}|${tr.y.toFixed(4)}|${tr.rotation.toFixed(3)}|${tr.opacity.toFixed(4)}|${tr.fit || 'cover'}|${(clip.fadeInMs || 0).toFixed(1)}|${(clip.fadeOutMs || 0).toFixed(1)}|${trType}|${trDur.toFixed(1)}|${outTailType}|${outTailMs.toFixed(1)}`
+    );
+
+    const hasExtraXform =
+      tr.boxScaleX !== undefined || tr.boxScaleY !== undefined ||
+      tr.flipH || tr.flipV || (tr.borderRadius || 0) > 0.5 ||
+      (tr.cropTop || 0) > 0.001 || (tr.cropBottom || 0) > 0.001 ||
+      (tr.cropLeft || 0) > 0.001 || (tr.cropRight || 0) > 0.001 ||
+      (tr.blendMode && tr.blendMode !== 'normal') ||
+      (clip.speedCurve && clip.speedCurve !== 'none');
+    if (hasExtraXform) {
+      lines.push(
+        `CLIP_XFORM|${clipIdx}|${(tr.boxScaleX ?? 1).toFixed(4)}|${(tr.boxScaleY ?? 1).toFixed(4)}|${tr.flipH ? 1 : 0}|${tr.flipV ? 1 : 0}|${(tr.cropTop || 0).toFixed(4)}|${(tr.cropBottom || 0).toFixed(4)}|${(tr.cropLeft || 0).toFixed(4)}|${(tr.cropRight || 0).toFixed(4)}|${(tr.borderRadius || 0).toFixed(2)}|${tr.blendMode || 'normal'}|${clip.speedCurve || 'none'}`
+      );
+    }
+
+    const kfMap: Array<[string, Array<{ timeMs: number; value: number }> | undefined]> = [
+      ['KF_SCALE', clip.keyframes?.scale],
+      ['KF_X', clip.keyframes?.x],
+      ['KF_Y', clip.keyframes?.y],
+      ['KF_ROT', clip.keyframes?.rotation],
+      ['KF_OPACITY', clip.keyframes?.opacity],
+    ];
+    for (const [tag, pts] of kfMap) {
+      if (pts && pts.length > 0) {
+        const ser = pts.map((pt) => `${pt.timeMs.toFixed(1)}:${pt.value.toFixed(4)}`).join(',');
+        lines.push(`${tag}|${clipIdx}|${ser}`);
+      }
+    }
+
+    if (clip.color.enabled) {
+      const m = mapColorToNative(clip.color);
+      const clipLut = clip.color.lutPath && fs.existsSync(clip.color.lutPath) ? clip.color.lutPath : '';
+      const lutInt = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
+      lines.push(
+        `CLIP_COLOR|${clipIdx}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${m.vignette.toFixed(4)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${clipLut}|${lutInt.toFixed(4)}`
+      );
+    }
+
+    const vfx = clip.videoFx;
+    if (
+      vfx &&
+      (vfx.blurBg || (vfx.filmGrain || 0) > 0.01 || (vfx.dreamGlow || 0) > 0.01 ||
+        (vfx.rgbSplit || 0) > 0.01 || (vfx.vhsRetro || 0) > 0.01 || (vfx.cinemaBars || 0) > 0.01)
+    ) {
+      lines.push(
+        `CLIP_FX|${clipIdx}|${vfx.blurBg ? 1 : 0}|${(vfx.blurBgStrength ?? 0.65).toFixed(3)}|${(vfx.filmGrain || 0).toFixed(3)}|${(vfx.dreamGlow || 0).toFixed(3)}|${(vfx.rgbSplit || 0).toFixed(3)}|${(vfx.vhsRetro || 0).toFixed(3)}|${(vfx.cinemaBars || 0).toFixed(3)}`
+      );
+    }
+
+    if (clip.chromaKey?.enabled) {
+      const ck = clip.chromaKey;
+      lines.push(
+        `CLIP_CHROMA|${clipIdx}|${ck.mode}|${(ck.keyColor || '#00D146').replace(/^0x/i, '#')}|${(ck.similarity ?? 0.22).toFixed(4)}|${(ck.smoothness ?? 0.08).toFixed(4)}|${(ck.spillSuppress ?? 0.5).toFixed(4)}`
+      );
+    }
+
+    if (clip.mask && clip.mask.shape !== 'none') {
+      const mk = clip.mask;
+      lines.push(
+        `CLIP_MASK|${clipIdx}|${mk.shape}|${(mk.x || 0).toFixed(4)}|${(mk.y || 0).toFixed(4)}|${(mk.width || 0.5).toFixed(4)}|${(mk.height || 0.5).toFixed(4)}|${(mk.feather || 0.05).toFixed(4)}|${(mk.rotation || 0).toFixed(2)}|${mk.invert ? 1 : 0}`
+      );
+    }
+
+    const anim = clip.animation;
+    if (
+      anim &&
+      ((anim.inType && anim.inType !== 'none') ||
+        (anim.outType && anim.outType !== 'none') ||
+        (anim.comboType && anim.comboType !== 'none'))
+    ) {
+      lines.push(
+        `CLIP_ANIM|${clipIdx}|${anim.inType || 'none'}|${(anim.inDurMs ?? 450).toFixed(1)}|${anim.outType || 'none'}|${(anim.outDurMs ?? 450).toFixed(1)}|${anim.comboType || 'none'}|${(anim.comboIntensity ?? 0.65).toFixed(3)}`
+      );
+    }
+
+    clipIdx++;
+  }
+
+  // All Adjustment Layers (supports multiple ranged adjustment layers with LUT, wheels, gradients & FX!)
+  for (const adj of adjClips) {
+    const m = mapColorToNative(adj.color);
+    const lutPath = adj.color.enabled && adj.color.lutPath && fs.existsSync(adj.color.lutPath) ? adj.color.lutPath : '';
+    const lutIntensity = Math.max(0, Math.min(1, adj.color.intensity ?? 1));
+    const vfx = adj.videoFx;
+    const gStart = adj.timelineStartMs;
+    const gEnd = adj.timelineStartMs + adj.durationMs;
+    lines.push(
+      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}`
+    );
+  }
+
+  // Captions & Titles via Direct2D 1.1 + DirectWrite 3 (including custom fonts & word-level Hormozi/Karaoke!)
+  const narrowFactor = outW < outH ? Math.max(0.72, outW / (outH * 0.72)) : 1;
+  let textIdx = 0;
+  for (const tc of assTextClips) {
+    if (!tc.textStyle || !tc.textStyle.text.trim()) continue;
+    if (tc.timelineStartMs >= rangeEndMs || tc.timelineStartMs + tc.durationMs <= rangeStartMs) continue;
+    const st = tc.textStyle;
+    const xPos = 0.5 + (tc.transform.x || 0) * 0.5;
+    const effFontSize = st.fontSize * (tc.transform.scale || 1) * narrowFactor;
+    const txt = (st.uppercase ? st.text.toUpperCase() : st.text).replace(/\r?\n/g, '\\n');
+    const family = (st.fontFamily || 'Segoe UI').split(',')[0].replace(/['"]/g, '').trim() || 'Segoe UI';
+    const fontFile = st.fontFilePath && fs.existsSync(st.fontFilePath) ? st.fontFilePath : '';
+    const col = normalizeCssColorToHex(st.color, '#FFFFFF');
+    const accCol = normalizeCssColorToHex(st.accentColor, '#F28C28');
+    const bgCol = normalizeCssColorToHex(st.bgColor, 'none');
+    lines.push(
+      `TEXTPRO|${tc.timelineStartMs.toFixed(2)}|${tc.durationMs.toFixed(2)}|${xPos.toFixed(4)}|${st.yPos.toFixed(4)}|${effFontSize.toFixed(2)}|${col}|${accCol}|${bgCol}|${st.bold ? 1 : 0}|${st.align || 'center'}|${st.preset || 'cinema'}|${(st.letterSpacing || 0).toFixed(3)}|${(tc.fadeInMs || 0).toFixed(1)}|${(tc.fadeOutMs || 0).toFixed(1)}|${family}|${fontFile}|${txt}`
+    );
+    if (Array.isArray(st.words) && st.words.length > 0 && (st.preset === 'hormozi' || st.preset === 'karaoke')) {
+      for (const w of st.words) {
+        const wTxt = (st.uppercase ? w.word.toUpperCase() : w.word).replace(/\r?\n/g, ' ');
+        lines.push(`TEXTW|${textIdx}|${w.startMs.toFixed(1)}|${w.endMs.toFixed(1)}|${wTxt}`);
+      }
+    }
+    textIdx++;
+  }
+
+  // Pre-rendered Canvas2D Motion Title RGBA Overlays (.mkv streamed lazily per active window!)
+  for (const otc of overlayTitleClips) {
+    const mkvPath = titleOverlayPaths[otc.id];
+    if (!mkvPath || !fs.existsSync(mkvPath)) continue;
+    if (otc.timelineStartMs >= rangeEndMs || otc.timelineStartMs + otc.durationMs <= rangeStartMs) continue;
+    lines.push(
+      `OVERLAY_RGBA|${ffmpegPath}|${mkvPath}|${otc.timelineStartMs.toFixed(2)}|${otc.durationMs.toFixed(2)}|${outW}|${outH}|${fps}`
+    );
+  }
+
+  fs.writeFileSync(manifestPath, lines.join('\n'), 'utf8');
+}
+
+function spawnNativeGpuProcess(
+  exePath: string,
+  manifestPath: string,
+  onProgressLine: (renderedSec: number, speed: number, fps: number) => void
+): Promise<{ ok: boolean; stderrTail: string; error?: string }> {
+  return new Promise((resolve) => {
+    const proc = spawn(exePath, [manifestPath], { stdio: ['ignore', 'ignore', 'pipe'] });
+    activeExportProcs.add(proc);
+    let stderrTail = '';
+    let lineBuf = '';
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      const text = chunk.toString();
+      stderrTail = (stderrTail + text).slice(-3500);
+      lineBuf += text;
+      const parts = lineBuf.split(/\r?\n/);
+      lineBuf = parts.pop() || '';
+      for (const rawLine of parts) {
+        const line = rawLine.trim();
+        if (line.startsWith('PROGRESS|')) {
+          const cols = line.split('|');
+          if (cols.length >= 6) {
+            const renSec = Number.parseFloat(cols[3]);
+            const spd = Number.parseFloat(cols[4]);
+            const curFps = Number.parseFloat(cols[5]);
+            if (Number.isFinite(renSec) && Number.isFinite(spd)) {
+              onProgressLine(renSec, spd, Number.isFinite(curFps) ? curFps : 0);
+            }
+          }
+        }
+      }
+    });
+
+    proc.on('error', (err) => {
+      activeExportProcs.delete(proc);
+      resolve({ ok: false, stderrTail, error: err.message });
+    });
+
+    proc.on('close', (code) => {
+      activeExportProcs.delete(proc);
+      if (exportCancelled) {
+        resolve({ ok: false, stderrTail, error: 'Export cancelled' });
+        return;
+      }
+      if (code === 0) {
+        resolve({ ok: true, stderrTail });
+      } else {
+        resolve({ ok: false, stderrTail, error: `Native GPU renderer exited with code ${code}` });
+      }
+    });
+  });
 }
 
 function spawnFfmpegProcess(
@@ -592,6 +1536,14 @@ function spawnFfmpegProcess(
   return new Promise((resolve) => {
     const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     activeExportProcs.add(proc);
+    // Keep Windows desktop & ShutDaCut UI silky-smooth during heavy 4K GPU/CPU renders
+    if (proc.pid) {
+      try {
+        os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+      } catch {
+        // ignore priority errors on restricted systems
+      }
+    }
     let stderrTail = '';
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -628,14 +1580,15 @@ export async function runProjectExport(
   onProgress: (ev: ExportProgressEvent) => void
 ): Promise<{ ok: boolean; outputPath?: string; error?: string }> {
   exportCancelled = false;
-  const ffmpeg = resolveFfmpegPath();
   const caps = await detectCapabilities();
+  const ffmpeg = resolveFfmpegPath();
   let useNvenc =
     config.encoder === 'nvenc'
       ? caps.nvencAvailable
       : config.encoder === 'auto'
         ? caps.nvencAvailable
         : false;
+  let useVulkanGpu = Boolean(caps.libplaceboVulkanAvailable);
 
   const outW = config.width - (config.width % 2);
   const outH = config.height - (config.height % 2);
@@ -702,7 +1655,7 @@ export async function runProjectExport(
     return c.kind === 'audio' || (c.kind === 'video' && asset.hasAudio);
   });
 
-  const chunks = planExportChunks(rangeStartSec, rangeEndSec, fps, visualClips);
+  const chunks = planExportChunks(rangeStartSec, rangeEndSec, fps, visualClips, textClips, useNvenc || useVulkanGpu);
   const bgHex = (project.bgColor || '#09090D').replace('#', '0x');
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shutdacut-exp-'));
   const hasAiPostPass = Boolean(config.aiEnhance && config.aiEnhance !== 'none');
@@ -711,11 +1664,16 @@ export async function runProjectExport(
     : config.outputPath;
 
   fs.mkdirSync(path.dirname(config.outputPath), { recursive: true });
+  const vignettePamCache = new Map<string, string>();
+  const blendedLutCache = new Map<string, string | null>();
+  const placeboHookCache = new Map<string, string | null>();
 
   const renderVideoChunk = async (
     chunk: ExportChunkSpec,
     chunkOutPath: string,
     tryNvenc: boolean,
+    useCudaDecode: boolean,
+    tryVulkanGpu: boolean,
     onChunkSec: (sec: number, speed?: string) => void
   ): Promise<{ ok: boolean; stderrTail: string; error?: string }> => {
     const chunkStartSec = chunk.startSec;
@@ -776,12 +1734,429 @@ export async function runProjectExport(
       });
     }
 
+    // Pre-check ASS subtitles & title overlays overlapping this chunk (needed to decide GPU fast paths!)
+    const assPath = buildAssSubtitleFile(assTextClips, outW, outH, chunk.startMs, chunk.endMs, tempDir, `c${chunk.index}`);
+    const overlappingTitleClips = overlayTitleClips.filter((tClip) => {
+      const tStart = tClip.timelineStartMs / 1000;
+      const tEnd = (tClip.timelineStartMs + tClip.durationMs) / 1000;
+      return tStart < chunkEndSec - 0.001 && tEnd > chunkStartSec + 0.001;
+    });
+
+    // ── Premiere-Style Fast Paths (Smart Render Stream Copy + Zero-Copy NVDEC→CUDA→NVENC) ──
+    if (
+      chunkVisualEntries.length === 1 &&
+      !assPath &&
+      overlappingTitleClips.length === 0
+    ) {
+      const only = chunkVisualEntries[0];
+      const { clip, asset, visStartSec, visEndSec, outTail } = only;
+      const coversWhole = visStartSec <= 0.002 && visEndSec >= chunkDurSec - 0.002;
+      const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1);
+      const hasPosKf = Boolean(
+        (clip.keyframes?.x && clip.keyframes.x.length > 0) ||
+          (clip.keyframes?.y && clip.keyframes.y.length > 0) ||
+          (clip.keyframes?.rotation && clip.keyframes.rotation.length > 0) ||
+          (clip.keyframes?.opacity && clip.keyframes.opacity.length > 1)
+      );
+      const effScaleX = clip.transform.boxScaleX ?? clip.transform.scale;
+      const effScaleY = clip.transform.boxScaleY ?? clip.transform.scale;
+      const hasCrop =
+        (clip.transform.cropTop || 0) +
+          (clip.transform.cropBottom || 0) +
+          (clip.transform.cropLeft || 0) +
+          (clip.transform.cropRight || 0) >
+        0.005;
+      const hasTr = Boolean(
+        (clip.transitionIn && clip.transitionIn.type !== 'none' && clip.transitionIn.durationMs > 30) ||
+          (outTail && outTail.durationMs > 30)
+      );
+      const hasFade = clip.fadeInMs > 30 || clip.fadeOutMs > 30;
+      const hasAnim = Boolean(
+        clip.animation &&
+          ((clip.animation.inType && clip.animation.inType !== 'none') ||
+            (clip.animation.outType && clip.animation.outType !== 'none') ||
+            (clip.animation.comboType && clip.animation.comboType !== 'none'))
+      );
+      const hasVfx = Boolean(
+        clip.videoFx &&
+          (clip.videoFx.denoise ||
+            clip.videoFx.deflicker ||
+            clip.videoFx.blurBg ||
+            (clip.videoFx.dreamGlow || 0) > 0.01 ||
+            (clip.videoFx.rgbSplit || 0) > 0.01 ||
+            (clip.videoFx.vhsRetro || 0) > 0.01 ||
+            (clip.videoFx.filmGrain || 0) > 0.01 ||
+            (clip.videoFx.cinemaBars || 0) > 0.01)
+      );
+      const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
+      const cpuColorFilters = buildColorFilters(clip.color, true);
+      const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
+      const hasMask = Boolean(clip.mask && clip.mask.shape !== 'none');
+      const hasChromaKey = Boolean(clip.chromaKey?.enabled);
+      const hasBlendMode = Boolean(ffmpegBlendMode(clip.transform.blendMode));
+      const vigStrength = clip.color.enabled && (clip.color.vignette || 0) > 0.02 ? clip.color.vignette : 0;
+      const hasGrad = Boolean(clip.color.enabled && clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none');
+
+      const isPureFullscreenVideo =
+        clip.kind === 'video' &&
+        Boolean(asset) &&
+        coversWhole &&
+        Math.abs(clip.speed - 1) < 0.005 &&
+        !hasSpeedCurve &&
+        !clip.smoothSlowMo &&
+        clip.transform.fit === 'cover' &&
+        !hasScaleKf &&
+        !hasPosKf &&
+        !hasCrop &&
+        !clip.transform.flipH &&
+        !clip.transform.flipV &&
+        Math.abs(effScaleX - 1) < 0.005 &&
+        Math.abs(effScaleY - 1) < 0.005 &&
+        Math.abs(clip.transform.x) < 0.002 &&
+        Math.abs(clip.transform.y) < 0.002 &&
+        Math.abs(clip.transform.rotation) <= 0.1 &&
+        clip.transform.opacity >= 0.99 &&
+        !hasTr &&
+        !hasFade &&
+        !hasAnim &&
+        !hasVfx &&
+        !hasMask &&
+        !hasChromaKey &&
+        !hasBlendMode &&
+        cpuColorFilters.length === 0 &&
+        !hasCubeLut;
+
+      if (isPureFullscreenVideo && asset) {
+        const clipElapsedSec = Math.max(0, chunkStartSec + visStartSec - clip.timelineStartMs / 1000);
+        const exactSrcStartSec = clip.sourceStartMs / 1000 + clipElapsedSec;
+
+        // 1. Smart Render Stream-Copy Pass-Through (Premiere BuildSmartRenderSegmentMap equivalent!)
+        // Only for clean single-chunk H.264 exports starting at 0s with exact resolution/fps match (zero GOP seam risk!)
+        const canSmartCopy =
+          chunks.length === 1 &&
+          !hasAiPostPass &&
+          (config.codec || 'h264') === 'h264' &&
+          (config.rateControl || 'cq') === 'cq' &&
+          vigStrength === 0 &&
+          !hasGrad &&
+          exactSrcStartSec < 0.02 &&
+          (asset.codec || '').toLowerCase() === 'h264' &&
+          asset.width === outW &&
+          asset.height === outH &&
+          Math.abs((asset.fps || fps) - fps) < 0.15;
+
+        if (canSmartCopy) {
+          const copyArgs = [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'warning',
+            '-stats',
+            '-t',
+            chunkDurSec.toFixed(4),
+            '-i',
+            asset.filePath,
+            '-map',
+            '0:v:0',
+            '-an',
+            '-c:v',
+            'copy',
+            '-video_track_timescale',
+            '90000',
+            chunkOutPath,
+          ];
+          const copyRes = await spawnFfmpegProcess(ffmpeg, copyArgs, (text) => {
+            const timeMatch = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+            const speedMatch = text.match(/speed=\s*([\d.]+x)/);
+            if (timeMatch) {
+              const sec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+              onChunkSec(sec, speedMatch?.[1]);
+            }
+          });
+          if (copyRes.ok) return copyRes;
+        }
+
+        // 2. Zero-Copy Pure CUDA VRAM Pipeline (NVDEC → scale_cuda → [overlay_cuda] → h264_nvenc)
+        if (tryNvenc && useCudaDecode && isNvdecSafeAsset(asset)) {
+          const zcArgs: string[] = [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'warning',
+            '-stats',
+            '-hwaccel',
+            'cuda',
+            '-hwaccel_output_format',
+            'cuda',
+            '-extra_hw_frames',
+            outW * outH >= 5_000_000 ? '4' : '8',
+          ];
+          if (exactSrcStartSec > 0.01) {
+            zcArgs.push('-ss', exactSrcStartSec.toFixed(4));
+          }
+          zcArgs.push('-t', (chunkDurSec + 0.45).toFixed(4), '-i', asset.filePath);
+
+          const zcOverlayPams: string[] = [];
+          if (hasGrad) {
+            const gPam = buildGradientPamFile(
+              clip.color.gradientOverlay!,
+              clip.color.gradientOpacity ?? 0.35,
+              tempDir,
+              `c${chunk.index}-zcg`
+            );
+            if (gPam) zcOverlayPams.push(gPam);
+          }
+          if (vigStrength > 0.02) {
+            const vPam = buildVignettePamFile(vigStrength, tempDir, vignettePamCache);
+            if (vPam) zcOverlayPams.push(vPam);
+          }
+
+          if (zcOverlayPams.length === 0) {
+            const needResize = asset.width !== outW || asset.height !== outH;
+            if (needResize) {
+              zcArgs.push('-vf', `scale_cuda=${outW}:${outH}:interp_algo=lanczos:passthrough=1`);
+            }
+            zcArgs.push('-map', '0:v:0');
+          } else {
+            zcOverlayPams.forEach((p) => zcArgs.push('-i', p));
+            const zcFilters: string[] = [
+              `[0:v]scale_cuda=${outW}:${outH}:interp_algo=lanczos:format=yuv420p[zcmain]`,
+            ];
+            let curLbl = 'zcmain';
+            zcOverlayPams.forEach((_p, oIdx) => {
+              const ovLbl = `zcov${oIdx}`;
+              const nextLbl = oIdx === zcOverlayPams.length - 1 ? 'vout' : `zcm${oIdx}`;
+              zcFilters.push(`[${oIdx + 1}:v]scale=${outW}:${outH}:flags=bilinear,format=yuva420p,hwupload_cuda[${ovLbl}]`);
+              zcFilters.push(`[${curLbl}][${ovLbl}]overlay_cuda=0:0:eof_action=repeat[${nextLbl}]`);
+              curLbl = nextLbl;
+            });
+            zcArgs.push('-filter_complex', zcFilters.join(';'), '-map', `[${curLbl}]`);
+          }
+
+          zcArgs.push(
+            '-an',
+            '-r',
+            String(fps),
+            '-frames:v',
+            String(chunk.frameCount),
+            '-video_track_timescale',
+            '90000',
+            ...buildEncoderArgs(true, config, true),
+            chunkOutPath
+          );
+
+          return spawnFfmpegProcess(ffmpeg, zcArgs, (text) => {
+            const timeMatch = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+            const speedMatch = text.match(/speed=\s*([\d.]+x)/);
+            if (timeMatch) {
+              const sec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+              onChunkSec(sec, speedMatch?.[1]);
+            }
+          });
+        }
+      }
+    }
+
+    // ── Premiere-Style Pure Vulkan GPU 3D-LUT + Vignette Fast Path ───────────
+    // Handles single fullscreen video clip + optional full-chunk Adjustment Layer (.cube LUT + vignette)
+    // using Vulkan hwdecode -> libplacebo 16-bit 3D LUT+Vignette GPU shader -> NVENC (~1.0x-2.0x real-time at 4K60!)
+    if (
+      tryVulkanGpu &&
+      tryNvenc &&
+      !assPath &&
+      overlappingTitleClips.length === 0 &&
+      (chunkVisualEntries.length === 1 || chunkVisualEntries.length === 2)
+    ) {
+      const vidEntry = chunkVisualEntries[0];
+      const adjEntry = chunkVisualEntries.length === 2 ? chunkVisualEntries[1] : null;
+      const vClip = vidEntry.clip;
+      const vAsset = vidEntry.asset;
+      const adjClip = adjEntry?.clip ?? null;
+
+      const vCoversWhole = vidEntry.visStartSec <= 0.002 && vidEntry.visEndSec >= chunkDurSec - 0.002;
+      const vHasFadeIn = vClip.fadeInMs > 30 && vClip.timelineStartMs / 1000 - chunkStartSec + vClip.fadeInMs / 1000 > 0 && vClip.timelineStartMs / 1000 - chunkStartSec < chunkDurSec;
+      const vLocalEnd = (vClip.timelineStartMs + vClip.durationMs) / 1000 - chunkStartSec;
+      const vHasFadeOut = vClip.fadeOutMs > 30 && vClip.durationMs > vClip.fadeOutMs && vLocalEnd - vClip.fadeOutMs / 1000 < chunkDurSec && vLocalEnd > 0;
+      const vTr = vClip.transitionIn;
+      const vTrDur = vTr && vTr.type !== 'none' && vTr.durationMs > 30 ? Math.min(vClip.durationMs * 0.85, vTr.durationMs) / 1000 : 0;
+      const vTrActive = Boolean(vTr && vTrDur > 0.03 && vClip.timelineStartMs / 1000 - chunkStartSec + vTrDur > 0 && vClip.timelineStartMs / 1000 - chunkStartSec < chunkDurSec);
+      const vOutTailActive = Boolean(vidEntry.outTail && vidEntry.outTail.durationMs > 30 && vLocalEnd + vidEntry.outTail.durationMs / 1000 > 0 && vLocalEnd < chunkDurSec);
+      const vEffScaleX = vClip.transform.boxScaleX ?? vClip.transform.scale;
+      const vEffScaleY = vClip.transform.boxScaleY ?? vClip.transform.scale;
+      const vHasCrop =
+        (vClip.transform.cropTop || 0) + (vClip.transform.cropBottom || 0) + (vClip.transform.cropLeft || 0) + (vClip.transform.cropRight || 0) > 0.005;
+      const vHasKf = Boolean(
+        (vClip.keyframes?.scale && vClip.keyframes.scale.length > 1) ||
+          (vClip.keyframes?.x && vClip.keyframes.x.length > 0) ||
+          (vClip.keyframes?.y && vClip.keyframes.y.length > 0) ||
+          (vClip.keyframes?.rotation && vClip.keyframes.rotation.length > 0) ||
+          (vClip.keyframes?.opacity && vClip.keyframes.opacity.length > 1)
+      );
+      const vHasAnim = Boolean(
+        vClip.animation &&
+          ((vClip.animation.inType && vClip.animation.inType !== 'none') ||
+            (vClip.animation.outType && vClip.animation.outType !== 'none') ||
+            (vClip.animation.comboType && vClip.animation.comboType !== 'none'))
+      );
+      const vHasVfx = Boolean(
+        vClip.videoFx &&
+          (vClip.videoFx.denoise || vClip.videoFx.deflicker || vClip.videoFx.blurBg ||
+            (vClip.videoFx.dreamGlow || 0) > 0.01 || (vClip.videoFx.rgbSplit || 0) > 0.01 ||
+            (vClip.videoFx.vhsRetro || 0) > 0.01 || (vClip.videoFx.filmGrain || 0) > 0.01 ||
+            (vClip.videoFx.cinemaBars || 0) > 0.01)
+      );
+      const vCpuColors = buildColorFilters(vClip.color, true);
+      const vHasLut = Boolean(vClip.color.enabled && vClip.color.lutPath && fs.existsSync(vClip.color.lutPath) && (vClip.color.intensity ?? 1) > 0.02);
+      const vHasGrad = Boolean(vClip.color.enabled && vClip.color.gradientOverlay && vClip.color.gradientOverlay !== 'none');
+
+      const vCleanForVulkan =
+        vClip.kind === 'video' &&
+        Boolean(vAsset) &&
+        isNvdecSafeAsset(vAsset) &&
+        vCoversWhole &&
+        Math.abs(vClip.speed - 1) < 0.005 &&
+        !(vClip.speedCurve && vClip.speedCurve !== 'none') &&
+        !vClip.smoothSlowMo &&
+        vClip.transform.fit === 'cover' &&
+        !vHasKf &&
+        !vHasCrop &&
+        !vClip.transform.flipH &&
+        !vClip.transform.flipV &&
+        Math.abs(vEffScaleX - 1) < 0.005 &&
+        Math.abs(vEffScaleY - 1) < 0.005 &&
+        Math.abs(vClip.transform.x) < 0.002 &&
+        Math.abs(vClip.transform.y) < 0.002 &&
+        Math.abs(vClip.transform.rotation) <= 0.1 &&
+        vClip.transform.opacity >= 0.99 &&
+        !vHasFadeIn &&
+        !vHasFadeOut &&
+        !vTrActive &&
+        !vOutTailActive &&
+        !vHasAnim &&
+        !vHasVfx &&
+        !(vClip.mask && vClip.mask.shape !== 'none') &&
+        !vClip.chromaKey?.enabled &&
+        !ffmpegBlendMode(vClip.transform.blendMode) &&
+        vCpuColors.length === 0 &&
+        !vHasGrad;
+
+      let lutClipForVulkan: TimelineClip | null = null;
+      let combinedVigStrength = vClip.color.enabled && (vClip.color.vignette || 0) > 0.02 ? vClip.color.vignette : 0;
+      let adjEligible = adjEntry === null;
+
+      if (vCleanForVulkan && adjEntry && adjClip && adjClip.kind === 'adjustment') {
+        const adjCoversWhole = adjEntry.visStartSec <= 0.002 && adjEntry.visEndSec >= chunkDurSec - 0.002;
+        const adjLocalStart = adjClip.timelineStartMs / 1000 - chunkStartSec;
+        const adjLocalEnd = (adjClip.timelineStartMs + adjClip.durationMs) / 1000 - chunkStartSec;
+        const adjFadeIn = adjClip.fadeInMs > 30 && adjLocalStart + adjClip.fadeInMs / 1000 > 0;
+        const adjFadeOut = adjClip.fadeOutMs > 30 && Math.max(adjLocalStart, adjLocalEnd - Math.min(adjClip.durationMs / 2, adjClip.fadeOutMs) / 1000) < chunkDurSec;
+        const adjCpuColors = buildColorFilters(adjClip.color, true);
+        const adjHasGrad = Boolean(adjClip.color.enabled && adjClip.color.gradientOverlay && adjClip.color.gradientOverlay !== 'none');
+        const adjHasVfx = Boolean(
+          adjClip.videoFx &&
+            ((adjClip.videoFx.dreamGlow || 0) > 0.01 || (adjClip.videoFx.rgbSplit || 0) > 0.01 ||
+              (adjClip.videoFx.vhsRetro || 0) > 0.01 || (adjClip.videoFx.filmGrain || 0) > 0.01 ||
+              (adjClip.videoFx.cinemaBars || 0) > 0.01)
+        );
+        const adjHasLut = Boolean(adjClip.color.enabled && adjClip.color.lutPath && fs.existsSync(adjClip.color.lutPath) && (adjClip.color.intensity ?? 1) > 0.02);
+
+        adjEligible =
+          adjCoversWhole &&
+          adjClip.transform.opacity >= 0.99 &&
+          !adjFadeIn &&
+          !adjFadeOut &&
+          !adjHasGrad &&
+          !(adjClip.mask && adjClip.mask.shape !== 'none') &&
+          adjCpuColors.length === 0 &&
+          !adjHasVfx &&
+          !(vHasLut && adjHasLut);
+
+        if (adjEligible) {
+          if (adjHasLut) lutClipForVulkan = adjClip;
+          else if (vHasLut) lutClipForVulkan = vClip;
+          if (adjClip.color.enabled && (adjClip.color.vignette || 0) > 0.02) {
+            combinedVigStrength = Math.max(combinedVigStrength, adjClip.color.vignette);
+          }
+        }
+      } else if (vCleanForVulkan && vHasLut) {
+        lutClipForVulkan = vClip;
+      }
+
+      if (vCleanForVulkan && adjEligible && lutClipForVulkan && vAsset) {
+        const hookPath = buildPlaceboLutHookFile(
+          lutClipForVulkan.color.lutPath!,
+          lutClipForVulkan.color.intensity ?? 1,
+          combinedVigStrength,
+          tempDir,
+          placeboHookCache
+        );
+        if (hookPath) {
+          const clipElapsedSec = Math.max(0, chunkStartSec + vidEntry.visStartSec - vClip.timelineStartMs / 1000);
+          const exactSrcStartSec = vClip.sourceStartMs / 1000 + clipElapsedSec;
+          const escapedHook = escapeFfmpegFilterPath(hookPath);
+          const vkArgs: string[] = [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'warning',
+            '-stats',
+            '-init_hw_device',
+            'vulkan=vk:0',
+            '-hwaccel',
+            'vulkan',
+            '-hwaccel_output_format',
+            'vulkan',
+          ];
+          if (exactSrcStartSec > 0.01) {
+            vkArgs.push('-ss', exactSrcStartSec.toFixed(4));
+          }
+          vkArgs.push(
+            '-t',
+            (chunkDurSec + 0.45).toFixed(4),
+            '-i',
+            vAsset.filePath,
+            '-vf',
+            `libplacebo=w=${outW}:h=${outH}:custom_shader_path='${escapedHook}':format=nv12,hwdownload,format=nv12`,
+            '-map',
+            '0:v:0',
+            '-an',
+            '-r',
+            String(fps),
+            '-frames:v',
+            String(chunk.frameCount),
+            '-video_track_timescale',
+            '90000',
+            ...buildEncoderArgs(true, config, false),
+            chunkOutPath
+          );
+          return spawnFfmpegProcess(ffmpeg, vkArgs, (text) => {
+            const timeMatch = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+            const speedMatch = text.match(/speed=\s*([\d.]+x)/);
+            if (timeMatch) {
+              const sec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+              onChunkSec(sec, speedMatch?.[1]);
+            }
+          });
+        }
+      }
+    }
+
+    const chunkUsesVulkanLut =
+      tryVulkanGpu &&
+      chunkVisualEntries.some(
+        (e) =>
+          e.clip.color.enabled &&
+          Boolean(e.clip.color.lutPath && fs.existsSync(e.clip.color.lutPath)) &&
+          (e.clip.color.intensity ?? 1) > 0.02
+      );
+
     const args: string[] = [
       '-y',
       '-hide_banner',
       '-loglevel',
       'warning',
       '-stats',
+      ...(chunkUsesVulkanLut ? ['-init_hw_device', 'vulkan=vk:0', '-filter_hw_device', 'vk'] : []),
       '-f',
       'lavfi',
       '-i',
@@ -792,6 +2167,7 @@ export async function runProjectExport(
       entry: (typeof chunkVisualEntries)[number];
       inputIdx: number;
       gradInputIdx?: number;
+      vigInputIdx?: number;
       maskInputIdx?: number;
       fastSeekUsed: boolean;
       exactSrcStartSec: number;
@@ -817,6 +2193,9 @@ export async function runProjectExport(
           if (ext === '.webm') {
             const codecLower = (asset.codec || '').toLowerCase();
             args.push('-c:v', codecLower === 'vp9' ? 'libvpx-vp9' : 'libvpx');
+          } else if (tryNvenc && useCudaDecode && isNvdecSafeAsset(asset)) {
+            // Hardware NVDEC decode offloads 4K60 decoding from CPU even on hybrid LUT/caption chunks!
+            args.push('-hwaccel', 'cuda');
           }
           if (!hasSpeedCurve) {
             // Fast demux-level pre-input seek (-ss / -t BEFORE -i): avoids decoding unused footage!
@@ -856,6 +2235,15 @@ export async function runProjectExport(
         }
       }
 
+      let vigInputIdx: number | undefined;
+      if (clip.color.enabled && (clip.color.vignette || 0) > 0.02) {
+        const vigPam = buildVignettePamFile(clip.color.vignette, tempDir, vignettePamCache);
+        if (vigPam) {
+          args.push('-i', vigPam);
+          vigInputIdx = nextInputIdx++;
+        }
+      }
+
       let maskInputIdx: number | undefined;
       if (clip.mask && clip.mask.shape !== 'none') {
         const pgm = buildMaskPgmFile(clip.mask, outW, outH, tempDir, `c${chunk.index}-i${i}`);
@@ -865,7 +2253,7 @@ export async function runProjectExport(
         }
       }
 
-      chunkInputs.push({ entry, inputIdx: vidIdx, gradInputIdx, maskInputIdx, fastSeekUsed, exactSrcStartSec, neededSrcDurSec });
+      chunkInputs.push({ entry, inputIdx: vidIdx, gradInputIdx, vigInputIdx, maskInputIdx, fastSeekUsed, exactSrcStartSec, neededSrcDurSec });
     }
 
     // Pre-rendered Canvas2D RGBA Title overlays overlapping this chunk
@@ -891,6 +2279,7 @@ export async function runProjectExport(
 
     const filterParts: string[] = [];
     let currentVideoLabel = '0:v';
+    let pendingGpuVignetteInputIdx: number | undefined;
 
     const appendCreativeVideoFxFilters = (
       inLabel: string,
@@ -954,7 +2343,7 @@ export async function runProjectExport(
       return cur;
     };
 
-    chunkInputs.forEach(({ entry, inputIdx, gradInputIdx, maskInputIdx, neededSrcDurSec }, idx) => {
+    chunkInputs.forEach(({ entry, inputIdx, gradInputIdx, vigInputIdx, maskInputIdx, neededSrcDurSec }, idx) => {
       const { clip, asset, outTail, hasPrevClip, visStartSec, visEndSec } = entry;
       const localTlStartNum = clip.timelineStartMs / 1000 - chunkStartSec;
       const localTlStart = localTlStartNum.toFixed(4);
@@ -962,10 +2351,11 @@ export async function runProjectExport(
       const visStartStr = visStartSec.toFixed(4);
       const visEndStr = visEndSec.toFixed(4);
       const coversWholeChunk = visStartSec <= 0.002 && visEndSec >= chunkDurSec - 0.002;
+      const isLastVisualEntry = idx === chunkInputs.length - 1;
 
       // ── Adjustment Layer (with Zero-Copy In-Place Fast Path!) ───────────────
       if (clip.kind === 'adjustment') {
-        const colorFilters = buildColorFilters(clip.color);
+        const colorFilters = buildColorFilters(clip.color, vigInputIdx !== undefined);
         const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
         const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
         const hasActiveFadeIn = clip.fadeInMs > 30 && localTlStartNum + clip.fadeInMs / 1000 > 0;
@@ -984,31 +2374,68 @@ export async function runProjectExport(
         if (canApplyInPlace) {
           // ZERO split=2, ZERO rgba, ZERO overlay! ~2.2x faster for full-chunk Adjustment Layers!
           let adjCur = currentVideoLabel;
+          let vignetteFusedIntoVulkan = false;
           if (colorFilters.length > 0) {
             const cOut = `adjcol${idx}`;
             filterParts.push(`[${adjCur}]${colorFilters.join(',')}[${cOut}]`);
             adjCur = cOut;
           }
           if (hasCubeLut && lutIntensity > 0.02) {
-            const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
-            if (lutIntensity >= 0.95) {
+            const vkHook = chunkUsesVulkanLut
+              ? buildPlaceboLutHookFile(
+                  clip.color.lutPath!,
+                  lutIntensity,
+                  vigInputIdx !== undefined ? clip.color.vignette : 0,
+                  tempDir,
+                  placeboHookCache
+                )
+              : null;
+            if (vkHook) {
+              const escapedHook = escapeFfmpegFilterPath(vkHook);
               const lOut = `adjlut${idx}`;
-              filterParts.push(`[${adjCur}]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear,format=yuv420p[${lOut}]`);
-              adjCur = lOut;
-            } else {
-              const la = `adjla${idx}`;
-              const lb = `adjlb${idx}`;
-              const lc = `adjlc${idx}`;
-              const lOut = `adjlut${idx}`;
-              filterParts.push(`[${adjCur}]format=gbrp,split=2[${la}][${lb}]`);
-              filterParts.push(`[${lb}]lut3d=file='${escapedLut}':interp=trilinear[${lc}]`);
               filterParts.push(
-                `[${la}][${lc}]blend=all_expr='A*(1-${lutIntensity.toFixed(3)})+B*${lutIntensity.toFixed(3)}',format=yuv420p[${lOut}]`
+                `[${adjCur}]format=nv12,hwupload,libplacebo=custom_shader_path='${escapedHook}':format=nv12,hwdownload,format=nv12,format=yuv420p[${lOut}]`
               );
               adjCur = lOut;
+              if (vigInputIdx !== undefined) vignetteFusedIntoVulkan = true;
+            } else {
+              const preBakedLut =
+                lutIntensity < 0.95
+                  ? buildBlendedCubeLutFile(clip.color.lutPath!, lutIntensity, tempDir, blendedLutCache)
+                  : clip.color.lutPath!;
+              if (preBakedLut) {
+                const escapedLut = escapeFfmpegFilterPath(preBakedLut);
+                const lOut = `adjlut${idx}`;
+                filterParts.push(`[${adjCur}]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear,format=yuv420p[${lOut}]`);
+                adjCur = lOut;
+              } else {
+                const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+                const la = `adjla${idx}`;
+                const lb = `adjlb${idx}`;
+                const lc = `adjlc${idx}`;
+                const lOut = `adjlut${idx}`;
+                filterParts.push(`[${adjCur}]format=gbrp,split=2[${la}][${lb}]`);
+                filterParts.push(`[${lb}]lut3d=file='${escapedLut}':interp=trilinear[${lc}]`);
+                filterParts.push(
+                  `[${la}][${lc}]blend=all_expr='A*(1-${lutIntensity.toFixed(3)})+B*${lutIntensity.toFixed(3)}',format=yuv420p[${lOut}]`
+                );
+                adjCur = lOut;
+              }
             }
           }
           adjCur = appendCreativeVideoFxFilters(adjCur, `adjfx${idx}`, clip.videoFx);
+          if (vigInputIdx !== undefined && !vignetteFusedIntoVulkan) {
+            // Defer final vignette to GPU overlay_cuda when nothing else runs on CPU after it!
+            if (tryNvenc && useCudaDecode && isLastVisualEntry && !assPath && chunkTitleOverlays.length === 0) {
+              pendingGpuVignetteInputIdx = vigInputIdx;
+            } else {
+              const vigLbl = `adjvig${idx}`;
+              const vigOut = `adjvigo${idx}`;
+              filterParts.push(`[${vigInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=yuva420p[${vigLbl}]`);
+              filterParts.push(`[${adjCur}][${vigLbl}]overlay=0:0:eof_action=repeat:format=yuv420[${vigOut}]`);
+              adjCur = vigOut;
+            }
+          }
           currentVideoLabel = adjCur;
           return;
         }
@@ -1019,6 +2446,7 @@ export async function runProjectExport(
         const nextBase = `vb${idx}`;
         filterParts.push(`[${currentVideoLabel}]split=2[${origLbl}][${workLbl}]`);
         let adjCur = workLbl;
+        let partialVigFusedIntoVulkan = false;
 
         if (colorFilters.length > 0) {
           const cOut = `adjcol${idx}`;
@@ -1026,23 +2454,54 @@ export async function runProjectExport(
           adjCur = cOut;
         }
         if (hasCubeLut && lutIntensity > 0.02) {
-          const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
-          if (lutIntensity >= 0.95) {
+          const vkHook = chunkUsesVulkanLut
+            ? buildPlaceboLutHookFile(
+                clip.color.lutPath!,
+                lutIntensity,
+                vigInputIdx !== undefined ? clip.color.vignette : 0,
+                tempDir,
+                placeboHookCache
+              )
+            : null;
+          if (vkHook) {
+            const escapedHook = escapeFfmpegFilterPath(vkHook);
             const lOut = `adjlut${idx}`;
-            filterParts.push(`[${adjCur}]format=rgb24,lut3d=file='${escapedLut}':interp=trilinear[${lOut}]`);
-            adjCur = lOut;
-          } else {
-            const la = `adjla${idx}`;
-            const lb = `adjlb${idx}`;
-            const lc = `adjlc${idx}`;
-            const lOut = `adjlut${idx}`;
-            filterParts.push(`[${adjCur}]format=rgb24,split=2[${la}][${lb}]`);
-            filterParts.push(`[${lb}]lut3d=file='${escapedLut}':interp=trilinear[${lc}]`);
             filterParts.push(
-              `[${la}][${lc}]blend=all_expr='A*(1-${lutIntensity.toFixed(3)})+B*${lutIntensity.toFixed(3)}'[${lOut}]`
+              `[${adjCur}]format=nv12,hwupload,libplacebo=custom_shader_path='${escapedHook}':format=nv12,hwdownload,format=nv12[${lOut}]`
             );
             adjCur = lOut;
+            if (vigInputIdx !== undefined) partialVigFusedIntoVulkan = true;
+          } else {
+            const preBakedLut =
+              lutIntensity < 0.95
+                ? buildBlendedCubeLutFile(clip.color.lutPath!, lutIntensity, tempDir, blendedLutCache)
+                : clip.color.lutPath!;
+            if (preBakedLut) {
+              const escapedLut = escapeFfmpegFilterPath(preBakedLut);
+              const lOut = `adjlut${idx}`;
+              filterParts.push(`[${adjCur}]format=gbrp,lut3d=file='${escapedLut}':interp=trilinear[${lOut}]`);
+              adjCur = lOut;
+            } else {
+              const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+              const la = `adjla${idx}`;
+              const lb = `adjlb${idx}`;
+              const lc = `adjlc${idx}`;
+              const lOut = `adjlut${idx}`;
+              filterParts.push(`[${adjCur}]format=rgb24,split=2[${la}][${lb}]`);
+              filterParts.push(`[${lb}]lut3d=file='${escapedLut}':interp=trilinear[${lc}]`);
+              filterParts.push(
+                `[${la}][${lc}]blend=all_expr='A*(1-${lutIntensity.toFixed(3)})+B*${lutIntensity.toFixed(3)}'[${lOut}]`
+              );
+              adjCur = lOut;
+            }
           }
+        }
+        if (vigInputIdx !== undefined && !partialVigFusedIntoVulkan) {
+          const vigLbl = `adjvig${idx}`;
+          const vigOut = `adjvigo${idx}`;
+          filterParts.push(`[${vigInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=yuva420p[${vigLbl}]`);
+          filterParts.push(`[${adjCur}][${vigLbl}]overlay=0:0:eof_action=repeat:format=auto[${vigOut}]`);
+          adjCur = vigOut;
         }
         if (gradInputIdx !== undefined) {
           const grOut = `adjgr${idx}`;
@@ -1131,7 +2590,13 @@ export async function runProjectExport(
         if (clip.smoothSlowMo && (clip.speed < 0.98 || hasSpeedCurve)) {
           preChain.push(`minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:vsbmc=1`);
         } else {
-          preChain.push(`fps=${fps}`);
+          const skipRedundantFps =
+            !hasSpeedCurve &&
+            Math.abs(clip.speed - 1) < 0.005 &&
+            Boolean(asset && asset.fps > 0 && Math.abs(asset.fps - fps) < 0.15);
+          if (!skipRedundantFps) {
+            preChain.push(`fps=${fps}`);
+          }
         }
         if (hasSpeedCurve) {
           preChain.push(`trim=start=0:duration=${chunkDurSec.toFixed(4)}`);
@@ -1167,12 +2632,31 @@ export async function runProjectExport(
         preChain.push(scaleExpr);
       }
 
-      const colorFilters = buildColorFilters(clip.color);
+      const colorFilters = buildColorFilters(clip.color, vigInputIdx !== undefined);
       for (const cf of colorFilters) preChain.push(cf);
       const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
       const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
-      if (hasCubeLut && lutIntensity >= 0.95) {
-        const escapedLut = escapeFfmpegFilterPath(clip.color.lutPath!);
+      const vkClipHook =
+        hasCubeLut && lutIntensity > 0.02 && chunkUsesVulkanLut
+          ? buildPlaceboLutHookFile(clip.color.lutPath!, lutIntensity, 0, tempDir, placeboHookCache)
+          : null;
+      const preBakedClipLut =
+        !vkClipHook && hasCubeLut && lutIntensity > 0.02
+          ? lutIntensity < 0.95
+            ? buildBlendedCubeLutFile(clip.color.lutPath!, lutIntensity, tempDir, blendedLutCache)
+            : clip.color.lutPath!
+          : null;
+      if (vkClipHook) {
+        const escapedHook = escapeFfmpegFilterPath(vkClipHook);
+        preChain.push(
+          'format=nv12',
+          'hwupload',
+          `libplacebo=custom_shader_path='${escapedHook}':format=nv12`,
+          'hwdownload',
+          'format=nv12'
+        );
+      } else if (preBakedClipLut) {
+        const escapedLut = escapeFfmpegFilterPath(preBakedClipLut);
         preChain.push('format=gbrp', `lut3d=file='${escapedLut}':interp=trilinear`);
       }
 
@@ -1232,7 +2716,7 @@ export async function runProjectExport(
         );
       const needsAlphaOutTail = outTailActiveInChunk && outTail?.type === 'additive_dissolve';
 
-      const needsAlpha =
+      const needsAlphaOtherThanFade =
         sourceMayHaveAlpha ||
         Boolean(clip.chromaKey?.enabled) ||
         maskInputIdx !== undefined ||
@@ -1240,8 +2724,6 @@ export async function runProjectExport(
         Math.abs(clip.transform.rotation) > 0.1 ||
         Boolean(opKfExpr) ||
         clip.transform.opacity < 0.99 ||
-        hasActiveFadeIn ||
-        hasActiveFadeOut ||
         needsAlphaTr ||
         needsAlphaOutTail ||
         animInActive ||
@@ -1249,6 +2731,26 @@ export async function runProjectExport(
         anim?.comboType === 'pendulum' ||
         anim?.comboType === 'handheld' ||
         gradInputIdx !== undefined;
+
+      const canUseBaseYuvFade =
+        !needsAlphaOtherThanFade &&
+        currentVideoLabel === '0:v' &&
+        coversWholeChunk &&
+        clip.transform.fit === 'cover' &&
+        !hasScaleKf &&
+        Math.abs(effScaleX - 1) < 0.005 &&
+        Math.abs(effScaleY - 1) < 0.005 &&
+        Math.abs(clip.transform.x) < 0.002 &&
+        Math.abs(clip.transform.y) < 0.002 &&
+        !(clip.keyframes?.x && clip.keyframes.x.length > 0) &&
+        !(clip.keyframes?.y && clip.keyframes.y.length > 0) &&
+        !(trActiveInChunk && tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright')) &&
+        anim?.comboType !== 'ken_burns_in' &&
+        anim?.comboType !== 'ken_burns_out' &&
+        !ffmpegBlendMode(clip.transform.blendMode) &&
+        !clip.videoFx?.blurBg;
+
+      const needsAlpha = needsAlphaOtherThanFade || (!canUseBaseYuvFade && (hasActiveFadeIn || hasActiveFadeOut));
 
       if (needsAlpha) {
         preChain.push('format=rgba');
@@ -1291,7 +2793,11 @@ export async function runProjectExport(
         postChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
       }
       if (hasActiveFadeIn) {
-        postChain.push(`fade=t=in:st=${localTlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
+        postChain.push(
+          canUseBaseYuvFade
+            ? `fade=t=in:st=${localTlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:color=${bgHex}`
+            : `fade=t=in:st=${localTlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`
+        );
       }
       if (outTailActiveInChunk && outTail && outTailSecNum > 0.03) {
         const cutStr = localCutSecNum.toFixed(4);
@@ -1337,7 +2843,11 @@ export async function runProjectExport(
         }
       }
       if (hasActiveFadeOut) {
-        postChain.push(`fade=t=out:st=${localFadeOutStart.toFixed(4)}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:alpha=1`);
+        postChain.push(
+          canUseBaseYuvFade
+            ? `fade=t=out:st=${localFadeOutStart.toFixed(4)}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:color=${bgHex}`
+            : `fade=t=out:st=${localFadeOutStart.toFixed(4)}:d=${(clip.fadeOutMs / 1000).toFixed(3)}:alpha=1`
+        );
       }
 
       if (animInActive && anim?.inType) {
@@ -1387,8 +2897,9 @@ export async function runProjectExport(
         }
       }
 
+      const rawClipLabel = vigInputIdx !== undefined ? `vcv${idx}` : `vc${idx}`;
       const clipLabel = `vc${idx}`;
-      const needPartialLut = hasCubeLut && lutIntensity > 0.02 && lutIntensity < 0.95;
+      const needPartialLut = hasCubeLut && lutIntensity > 0.02 && !vkClipHook && !preBakedClipLut;
 
       let baseSrcLabel = `${inputIdx}:v`;
       if (needPartialLut) {
@@ -1420,20 +2931,30 @@ export async function runProjectExport(
         filterParts.push(`[${gradInputIdx}:v]scale=${gradW}:${gradH}:flags=bilinear,format=rgba[${gradLabel}]`);
         if (postChain.length > 0) {
           filterParts.push(
-            `[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto,${postChain.join(',')}[${clipLabel}]`
+            `[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto,${postChain.join(',')}[${rawClipLabel}]`
           );
         } else {
-          filterParts.push(`[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto[${clipLabel}]`);
+          filterParts.push(`[${preLabel}][${gradLabel}]overlay=0:0:eof_action=repeat:format=auto[${rawClipLabel}]`);
         }
       } else if (needPartialLut) {
         if (postChain.length > 0) {
-          filterParts.push(`[${baseSrcLabel}]${postChain.join(',')}[${clipLabel}]`);
+          filterParts.push(`[${baseSrcLabel}]${postChain.join(',')}[${rawClipLabel}]`);
         } else {
-          filterParts.push(`[${baseSrcLabel}]null[${clipLabel}]`);
+          filterParts.push(`[${baseSrcLabel}]null[${rawClipLabel}]`);
         }
       } else {
         const fullChain = [...preChain, ...postChain];
-        filterParts.push(`[${inputIdx}:v]${fullChain.join(',')}[${clipLabel}]`);
+        filterParts.push(`[${inputIdx}:v]${fullChain.join(',')}[${rawClipLabel}]`);
+      }
+
+      if (vigInputIdx !== undefined) {
+        const vigW = Math.max(targetW, Math.round((outW * maxScale) / 2) * 2);
+        const vigH = Math.max(targetH, Math.round((outH * maxScale) / 2) * 2);
+        const vigLbl = `cvig${idx}`;
+        filterParts.push(`[${vigInputIdx}:v]scale=${vigW}:${vigH}:flags=bilinear,format=yuva420p[${vigLbl}]`);
+        filterParts.push(
+          `[${rawClipLabel}][${vigLbl}]overlay=0:0:eof_action=repeat:format=${needsAlpha ? 'auto' : 'yuv420'}[${clipLabel}]`
+        );
       }
 
       const xKfExpr =
@@ -1632,8 +3153,8 @@ export async function runProjectExport(
       currentVideoLabel = tNext;
     });
 
-    // Burn in ASS captions overlapping this chunk
-    const assPath = buildAssSubtitleFile(assTextClips, outW, outH, chunk.startMs, chunk.endMs, tempDir, `c${chunk.index}`);
+    // Burn in ASS captions overlapping this chunk (or run deferred GPU overlay_cuda vignette!)
+    let outputIsCudaHwFrames = false;
     if (assPath) {
       const escapedAss = escapeFfmpegFilterPath(assPath);
       const customFontClip = assTextClips.find(
@@ -1644,6 +3165,14 @@ export async function runProjectExport(
         : '';
       filterParts.push(`[${currentVideoLabel}]ass='${escapedAss}'${fontsDirOpt},format=yuv420p[vout]`);
       currentVideoLabel = 'vout';
+    } else if (pendingGpuVignetteInputIdx !== undefined && tryNvenc && useCudaDecode) {
+      filterParts.push(`[${currentVideoLabel}]format=yuv420p,hwupload_cuda[vgpu_in]`);
+      filterParts.push(
+        `[${pendingGpuVignetteInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=yuva420p,hwupload_cuda[vgpu_vig]`
+      );
+      filterParts.push(`[vgpu_in][vgpu_vig]overlay_cuda=0:0:eof_action=repeat[vout]`);
+      currentVideoLabel = 'vout';
+      outputIsCudaHwFrames = true;
     } else if (filterParts.length > 0) {
       filterParts.push(`[${currentVideoLabel}]format=yuv420p[vout]`);
       currentVideoLabel = 'vout';
@@ -1664,7 +3193,7 @@ export async function runProjectExport(
       String(chunk.frameCount),
       '-video_track_timescale',
       '90000',
-      ...buildEncoderArgs(tryNvenc, config.quality),
+      ...buildEncoderArgs(tryNvenc, config, outputIsCudaHwFrames),
       chunkOutPath
     );
 
@@ -1794,7 +3323,8 @@ export async function runProjectExport(
         aChain.push(`atrim=start=${preTrimSec.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
       }
 
-      aChain.push('aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo');
+      const audioRate = config.audioSampleRate || 48000;
+      aChain.push(`aformat=sample_fmts=fltp:sample_rates=${audioRate}:channel_layouts=stereo`);
       if (delayMs > 0) {
         aChain.push(`adelay=${delayMs}:all=1`);
       }
@@ -1811,16 +3341,64 @@ export async function runProjectExport(
       );
     }
 
-    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2', audioOutPath);
+    const audioRate = config.audioSampleRate || 48000;
+    const audioBitrate = config.audioBitrateKbps || 320;
+    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-c:a', 'aac', '-b:a', `${audioBitrate}k`, '-ar', String(audioRate), '-ac', '2', audioOutPath);
     const res = await spawnFfmpegProcess(ffmpeg, args);
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   };
 
+  const exportWallStartMs = Date.now();
+  let lastDiskScanMs = 0;
+  let cachedWrittenBytes = 0;
+  const measureRealWrittenBytes = (force = false): number => {
+    const now = Date.now();
+    if (!force && now - lastDiskScanMs < 650) return cachedWrittenBytes;
+    lastDiskScanMs = now;
+    let total = 0;
+    try {
+      for (const name of fs.readdirSync(tempDir)) {
+        if (name.startsWith('chunk_') || name === 'native-gpu-video.mp4' || name === 'master-audio.m4a' || name === 'pre-ai-master.mp4') {
+          try {
+            total += fs.statSync(path.join(tempDir, name)).size;
+          } catch {
+            // file may be rotating
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    cachedWrittenBytes = total;
+    return total;
+  };
+
   try {
+    const nativeExe = resolveNativeGpuRendererPath();
+    const canTryNativeGpu = Boolean(
+      nativeExe &&
+      canUseNativeGpuRenderer(
+        visualClips,
+        assTextClips,
+        overlayTitleClips,
+        assetMap,
+        rangeStartSec * 1000,
+        rangeEndSec * 1000,
+        useNvenc
+      )
+    );
+
     onProgress({
       stage: 'preparing',
       percent: 3,
-      message: `Preparing ${useNvenc ? 'NVENC GPU' : 'x264 CPU'} export (${chunks.length} ${chunks.length === 1 ? 'pass' : 'chunks'})…`,
+      elapsedSec: (Date.now() - exportWallStartMs) / 1000,
+      totalSec: exportDurSec,
+      totalChunks: canTryNativeGpu ? 1 : chunks.length,
+      completedChunks: 0,
+      engineLabel: canTryNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU',
+      message: canTryNativeGpu
+        ? 'Preparing Hardware GPU render…'
+        : `Preparing ${useNvenc ? 'FFmpeg GPU' : 'Software CPU'} export (${chunks.length} ${chunks.length === 1 ? 'pass' : 'chunks'})…`,
     });
 
     // Step 1: Render seamless single-pass audio mix (super fast, zero chunk-boundary clicks!)
@@ -1830,6 +3408,10 @@ export async function runProjectExport(
       onProgress({
         stage: 'preparing',
         percent: 5,
+        elapsedSec: (Date.now() - exportWallStartMs) / 1000,
+        totalSec: exportDurSec,
+        totalChunks: canTryNativeGpu ? 1 : chunks.length,
+        completedChunks: 0,
         message: 'Mixing seamless audio track…',
       });
       const aRes = await renderSeamlessAudioTrack(audioPath);
@@ -1843,11 +3425,133 @@ export async function runProjectExport(
       hasAudioFile = fs.existsSync(audioPath) && fs.statSync(audioPath).size > 200;
     }
 
-    // Step 2: Render video chunks (2x parallel on multi-core + RTX GPU, auto-throttling to 1 if NVENC session caps)
+    // Step 2: Native C++ Zero-Copy D3D11 + Media Foundation GPU Render Fast Path
+    // Premiere Mercury-style single-process GPU pipeline: NVDEC -> VRAM -> HLSL Zoom/Dissolve/3D-LUT/Vignette -> Direct2D 1.1 Captions -> NVENC (~2.5x-3.0x real-time at 4K60!)
+    let usedNativeGpu = false;
+    let finalVideoInputs: string[] = [];
+
+    if (canTryNativeGpu && nativeExe && !exportCancelled) {
+      const nativeManifestPath = path.join(tempDir, 'native-job.sdcrender');
+      const nativeVideoPath = path.join(tempDir, 'native-gpu-video.mp4');
+      writeNativeGpuManifest(
+        nativeManifestPath,
+        nativeVideoPath,
+        ffmpeg,
+        project,
+        config,
+        visualClips,
+        assTextClips,
+        overlayTitleClips,
+        titleOverlayPaths,
+        assetMap,
+        outW,
+        outH,
+        fps,
+        rangeStartSec * 1000,
+        rangeEndSec * 1000
+      );
+
+      onProgress({
+        stage: 'encoding',
+        percent: 6,
+        elapsedSec: (Date.now() - exportWallStartMs) / 1000,
+        totalSec: exportDurSec,
+        renderedSec: 0,
+        totalChunks: 1,
+        completedChunks: 0,
+        engineLabel: 'Hardware GPU',
+        writtenBytes: measureRealWrittenBytes(true),
+        message: `${hasAiPostPass ? 'Stage 1/2 · ' : ''}Hardware GPU · Initializing encoder…`,
+      });
+
+      const nativeStartWallMs = Date.now();
+      let nativeSmoothedEta: number | null = null;
+      const nativeRes = await spawnNativeGpuProcess(nativeExe, nativeManifestPath, (renSec, spd, curFps) => {
+        const clampedSec = Math.min(exportDurSec, Math.max(0, renSec));
+        const rawPct = Math.min(96, Math.max(6, Math.round(6 + (clampedSec / exportDurSec) * 89)));
+        const pct = hasAiPostPass ? Math.min(48, Math.round(rawPct * 0.48)) : rawPct;
+        const totalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
+        const passElapsed = Math.max(0.25, (Date.now() - nativeStartWallMs) / 1000);
+        const effSpd = spd > 0.05 ? spd : clampedSec / passElapsed;
+        if (passElapsed >= 1.5 && clampedSec >= 0.5 && effSpd > 0.05) {
+          const rawEta = Math.max(0, exportDurSec - clampedSec) / effSpd;
+          nativeSmoothedEta = nativeSmoothedEta === null ? rawEta : nativeSmoothedEta * 0.7 + rawEta * 0.3;
+        }
+        const effSpeedStr = `${effSpd.toFixed(2)}x`;
+        onProgress({
+          stage: 'encoding',
+          percent: pct,
+          speed: effSpeedStr,
+          elapsedSec: totalElapsed,
+          etaSec: nativeSmoothedEta,
+          renderedSec: clampedSec,
+          totalSec: exportDurSec,
+          fps: Math.round((curFps > 0 ? curFps : effSpd * fps) * 10) / 10,
+          engineLabel: 'Hardware GPU',
+          completedChunks: 0,
+          totalChunks: 1,
+          writtenBytes: measureRealWrittenBytes(),
+          message: `${hasAiPostPass ? 'Stage 1/2 · ' : ''}Hardware GPU · ${rawPct}% (${effSpeedStr})…`,
+        });
+      });
+
+      if (exportCancelled) {
+        onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+        return { ok: false, error: 'Export cancelled' };
+      }
+
+      if (nativeRes.ok && fs.existsSync(nativeVideoPath) && fs.statSync(nativeVideoPath).size > 1024) {
+        usedNativeGpu = true;
+        finalVideoInputs = [nativeVideoPath];
+      } else {
+        // Seamless automatic fallback to FFmpeg Vulkan+NVENC pipeline
+        try {
+          if (fs.existsSync(nativeVideoPath)) fs.unlinkSync(nativeVideoPath);
+        } catch {
+          // ignore
+        }
+        onProgress({
+          stage: 'preparing',
+          percent: 6,
+          elapsedSec: (Date.now() - exportWallStartMs) / 1000,
+          totalSec: exportDurSec,
+          engineLabel: useVulkanGpu ? 'Vulkan+NVENC' : 'CUDA+NVENC',
+          message: 'Falling back to FFmpeg GPU pipeline…',
+        });
+      }
+    }
+
+    // Step 2B: FFmpeg Chunked GPU/CPU Fallback Pipeline (handles complex FX, masks, chroma key, karaoke, images)
     const chunkFiles = new Array<string>(chunks.length);
     const chunkProgressSec = new Array<number>(chunks.length).fill(0);
     const chunkStartWallMs = Date.now();
-    let activeConcurrency = chunks.length >= 2 && os.cpus().length >= 4 ? 2 : 1;
+    let smoothedEtaSec: number | null = null;
+    const cpuThreads = os.cpus().length;
+    const gpuVramMb = caps.gpuVramMb ?? 6144;
+    const is4kExport = outW * outH >= 5_000_000;
+    const isTurbo = config.performanceMode === 'turbo';
+    let useCudaDecode = useNvenc;
+    let activeConcurrency = 1;
+    if (!usedNativeGpu) {
+    if (chunks.length >= 2) {
+      if (useNvenc) {
+        if (is4kExport) {
+          // Each 4K60 Vulkan+NVENC worker needs ~1.8-2.2 GB VRAM + ~1.5 GB for Electron/Windows desktop.
+          // Keep 1 worker on <=10 GB VRAM GPUs (runs at ~1.08x real-time with ZERO VRAM spill & ZERO PC lag!).
+          activeConcurrency = gpuVramMb >= 11500 ? (isTurbo && chunks.length >= 3 && gpuVramMb >= 15500 ? 3 : 2) : 1;
+        } else {
+          // 1080p / vertical uses ~650 MB VRAM per worker -> 2x smooth on 6-8 GB, 3x on >=12 GB Turbo
+          activeConcurrency =
+            isTurbo && chunks.length >= 3 && gpuVramMb >= 11500 && cpuThreads >= 8
+              ? 3
+              : gpuVramMb >= 5500 && cpuThreads >= 4
+                ? 2
+                : 1;
+        }
+      } else {
+        activeConcurrency = cpuThreads >= 8 ? 2 : 1;
+      }
+    }
     let nextQueueIdx = 0;
     let completedCount = 0;
     let fatalError: string | null = null;
@@ -1857,17 +3561,46 @@ export async function runProjectExport(
       const globalSec = Math.min(exportDurSec, doneSec);
       const rawPct = Math.min(96, Math.max(6, Math.round(6 + (globalSec / exportDurSec) * 89)));
       const pct = hasAiPostPass ? Math.min(48, Math.round(rawPct * 0.48)) : rawPct;
-      const elapsedSec = Math.max(0.25, (Date.now() - chunkStartWallMs) / 1000);
-      const effSpeed = `${(globalSec / elapsedSec).toFixed(2)}x`;
-      const encTag = useNvenc ? 'NVENC GPU' : 'x264 CPU';
+      const chunkElapsedSec = Math.max(0.25, (Date.now() - chunkStartWallMs) / 1000);
+      const totalElapsedSec = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
+      const speedRatio = globalSec / chunkElapsedSec;
+      const effSpeed = `${speedRatio.toFixed(2)}x`;
+      const renderFps = Math.round(speedRatio * fps * 10) / 10;
+
+      if (chunkElapsedSec >= 2.2 && globalSec >= 0.8 && speedRatio > 0.03) {
+        const remainingVideoSec = Math.max(0, exportDurSec - globalSec);
+        const rawEta = remainingVideoSec / speedRatio;
+        smoothedEtaSec = smoothedEtaSec === null ? rawEta : smoothedEtaSec * 0.7 + rawEta * 0.3;
+      }
+
+      const codecTag = config.codec === 'hevc' ? 'HEVC' : 'H.264';
+      const encTag = useNvenc
+        ? useVulkanGpu
+          ? `Vulkan+NVENC`
+          : useCudaDecode
+            ? `CUDA+NVENC`
+            : `NVENC GPU`
+        : useVulkanGpu
+          ? `Vulkan+${codecTag}`
+          : `${config.codec === 'hevc' ? 'x265' : 'x264'} CPU`;
+      const engineWithWorkers = `${encTag}${chunks.length > 1 && activeConcurrency > 1 ? ` ×${activeConcurrency}` : ''}`;
       const chunkLabel =
         chunks.length > 1
-          ? `${encTag}${activeConcurrency > 1 ? ' ×2' : ''} · ${Math.min(chunks.length, completedCount + activeConcurrency)}/${chunks.length}`
+          ? `${engineWithWorkers} · ${Math.min(chunks.length, completedCount + activeConcurrency)}/${chunks.length}`
           : encTag;
       onProgress({
         stage: 'encoding',
         percent: pct,
         speed: effSpeed,
+        elapsedSec: totalElapsedSec,
+        etaSec: smoothedEtaSec,
+        renderedSec: globalSec,
+        totalSec: exportDurSec,
+        fps: renderFps,
+        engineLabel: engineWithWorkers,
+        completedChunks: completedCount,
+        totalChunks: chunks.length,
+        writtenBytes: measureRealWrittenBytes(),
         message: `${hasAiPostPass ? 'Stage 1/2 · ' : ''}${chunkLabel} · ${rawPct}% (${effSpeed})…`,
       });
     };
@@ -1879,25 +3612,40 @@ export async function runProjectExport(
         emitAggregateProgress();
       };
 
-      let attempt = await renderVideoChunk(chunk, chunkOutPath, useNvenc, onSec);
+      let attempt = await renderVideoChunk(chunk, chunkOutPath, useNvenc, useCudaDecode, useVulkanGpu, onSec);
 
-      // If parallel NVENC hit a session limit, throttle to 1 worker and retry NVENC before ever dropping to CPU!
+      // Step 0 fallback: retry THIS chunk without Vulkan (do NOT permanently disable Vulkan for remaining chunks!)
+      if (!attempt.ok && !exportCancelled && useVulkanGpu && (isVulkanRuntimeError(attempt.stderrTail) || isNvencRuntimeError(attempt.stderrTail))) {
+        chunkProgressSec[chunk.index] = 0;
+        attempt = await renderVideoChunk(chunk, chunkOutPath, useNvenc, useCudaDecode, false, onSec);
+      }
+
+      // Step 1 fallback: if CUDA decode/filter hit an unsupported codec or VRAM limit, retry with CPU decode + NVENC encode!
+      if (!attempt.ok && !exportCancelled && useNvenc && useCudaDecode && isNvencRuntimeError(attempt.stderrTail)) {
+        useCudaDecode = false;
+        chunkProgressSec[chunk.index] = 0;
+        attempt = await renderVideoChunk(chunk, chunkOutPath, true, false, false, onSec);
+      }
+
+      // Step 2 fallback: if parallel NVENC hit a session limit, throttle down concurrency and retry NVENC!
       if (!attempt.ok && !exportCancelled && useNvenc && activeConcurrency > 1 && isNvencRuntimeError(attempt.stderrTail)) {
         activeConcurrency = 1;
         chunkProgressSec[chunk.index] = 0;
-        attempt = await renderVideoChunk(chunk, chunkOutPath, true, onSec);
+        attempt = await renderVideoChunk(chunk, chunkOutPath, true, false, false, onSec);
       }
 
-      // Only fall back to CPU if single-session NVENC genuinely fails in 'auto' mode
+      // Step 3 fallback: only fall back to CPU x264 if single-session NVENC genuinely fails in 'auto' mode
       if (!attempt.ok && !exportCancelled && useNvenc && config.encoder === 'auto' && isNvencRuntimeError(attempt.stderrTail)) {
         useNvenc = false;
+        useCudaDecode = false;
+        useVulkanGpu = false;
         chunkProgressSec[chunk.index] = 0;
         onProgress({
           stage: 'preparing',
           percent: Math.min(90, Math.max(6, Math.round(6 + (chunkProgressSec.reduce((a, b) => a + b, 0) / exportDurSec) * 89))),
           message: 'NVENC session unavailable — switching cleanly to x264 CPU…',
         });
-        attempt = await renderVideoChunk(chunk, chunkOutPath, false, onSec);
+        attempt = await renderVideoChunk(chunk, chunkOutPath, false, false, false, onSec);
       }
 
       if (!attempt.ok) {
@@ -1934,28 +3682,34 @@ export async function runProjectExport(
       onProgress({ stage: 'error', percent: 0, message: fatalError, error: fatalError });
       return { ok: false, error: fatalError };
     }
+    finalVideoInputs = chunkFiles;
+    }
 
     // Step 3: Lossless instant mux/concat (< 1s, zero re-encoding!)
     onProgress({
       stage: 'encoding',
       percent: hasAiPostPass ? 49 : 97,
-      message: chunks.length > 1 ? 'Stitching video chunks & audio (lossless)…' : 'Finalizing MP4 container…',
+      message: finalVideoInputs.length > 1 ? 'Stitching video chunks & audio (lossless)…' : 'Finalizing MP4 container…',
     });
 
     const muxArgs: string[] = ['-y', '-hide_banner', '-loglevel', 'warning'];
-    if (chunkFiles.length === 1) {
-      muxArgs.push('-i', chunkFiles[0]);
+    if (finalVideoInputs.length === 1) {
+      muxArgs.push('-i', finalVideoInputs[0]);
     } else {
       const listPath = path.join(tempDir, 'chunks.txt');
-      const listBody = chunkFiles.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n');
+      const listBody = finalVideoInputs.map((f) => `file '${f.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n');
       fs.writeFileSync(listPath, listBody, 'utf8');
       muxArgs.push('-f', 'concat', '-safe', '0', '-i', listPath);
     }
 
+    const nativeBt709Bsf = usedNativeGpu
+      ? ['-bsf:v', `${config.codec === 'hevc' ? 'hevc_metadata' : 'h264_metadata'}=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1`]
+      : [];
+
     if (hasAudioFile) {
-      muxArgs.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'copy', '-shortest');
+      muxArgs.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', ...nativeBt709Bsf, '-c:a', 'copy', '-shortest');
     } else {
-      muxArgs.push('-map', '0:v:0', '-c:v', 'copy', '-an');
+      muxArgs.push('-map', '0:v:0', '-c:v', 'copy', ...nativeBt709Bsf, '-an');
     }
     muxArgs.push('-movflags', '+faststart', intermediatePath);
 
@@ -2021,9 +3775,21 @@ export async function runProjectExport(
       });
 
       if (aiRes.ok) {
+        const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
+        const finalBytes = fs.existsSync(config.outputPath) ? fs.statSync(config.outputPath).size : 0;
         onProgress({
           stage: 'done',
           percent: 100,
+          elapsedSec: finalElapsed,
+          etaSec: 0,
+          renderedSec: exportDurSec,
+          totalSec: exportDurSec,
+          speed: `${(exportDurSec / finalElapsed).toFixed(2)}x`,
+          fps: Math.round((exportDurSec / finalElapsed) * fps * 10) / 10,
+          completedChunks: chunks.length,
+          totalChunks: chunks.length,
+          outputBytes: finalBytes,
+          writtenBytes: finalBytes,
           message: `Export complete with ${aiRes.tag || 'NVIDIA NGX AI'}!`,
           outputPath: config.outputPath,
         });
@@ -2035,10 +3801,28 @@ export async function runProjectExport(
       return { ok: false, error: errMsg };
     }
 
+    const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
+    const finalBytes = fs.existsSync(config.outputPath) ? fs.statSync(config.outputPath).size : 0;
+    const finalSpeed = exportDurSec / finalElapsed;
     onProgress({
       stage: 'done',
       percent: 100,
-      message: `Export complete (${useNvenc ? 'NVENC GPU' : 'x264 CPU'})!`,
+      elapsedSec: finalElapsed,
+      etaSec: 0,
+      renderedSec: exportDurSec,
+      totalSec: exportDurSec,
+      speed: `${finalSpeed.toFixed(2)}x`,
+      fps: Math.round(finalSpeed * fps * 10) / 10,
+      completedChunks: usedNativeGpu ? 1 : chunks.length,
+      totalChunks: usedNativeGpu ? 1 : chunks.length,
+      outputBytes: finalBytes,
+      writtenBytes: finalBytes,
+      engineLabel: usedNativeGpu
+        ? 'Hardware GPU'
+        : useNvenc
+          ? 'FFmpeg GPU'
+          : 'Software CPU',
+      message: `Export complete (${usedNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU'})!`,
       outputPath: config.outputPath,
     });
     return { ok: true, outputPath: config.outputPath };

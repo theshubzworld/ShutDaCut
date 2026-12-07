@@ -710,6 +710,9 @@ async function executeMcpMethod(
         if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
           cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
         }
+        useEditorStore.getState().setIsPlaying(false);
+        useEditorStore.getState().setIsExporting(true);
+        await new Promise((r) => window.setTimeout(r, 90));
         const res = await window.shutdacut.startExport(payload, cfg);
         if (!res.ok) throw new Error(res.error || 'Export failed');
         const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(1));
@@ -726,6 +729,7 @@ async function executeMcpMethod(
           summary: `Exported ${width}×${height} MP4 in ${elapsedSec}s`,
         };
       } finally {
+        useEditorStore.getState().setIsExporting(false);
         if (createdTitleFiles.length > 0) {
           window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
         }

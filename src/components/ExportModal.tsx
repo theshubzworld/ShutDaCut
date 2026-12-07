@@ -1,10 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
   Cpu,
   Download,
+  Film,
   FolderOpen,
+  Gauge,
+  HardDrive,
   Loader2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Timer,
+  Volume2,
   X,
   Zap,
 } from 'lucide-react';
@@ -19,20 +32,64 @@ import {
 import { renderTitleOverlaysForExport } from '../engine/titleExporter';
 import { useEditorStore } from '../store/editorStore';
 
-const PRESET_CARDS: Array<{
+interface PresetSpec {
   id: ExportPresetId;
   label: string;
+  badge: string;
   desc: string;
   width: number;
   height: number;
   fps: number;
-}> = [
-  { id: 'reels', label: 'Reels / Shorts', desc: '1080×1920 · 30fps', width: 1080, height: 1920, fps: 30 },
-  { id: 'youtube_1080', label: 'YouTube 1080p', desc: '1920×1080 · 30fps', width: 1920, height: 1080, fps: 30 },
-  { id: 'youtube_4k', label: 'YouTube 4K', desc: '3840×2160 · 60fps', width: 3840, height: 2160, fps: 60 },
-  { id: 'square', label: 'Square 1:1', desc: '1080×1080 · 30fps', width: 1080, height: 1080, fps: 30 },
-  { id: 'compact', label: 'Compact 720p', desc: '720×1280 · Fast', width: 720, height: 1280, fps: 30 },
-];
+  rateControl: 'cq' | 'vbr';
+  targetBitrateMbps: number;
+  maxBitrateMbps: number;
+  gopFrames: number;
+  audioSampleRate: 44100 | 48000;
+  audioBitrateKbps: 128 | 192 | 256 | 320;
+  quality: 'fast' | 'balanced' | 'high';
+}
+
+function formatClock(sec?: number | null): string {
+  if (sec === undefined || sec === null || !Number.isFinite(sec) || sec < 0) return '—';
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '0 MB';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
+}
+
+function playCompletionChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      const start = ctx.currentTime + i * 0.09;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.09, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.32);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.35);
+    });
+  } catch {
+    // ignore audio chime errors
+  }
+}
 
 export const ExportModal: React.FC = () => {
   const {
@@ -45,7 +102,11 @@ export const ExportModal: React.FC = () => {
     fps: projectFps,
     inPointMs,
     outPointMs,
+    clips,
+    tracks,
     capabilities,
+    setIsPlaying,
+    setIsExporting,
     getProjectPayload,
     pushToast,
   } = useEditorStore();
@@ -53,33 +114,198 @@ export const ExportModal: React.FC = () => {
   const sourceW = nativeWidth - (nativeWidth % 2) || ASPECT_RATIO_DIMENSIONS[aspectRatio].width;
   const sourceH = nativeHeight - (nativeHeight % 2) || ASPECT_RATIO_DIMENSIONS[aspectRatio].height;
 
-  const presetCards = [
-    {
-      id: 'source' as ExportPresetId,
-      label: 'Match Source',
-      desc: `${sourceW}×${sourceH} · ${projectFps}fps`,
-      width: sourceW,
-      height: sourceH,
-      fps: projectFps,
-    },
-    ...PRESET_CARDS,
-  ];
+  // Premiere Pro 2026 .epr-calibrated social & master presets
+  const presetCards: PresetSpec[] = useMemo(
+    () => [
+      {
+        id: 'source',
+        label: 'Match Source',
+        badge: 'NATIVE',
+        desc: `${sourceW}×${sourceH} · ${projectFps}fps · CQ Master`,
+        width: sourceW,
+        height: sourceH,
+        fps: projectFps || 30,
+        rateControl: 'cq',
+        targetBitrateMbps: sourceW >= 3840 ? 45 : 18,
+        maxBitrateMbps: sourceW >= 3840 ? 60 : 24,
+        gopFrames: Math.max(60, Math.round((projectFps || 30) * 1.5)),
+        audioSampleRate: 48000,
+        audioBitrateKbps: 320,
+        quality: 'high',
+      },
+      {
+        id: 'youtube_4k',
+        label: 'YouTube 4K UHD',
+        badge: '40 Mbps',
+        desc: '3840×2160 · 60fps · 48kHz 320k',
+        width: 3840,
+        height: 2160,
+        fps: 60,
+        rateControl: 'vbr',
+        targetBitrateMbps: 40,
+        maxBitrateMbps: 48,
+        gopFrames: 90,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 320,
+        quality: 'high',
+      },
+      {
+        id: 'youtube_1080',
+        label: 'YouTube 1080p HD',
+        badge: '16 Mbps',
+        desc: '1920×1080 · 60fps · 48kHz 320k',
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        rateControl: 'vbr',
+        targetBitrateMbps: 16,
+        maxBitrateMbps: 20,
+        gopFrames: 90,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 320,
+        quality: 'balanced',
+      },
+      {
+        id: 'reels',
+        label: 'Reels / Shorts / TikTok',
+        badge: '9:16',
+        desc: '1080×1920 · 60fps · 14M VBR',
+        width: 1080,
+        height: 1920,
+        fps: 60,
+        rateControl: 'vbr',
+        targetBitrateMbps: 14,
+        maxBitrateMbps: 18,
+        gopFrames: 60,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 256,
+        quality: 'balanced',
+      },
+      {
+        id: 'instagram_feed',
+        label: 'Instagram Feed 4:5',
+        badge: '10 Mbps',
+        desc: '1080×1350 · 30fps · 48kHz 192k',
+        width: 1080,
+        height: 1350,
+        fps: 30,
+        rateControl: 'vbr',
+        targetBitrateMbps: 10,
+        maxBitrateMbps: 14,
+        gopFrames: 60,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 192,
+        quality: 'balanced',
+      },
+      {
+        id: 'twitter_hd',
+        label: 'X / Twitter 1080p',
+        badge: 'GOP 30',
+        desc: '1920×1080 · 30fps · 8M VBR',
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        rateControl: 'vbr',
+        targetBitrateMbps: 8,
+        maxBitrateMbps: 10,
+        gopFrames: 30,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 128,
+        quality: 'balanced',
+      },
+      {
+        id: 'vimeo_4k',
+        label: 'Vimeo / Master 4K',
+        badge: '60 Mbps',
+        desc: '3840×2160 · 60fps · 48kHz 320k',
+        width: 3840,
+        height: 2160,
+        fps: 60,
+        rateControl: 'vbr',
+        targetBitrateMbps: 60,
+        maxBitrateMbps: 80,
+        gopFrames: 72,
+        audioSampleRate: 48000,
+        audioBitrateKbps: 320,
+        quality: 'high',
+      },
+      {
+        id: 'compact',
+        label: 'Compact 720p',
+        badge: 'FAST',
+        desc: '1280×720 · 30fps · 5M VBR',
+        width: 1280,
+        height: 720,
+        fps: 30,
+        rateControl: 'vbr',
+        targetBitrateMbps: 5,
+        maxBitrateMbps: 7,
+        gopFrames: 60,
+        audioSampleRate: 44100,
+        audioBitrateKbps: 128,
+        quality: 'fast',
+      },
+    ],
+    [sourceW, sourceH, projectFps]
+  );
 
   const [preset, setPreset] = useState<ExportPresetId>('source');
   const [width, setWidth] = useState(sourceW);
   const [height, setHeight] = useState(sourceH);
   const [fps, setFps] = useState(projectFps || 30);
+  const [codec, setCodec] = useState<'h264' | 'hevc'>('h264');
   const [encoder, setEncoder] = useState<'auto' | 'nvenc' | 'x264'>('auto');
-  const [quality, setQuality] = useState<'fast' | 'balanced' | 'high'>('balanced');
+  const [quality, setQuality] = useState<'fast' | 'balanced' | 'high'>('high');
+  const [rateControl, setRateControl] = useState<'cq' | 'vbr'>('cq');
+  const [targetBitrateMbps, setTargetBitrateMbps] = useState(40);
+  const [maxBitrateMbps, setMaxBitrateMbps] = useState(50);
+  const [gopFrames, setGopFrames] = useState(90);
+  const [audioSampleRate, setAudioSampleRate] = useState<44100 | 48000>(48000);
+  const [audioBitrateKbps, setAudioBitrateKbps] = useState<128 | 192 | 256 | 320>(320);
   const [audioVoicePolish, setAudioVoicePolish] = useState(false);
-  const [audioDuckMusic, setAudioDuckMusic] = useState(true);
+  const [audioDuckMusic, setAudioDuckMusic] = useState(false);
   const [useInOutRange, setUseInOutRange] = useState(false);
   const [aiEnhance, setAiEnhance] = useState<ExportAiEnhanceId>('none');
+  const [openFolderOnDone, setOpenFolderOnDone] = useState(false);
+  const [chimeOnDone, setChimeOnDone] = useState(true);
+  const [finishingOpen, setFinishingOpen] = useState(false);
+
+  const [posterUrl, setPosterUrl] = useState<string | null>(null);
   const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
   const [progress, setProgress] = useState<ExportProgressEvent | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [liveWallSec, setLiveWallSec] = useState(0);
+  const [finalElapsedSec, setFinalElapsedSec] = useState<number | null>(null);
+
+  const exportStartRef = useRef<number | null>(null);
+  const openFolderRef = useRef(openFolderOnDone);
+  const chimeRef = useRef(chimeOnDone);
+  openFolderRef.current = openFolderOnDone;
+  chimeRef.current = chimeOnDone;
 
   const hasValidRange = inPointMs !== null && outPointMs !== null && outPointMs > inPointMs;
+
+  // Compute exact timeline manifest stats
+  const manifest = useMemo(() => {
+    const trackMap = new Map(tracks.map((t) => [t.id, t]));
+    const active = clips.filter((c) => {
+      if (c.disabled || c.durationMs <= 30) return false;
+      const trk = trackMap.get(c.trackId);
+      if (!trk) return false;
+      if (trk.hidden && c.kind !== 'audio') return false;
+      return true;
+    });
+    const totalMs = active.length > 0 ? Math.max(500, ...active.map((c) => c.timelineStartMs + c.durationMs)) : 0;
+    const startMs = hasValidRange && useInOutRange ? Math.max(0, inPointMs!) : 0;
+    const endMs = hasValidRange && useInOutRange ? Math.min(totalMs, outPointMs!) : totalMs;
+    const durSec = Math.max(0, (endMs - startMs) / 1000);
+    const totalFrames = Math.round(durSec * fps);
+    const lutCount = active.filter((c) => c.color?.enabled && c.color.lutPath).length;
+    const captionCount = active.filter((c) => c.kind === 'text').length;
+    const visualCount = active.filter((c) => c.kind === 'video' || c.kind === 'image').length;
+    return { durSec, totalFrames, lutCount, captionCount, visualCount, activeCount: active.length };
+  }, [clips, tracks, hasValidRange, useInOutRange, inPointMs, outPointMs, fps]);
 
   useEffect(() => {
     if (!exportModalOpen) return;
@@ -87,17 +313,89 @@ export const ExportModal: React.FC = () => {
     setHeight(sourceH);
     setFps(projectFps || 30);
     setPreset('source');
+    setRateControl('cq');
+    setQuality('high');
+    setAudioSampleRate(48000);
+    setAudioBitrateKbps(320);
     setUseInOutRange(hasValidRange);
     setProgress(null);
+    setLiveWallSec(0);
+    setFinalElapsedSec(null);
+    exportStartRef.current = null;
     window.shutdacut?.getUpscaleCapabilities().then(setNgxCaps).catch(() => {});
+
+    // Grab a crisp live poster frame from the Cinema Monitor canvas for the Output Summary card
+    let cancelled = false;
+    new Promise<{ dataUrl: string; width: number; height: number } | null>((resolve) => {
+      const timeout = window.setTimeout(() => resolve(null), 350);
+      window.dispatchEvent(
+        new CustomEvent('shutdacut:mcp-capture-frame', {
+          detail: {
+            resolve: (val: { dataUrl: string; width: number; height: number } | null) => {
+              window.clearTimeout(timeout);
+              resolve(val);
+            },
+          },
+        })
+      );
+    }).then((snap) => {
+      if (!cancelled) setPosterUrl(snap?.dataUrl || null);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [exportModalOpen, sourceW, sourceH, projectFps, hasValidRange]);
+
+  // Single monotonic wall-clock ticker for Time Elapsed (never jumps backward!)
+  useEffect(() => {
+    if (!exporting) return;
+    if (!exportStartRef.current) exportStartRef.current = Date.now();
+    const timer = window.setInterval(() => {
+      if (exportStartRef.current) {
+        setLiveWallSec((Date.now() - exportStartRef.current) / 1000);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [exporting]);
 
   useEffect(() => {
     if (!window.shutdacut) return;
     return window.shutdacut.onExportProgress((ev) => {
-      setProgress(ev);
+      setProgress((prev) => {
+        if (!prev || ev.stage === 'preparing' || ev.stage === 'cancelled' || ev.stage === 'error') {
+          return ev;
+        }
+        // Preserve telemetry fields across partial events (like 97% muxing) so HUD cards never blink to "—"
+        return {
+          ...prev,
+          ...ev,
+          speed: ev.speed ?? prev.speed,
+          fps: ev.fps ?? prev.fps,
+          etaSec: ev.stage === 'done' ? 0 : ev.etaSec !== undefined ? ev.etaSec : prev.etaSec,
+          renderedSec: ev.renderedSec ?? prev.renderedSec,
+          totalSec: ev.totalSec ?? prev.totalSec,
+          engineLabel: ev.engineLabel ?? prev.engineLabel,
+          completedChunks: ev.completedChunks ?? prev.completedChunks,
+          totalChunks: ev.totalChunks ?? prev.totalChunks,
+          writtenBytes: ev.writtenBytes ?? prev.writtenBytes,
+        };
+      });
       if (ev.stage === 'done' || ev.stage === 'error' || ev.stage === 'cancelled') {
+        if (exportStartRef.current) {
+          const totalSec = (Date.now() - exportStartRef.current) / 1000;
+          setLiveWallSec(totalSec);
+          setFinalElapsedSec(totalSec);
+        } else if (ev.elapsedSec !== undefined) {
+          setFinalElapsedSec(ev.elapsedSec);
+        }
         setExporting(false);
+        exportStartRef.current = null;
+        if (ev.stage === 'done') {
+          if (chimeRef.current) playCompletionChime();
+          if (openFolderRef.current && ev.outputPath) {
+            window.shutdacut?.revealInFolder(ev.outputPath);
+          }
+        }
       }
     });
   }, []);
@@ -111,6 +409,13 @@ export const ExportModal: React.FC = () => {
     setWidth(p.width);
     setHeight(p.height);
     setFps(p.fps);
+    setRateControl(p.rateControl);
+    setTargetBitrateMbps(p.targetBitrateMbps);
+    setMaxBitrateMbps(p.maxBitrateMbps);
+    setGopFrames(p.gopFrames);
+    setAudioSampleRate(p.audioSampleRate);
+    setAudioBitrateKbps(p.audioBitrateKbps);
+    setQuality(p.quality);
   };
 
   const handleStartExport = async () => {
@@ -123,35 +428,69 @@ export const ExportModal: React.FC = () => {
       pushToast('Timeline is empty — add a clip first', 'info');
       return;
     }
+
+    setIsPlaying(false);
+
     const safeBase = projectName.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'ShutDaCut-Export';
     const outputPath = await window.shutdacut.pickExportPath(`${safeBase}.mp4`);
     if (!outputPath) return;
 
+    const cleanW = Math.max(128, width - (width % 2));
+    const cleanH = Math.max(128, height - (height % 2));
+
     const cfg: ExportConfig = {
       outputPath,
-      width,
-      height,
+      width: cleanW,
+      height: cleanH,
       fps,
       preset,
       encoder,
+      codec,
       quality,
+      rateControl,
+      targetBitrateMbps: rateControl === 'vbr' ? targetBitrateMbps : undefined,
+      maxBitrateMbps: rateControl === 'vbr' ? Math.max(targetBitrateMbps, maxBitrateMbps) : undefined,
+      gopFrames,
+      audioSampleRate,
+      audioBitrateKbps,
       audioVoicePolish,
       audioDuckMusic,
       useInOutRange: hasValidRange && useInOutRange,
       aiEnhance,
+      performanceMode: 'smooth',
     };
 
+    exportStartRef.current = Date.now();
+    setLiveWallSec(0);
+    setFinalElapsedSec(null);
     setExporting(true);
-    setProgress({ stage: 'preparing', percent: 2, message: 'Preparing Motion Titles & FFmpeg…' });
+    setProgress({
+      stage: 'preparing',
+      percent: 2,
+      elapsedSec: 0,
+      totalSec: manifest.durSec,
+      message: 'Preparing Motion Titles & GPU Pipeline…',
+    });
+
     let createdTitleFiles: string[] = [];
     try {
       const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
-        setProgress({ stage: 'preparing', percent: pct, message: msg });
+        setProgress({
+          stage: 'preparing',
+          percent: pct,
+          elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
+          totalSec: manifest.durSec,
+          message: msg,
+        });
       });
       createdTitleFiles = renderedTitles.createdFiles;
       if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
         cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
       }
+
+      // Release all preview <video> hardware decoders (~2 GB VRAM on 4K timelines) before FFmpeg GPU render starts!
+      setIsExporting(true);
+      await new Promise((r) => window.setTimeout(r, 90));
 
       const res = await window.shutdacut.startExport(payload, cfg);
       setExporting(false);
@@ -161,6 +500,7 @@ export const ExportModal: React.FC = () => {
         pushToast(`Export failed: ${res.error}`, 'error');
       }
     } finally {
+      setIsExporting(false);
       setExporting(false);
       if (createdTitleFiles.length > 0) {
         window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
@@ -168,239 +508,668 @@ export const ExportModal: React.FC = () => {
     }
   };
 
+  const handleCopyPath = async () => {
+    if (!progress?.outputPath) return;
+    try {
+      await navigator.clipboard.writeText(progress.outputPath);
+      setCopiedPath(true);
+      setTimeout(() => setCopiedPath(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const gpuVramGb = capabilities.gpuVramMb ? (capabilities.gpuVramMb / 1024).toFixed(1) : null;
+  const plannedEngine =
+    encoder === 'x264' || !capabilities.nvencAvailable
+      ? codec === 'hevc'
+        ? 'Software CPU (x265)'
+        : 'Software CPU (x264)'
+      : 'Hardware GPU';
+  const pixels = width * height;
+  const hiFps = fps >= 48;
+  const autoBitrateMbps =
+    pixels >= 5_000_000
+      ? quality === 'high'
+        ? hiFps ? 60 : 45
+        : quality === 'fast'
+          ? hiFps ? 32 : 24
+          : hiFps ? 48 : 35
+      : pixels >= 3_000_000
+        ? quality === 'high' ? 30 : quality === 'fast' ? 16 : 22
+        : pixels >= 1_500_000
+          ? quality === 'high' ? 22 : quality === 'fast' ? 10 : 16
+          : quality === 'high' ? 12 : quality === 'fast' ? 5 : 8;
+
+  const displayedElapsed =
+    progress?.stage === 'done' && finalElapsedSec !== null ? finalElapsedSec : liveWallSec;
+  const displayedEta =
+    progress?.stage === 'done'
+      ? 0
+      : progress?.etaSec !== undefined && progress.etaSec !== null
+        ? progress.etaSec
+        : null;
+
+  const finishingSummaryPills = [
+    audioDuckMusic ? 'Duck A2' : null,
+    audioVoicePolish ? 'Voice Polish' : null,
+    openFolderOnDone ? 'Open Folder' : null,
+    chimeOnDone ? 'Chime' : null,
+    aiEnhance !== 'none' ? `NGX ${aiEnhance.toUpperCase()}` : null,
+  ].filter(Boolean) as string[];
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="w-full max-w-lg max-h-[90vh] flex flex-col rounded-md bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--hairline)] flex items-center justify-between shrink-0">
-          <div>
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[#F1F3F5]">Export Master MP4</h2>
-            <p className="text-[11px] text-[#636976]">
-              Renders from original source footage via local FFmpeg — zero watermark.
-            </p>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[3px] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="px-6 py-3.5 border-b border-[var(--hairline)] flex items-center justify-between shrink-0 bg-carbon-900/60">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-signal-500/15 border border-signal-500/35 flex items-center justify-center text-signal-400">
+              <Film className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-bold tracking-tight text-[#F1F3F5]">Export Studio</h2>
+                <span className="px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-signal-400">
+                  {plannedEngine}
+                </span>
+                {capabilities.gpuName && (
+                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                    {capabilities.gpuName.replace(/^NVIDIA GeForce\s+/i, '')}
+                    {gpuVramGb ? ` · ${gpuVramGb} GB VRAM` : ''}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#636976]">
+                Rec.709 color-accurate · Hardware-accelerated MP4 (+faststart)
+              </p>
+            </div>
           </div>
           <button
             onClick={() => !exporting && setExportModalOpen(false)}
             disabled={exporting}
-            className="p-1 rounded hover:bg-carbon-750 text-[#9AA0AC] disabled:opacity-40"
+            className="p-1.5 rounded-lg hover:bg-carbon-750 text-[#9AA0AC] disabled:opacity-40 transition-colors"
+            title="Close Export Studio"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto sidebar-scroll p-4 space-y-4">
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-              Delivery Preset
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {presetCards.map((p) => (
-                <button
-                  key={p.id}
-                  disabled={exporting}
-                  onClick={() => applyPreset(p.id)}
-                  className={`p-2 rounded border text-left transition-colors ${
-                    preset === p.id
-                      ? 'bg-carbon-750 border-signal-500 text-[#F1F3F5]'
-                      : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:border-[var(--hairline-strong)]'
-                  }`}
-                >
-                  <div className="text-[11px] font-semibold">{p.label}</div>
-                  <div className="text-[10px] font-mono text-[#636976] mt-0.5">{p.desc}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="space-y-1">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                Encoder
-              </label>
-              <select
-                disabled={exporting}
-                value={encoder}
-                onChange={(e) => setEncoder(e.target.value as 'auto' | 'nvenc' | 'x264')}
-                className="w-full h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
-              >
-                <option value="auto">Auto ({capabilities.nvencAvailable ? 'NVENC' : 'x264'})</option>
-                {capabilities.nvencAvailable && <option value="nvenc">NVIDIA NVENC</option>}
-                <option value="x264">libx264 CPU</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                Quality
-              </label>
-              <select
-                disabled={exporting}
-                value={quality}
-                onChange={(e) => setQuality(e.target.value as 'fast' | 'balanced' | 'high')}
-                className="w-full h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
-              >
-                <option value="fast">Fast Draft</option>
-                <option value="balanced">Balanced</option>
-                <option value="high">Master</option>
-              </select>
+        {/* Main Two-Column Studio Workspace */}
+        <div className="flex-1 overflow-y-auto sidebar-scroll grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--hairline)]">
+          {/* LEFT COLUMN (~58%): Presets & Encoding Controls */}
+          <div className="lg:col-span-7 p-5 sm:p-6 space-y-4">
+            {/* Platform Delivery Presets — Spacious 2-column grid, ZERO text truncation */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
+                  Platform Delivery Presets
+                </span>
+                <span className="text-[10px] font-mono text-[#636976]">Rec.709 · MP4 +faststart</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {presetCards.map((p) => {
+                  const active = preset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      disabled={exporting}
+                      onClick={() => applyPreset(p.id)}
+                      className={`px-3 py-2 rounded-lg border text-left transition-all ${
+                        active
+                          ? 'bg-carbon-750 border-signal-500 text-[#F1F3F5] shadow-[0_0_0_1px_rgba(242,140,40,0.25)]'
+                          : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:border-[var(--hairline-strong)] hover:text-[#F1F3F5]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{p.label}</span>
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                            active ? 'bg-signal-500/20 text-signal-400' : 'bg-carbon-850 text-[#636976]'
+                          }`}
+                        >
+                          {p.badge}
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-[#636976] mt-0.5">{p.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                Frame Rate
-              </label>
-              <select
-                disabled={exporting}
-                value={fps}
-                onChange={(e) => setFps(Number(e.target.value))}
-                className="w-full h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
-              >
-                <option value={24}>24 fps</option>
-                <option value={30}>30 fps</option>
-                <option value={60}>60 fps</option>
-              </select>
-            </div>
-          </div>
+            {/* Video Encoding Panel */}
+            <div className="rounded-xl bg-carbon-900/75 border border-[var(--hairline)] p-4 space-y-3">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
+                Video Encoding
+              </div>
 
-          <div className="rounded bg-carbon-900 border border-[var(--hairline)] p-3 space-y-2">
-            {hasValidRange && (
-              <label className="flex items-center justify-between cursor-pointer pb-2 border-b border-[var(--hairline)]">
-                <div>
-                  <div className="text-xs font-medium text-signal-400">Export Marked In / Out Range Only</div>
-                  <div className="text-[10px] font-mono text-[#636976]">
-                    {(inPointMs! / 1000).toFixed(2)}s → {(outPointMs! / 1000).toFixed(2)}s
-                  </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Width</label>
+                  <input
+                    type="number"
+                    min={128}
+                    max={7680}
+                    step={2}
+                    disabled={exporting}
+                    value={width}
+                    onChange={(e) => setWidth(Math.max(128, Number(e.target.value) || 1920))}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                  />
                 </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Height</label>
+                  <input
+                    type="number"
+                    min={128}
+                    max={4320}
+                    step={2}
+                    disabled={exporting}
+                    value={height}
+                    onChange={(e) => setHeight(Math.max(128, Number(e.target.value) || 1080))}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Frame Rate</label>
+                  <select
+                    disabled={exporting}
+                    value={fps}
+                    onChange={(e) => setFps(Number(e.target.value))}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                  >
+                    <option value={24}>24 fps</option>
+                    <option value={25}>25 fps</option>
+                    <option value={30}>30 fps</option>
+                    <option value={50}>50 fps</option>
+                    <option value={60}>60 fps</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Codec</label>
+                  <select
+                    disabled={exporting}
+                    value={codec}
+                    onChange={(e) => setCodec(e.target.value as 'h264' | 'hevc')}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                  >
+                    <option value="h264">H.264 (MP4)</option>
+                    <option value="hevc">H.265 / HEVC</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Encoder</label>
+                  <select
+                    disabled={exporting}
+                    value={encoder === 'x264' ? 'x264' : 'auto'}
+                    onChange={(e) => setEncoder(e.target.value as 'auto' | 'x264')}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                  >
+                    {capabilities.nvencAvailable && <option value="auto">Hardware GPU</option>}
+                    <option value="x264">Software CPU ({codec === 'hevc' ? 'x265' : 'x264'})</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Rate Control</label>
+                  <select
+                    disabled={exporting}
+                    value={rateControl}
+                    onChange={(e) => setRateControl(e.target.value as 'cq' | 'vbr')}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                  >
+                    <option value="cq">Auto Quality</option>
+                    <option value="vbr">Custom Bitrate (VBR)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC]">Quality Tier</label>
+                  <select
+                    disabled={exporting}
+                    value={quality}
+                    onChange={(e) => setQuality(e.target.value as 'fast' | 'balanced' | 'high')}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                  >
+                    <option value="fast">Fast Draft</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="high">Master Quality</option>
+                  </select>
+                </div>
+              </div>
+
+              {rateControl === 'vbr' && (
+                <div className="pt-2.5 border-t border-[var(--hairline)] space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#9AA0AC]">Target Bitrate (VBR)</span>
+                    <span className="font-mono font-semibold text-signal-400">
+                      {targetBitrateMbps} Mbps{' '}
+                      <span className="text-[#636976] font-normal">
+                        (max {Math.max(targetBitrateMbps, maxBitrateMbps)}M · GOP {gopFrames})
+                      </span>
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={100}
+                    step={2}
+                    disabled={exporting}
+                    value={targetBitrateMbps}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setTargetBitrateMbps(v);
+                      setMaxBitrateMbps(Math.round(v * 1.25));
+                    }}
+                    className="w-full accent-signal-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Audio & GPU Performance Panel */}
+            <div className="rounded-xl bg-carbon-900/75 border border-[var(--hairline)] p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-signal-400" />
+                    <span>Audio Output (AAC)</span>
+                  </label>
+                  <select
+                    disabled={exporting}
+                    value={`${audioSampleRate}-${audioBitrateKbps}`}
+                    onChange={(e) => {
+                      const [sr, br] = e.target.value.split('-').map(Number);
+                      setAudioSampleRate(sr as 44100 | 48000);
+                      setAudioBitrateKbps(br as 128 | 192 | 256 | 320);
+                    }}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                  >
+                    <option value="48000-320">48 kHz · 320k (Studio)</option>
+                    <option value="48000-256">48 kHz · 256k (Reels)</option>
+                    <option value="48000-192">48 kHz · 192k (Standard)</option>
+                    <option value="48000-128">48 kHz · 128k (Social)</option>
+                    <option value="44100-128">44.1 kHz · 128k (Compact)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Keyframe Interval (GOP)</span>
+                  </label>
+                  <select
+                    disabled={exporting}
+                    value={gopFrames}
+                    onChange={(e) => setGopFrames(Number(e.target.value))}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                  >
+                    <option value={30}>30 frames (Fast Seek / X)</option>
+                    <option value={60}>60 frames (Social / Reels)</option>
+                    <option value={72}>72 frames (Vimeo / Master)</option>
+                    <option value={90}>90 frames (YouTube 60fps)</option>
+                    <option value={120}>120 frames (Max Compression)</option>
+                  </select>
+                </div>
+              </div>
+
+              {hasValidRange && (
+                <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-[var(--hairline)]">
+                  <div>
+                    <div className="text-xs font-medium text-signal-400">Export Marked In / Out Range Only</div>
+                    <div className="text-[10px] font-mono text-[#636976]">
+                      {formatClock(inPointMs! / 1000)} → {formatClock(outPointMs! / 1000)} ({formatClock((outPointMs! - inPointMs!) / 1000)})
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => setUseInOutRange(!useInOutRange)}
+                    className={`pro-switch ${useInOutRange ? 'is-on' : ''}`}
+                  >
+                    <span className="pro-switch-thumb" />
+                  </button>
+                </label>
+              )}
+
+              {/* Collapsible Audio Finishing, Post-Actions & AI NGX Drawer */}
+              <div className="pt-2 border-t border-[var(--hairline)]">
                 <button
                   type="button"
-                  disabled={exporting}
-                  onClick={() => setUseInOutRange(!useInOutRange)}
-                  className={`pro-switch ${useInOutRange ? 'is-on' : ''}`}
+                  onClick={() => setFinishingOpen((v) => !v)}
+                  className="w-full flex items-center justify-between text-left py-1 group"
                 >
-                  <span className="pro-switch-thumb" />
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[#9AA0AC] group-hover:text-[#F1F3F5] transition-colors">
+                    {finishingOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-signal-400" />
+                    <span>Audio Finishing, Post-Actions & AI Enhance</span>
+                  </span>
+                  {!finishingOpen && finishingSummaryPills.length > 0 && (
+                    <span className="text-[10px] font-mono text-[#636976]">
+                      {finishingSummaryPills.join(' · ')}
+                    </span>
+                  )}
                 </button>
-              </label>
-            )}
 
-            <label className="flex items-center justify-between cursor-pointer">
-              <div>
-                <div className="text-xs font-medium text-[#F1F3F5]">Auto-Duck Music Track (A2)</div>
-                <div className="text-[10px] text-[#636976]">Attenuates music bed beneath dialogue</div>
-              </div>
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() => setAudioDuckMusic(!audioDuckMusic)}
-                className={`pro-switch ${audioDuckMusic ? 'is-on' : ''}`}
-              >
-                <span className="pro-switch-thumb" />
-              </button>
-            </label>
+                {finishingOpen && (
+                  <div className="pt-3 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2.5">
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="text-xs text-[#F1F3F5]">Auto-Duck Music (A2)</span>
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => setAudioDuckMusic(!audioDuckMusic)}
+                          className={`pro-switch ${audioDuckMusic ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
 
-            <label className="flex items-center justify-between cursor-pointer pt-2 border-t border-[var(--hairline)]">
-              <div>
-                <div className="text-xs font-medium text-[#F1F3F5]">Dialogue Voice Polish (A1)</div>
-                <div className="text-[10px] text-[#636976]">FFmpeg highpass + FFT denoise + normalize</div>
-              </div>
-              <button
-                type="button"
-                disabled={exporting}
-                onClick={() => setAudioVoicePolish(!audioVoicePolish)}
-                className={`pro-switch ${audioVoicePolish ? 'is-on' : ''}`}
-              >
-                <span className="pro-switch-thumb" />
-              </button>
-            </label>
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="text-xs text-[#F1F3F5]">Dialogue Voice Polish (A1)</span>
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => setAudioVoicePolish(!audioVoicePolish)}
+                          className={`pro-switch ${audioVoicePolish ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
 
-            {ngxCaps?.available ? (
-              <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-medium text-signal-500">AI GPU Post-Enhance (NGX)</div>
-                  <div className="text-[10px] text-[#636976]">
-                    Optional Stage 2 RTX VSR / DLSS-FG / DLSS 5 pass
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="text-xs text-[#9AA0AC]">Open Folder When Done</span>
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => setOpenFolderOnDone(!openFolderOnDone)}
+                          className={`pro-switch ${openFolderOnDone ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
+
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="text-xs text-[#9AA0AC]">Play Completion Chime</span>
+                        <button
+                          type="button"
+                          disabled={exporting}
+                          onClick={() => setChimeOnDone(!chimeOnDone)}
+                          className={`pro-switch ${chimeOnDone ? 'is-on' : ''}`}
+                        >
+                          <span className="pro-switch-thumb" />
+                        </button>
+                      </label>
+                    </div>
+
+                    {ngxCaps?.available && (
+                      <div className="pt-2.5 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-signal-400" />
+                          <div>
+                            <div className="text-xs font-medium text-signal-400">AI GPU Post-Enhance (NGX)</div>
+                            <div className="text-[10px] text-[#636976]">Optional Stage 2 RTX VSR / DLSS-FG pass</div>
+                          </div>
+                        </div>
+                        <select
+                          disabled={exporting}
+                          value={aiEnhance}
+                          onChange={(e) => setAiEnhance(e.target.value as ExportAiEnhanceId)}
+                          className="h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                        >
+                          <option value="none">Off (Direct GPU)</option>
+                          {ngxCaps.vsrAvailable && <option value="vsr_2x">RTX VSR 2× Upscale</option>}
+                          {ngxCaps.vsrAvailable && <option value="vsr_4x">RTX VSR 4× Upscale</option>}
+                          {ngxCaps.dlssgAvailable && <option value="dlssg_60">DLSS Frame Gen 60fps</option>}
+                          {ngxCaps.dlssgAvailable && <option value="dlssg_120">DLSS Frame Gen 120fps</option>}
+                          {ngxCaps.dlssgAvailable && <option value="dlssg_240">DLSS Frame Gen 240fps</option>}
+                          {ngxCaps.nrAvailable && <option value="dlss5_natural">DLSS 5 Natural</option>}
+                          {ngxCaps.nrAvailable && <option value="dlss5_cinematic">DLSS 5 Cinematic</option>}
+                        </select>
+                      </div>
+                    )}
                   </div>
-                </div>
-                <select
-                  disabled={exporting}
-                  value={aiEnhance}
-                  onChange={(e) => setAiEnhance(e.target.value as ExportAiEnhanceId)}
-                  className="h-7 px-2 rounded bg-carbon-850 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none"
-                >
-                  <option value="none">Off (Direct NVENC)</option>
-                  {ngxCaps.vsrAvailable && <option value="vsr_2x">RTX VSR 2× Upscale</option>}
-                  {ngxCaps.vsrAvailable && <option value="vsr_4x">RTX VSR 4× Upscale</option>}
-                  {ngxCaps.dlssgAvailable && <option value="dlssg_60">DLSS Frame Gen 60fps</option>}
-                  {ngxCaps.dlssgAvailable && <option value="dlssg_120">DLSS Frame Gen 120fps</option>}
-                  {ngxCaps.dlssgAvailable && <option value="dlssg_240">DLSS Frame Gen 240fps</option>}
-                  {ngxCaps.nrAvailable && <option value="dlss5_natural">DLSS 5 Natural Remaster</option>}
-                  {ngxCaps.nrAvailable && <option value="dlss5_cinematic">DLSS 5 Cinematic Remaster</option>}
-                </select>
+                )}
               </div>
-            ) : (
-              <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-medium text-[#9AA0AC]">AI GPU Post-Enhance (NGX)</div>
-                  <div className="text-[10px] text-[#636976]">
-                    Install the optional RTX NGX Pack in Inspector → AI Upscale to unlock Stage 2 GPU upscaling
-                  </div>
-                </div>
-                <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#636976] shrink-0">
-                  Add-on
-                </span>
-              </div>
-            )}
+            </div>
           </div>
 
-          {progress && (
-            <div className="rounded bg-carbon-900 border border-[var(--hairline)] p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-medium flex items-center gap-1.5">
-                  {progress.stage === 'done' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : progress.stage === 'error' ? (
-                    <X className="w-4 h-4 text-rose-400" />
-                  ) : (
-                    <Loader2 className="w-4 h-4 animate-spin text-signal-500" />
-                  )}
-                  <span>{progress.message}</span>
-                </span>
-                <span className="font-mono text-signal-400 tabular-nums">{progress.percent}%</span>
-              </div>
-              <div className="h-1.5 rounded bg-carbon-700 overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-200 ${
-                    progress.stage === 'done'
-                      ? 'bg-emerald-500'
-                      : progress.stage === 'error'
-                        ? 'bg-rose-500'
-                        : 'bg-signal-500'
-                  }`}
-                  style={{ width: `${progress.percent}%` }}
-                />
-              </div>
-              {progress.error && (
-                <p className="text-[10px] font-mono text-rose-400 break-all">{progress.error}</p>
+          {/* RIGHT COLUMN (~42%): Poster Preview, Output Summary & Live Telemetry HUD */}
+          <div className="lg:col-span-5 p-5 sm:p-6 flex flex-col gap-4 bg-carbon-900/35">
+            {/* Output Summary + Live Poster Frame */}
+            <div className="rounded-xl bg-carbon-900 border border-[var(--hairline)] overflow-hidden">
+              {posterUrl && (
+                <div className="relative w-full aspect-video bg-black border-b border-[var(--hairline)] overflow-hidden">
+                  <img
+                    src={posterUrl}
+                    alt="Current timeline frame"
+                    className="w-full h-full object-contain"
+                  />
+                  <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[10px] font-mono text-white/90">
+                    {width}×{height} · {fps}fps
+                  </div>
+                  <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[10px] font-mono text-white/80">
+                    {codec === 'hevc' ? 'HEVC' : 'H.264'} · Rec.709
+                  </div>
+                </div>
               )}
-              {progress.stage === 'done' && progress.outputPath && (
-                <button
-                  onClick={() => window.shutdacut?.revealInFolder(progress.outputPath!)}
-                  className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400 hover:underline"
-                >
-                  <FolderOpen className="w-3.5 h-3.5" /> Show MP4 in Explorer
-                </button>
+
+              <div className="p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-[#F1F3F5] truncate" title={projectName}>
+                    {projectName || 'Untitled Project'}.mp4
+                  </div>
+                  <span className="text-[10px] font-mono text-signal-400 uppercase shrink-0">
+                    {formatClock(manifest.durSec)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
+                    <div className="text-[10px] text-[#636976]">Frames & Rate</div>
+                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5">
+                      {manifest.totalFrames.toLocaleString()}f · {fps}fps
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
+                    <div className="text-[10px] text-[#636976]">Bitrate / Tier</div>
+                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5">
+                      {rateControl === 'vbr'
+                        ? `${targetBitrateMbps}M VBR`
+                        : `${autoBitrateMbps}M · ${quality === 'high' ? 'Master' : quality === 'fast' ? 'Draft' : 'Balanced'}`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                    {manifest.visualCount} clips
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                    {audioSampleRate / 1000}kHz · {audioBitrateKbps}k AAC
+                  </span>
+                  {manifest.lutCount > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-signal-500/15 border border-signal-500/30 text-[10px] font-mono text-signal-400">
+                      {manifest.lutCount} LUT · 16-bit GPU
+                    </span>
+                  )}
+                  {manifest.captionCount > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                      {manifest.captionCount} captions
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* LIVE RENDER TELEMETRY HUD */}
+            <div className="flex-1 rounded-xl bg-carbon-900 border border-[var(--hairline)] p-4 flex flex-col justify-between gap-3">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
+                    Live Render Telemetry
+                  </span>
+                  {progress?.engineLabel && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-400">
+                      {progress.engineLabel}
+                    </span>
+                  )}
+                </div>
+
+                {/* Progress Bar & Hero Percent */}
+                <div className="space-y-2">
+                  <div className="flex items-end justify-between">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {progress?.stage === 'done' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : progress?.stage === 'error' ? (
+                        <X className="w-4 h-4 text-rose-400 shrink-0" />
+                      ) : exporting ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-signal-500 shrink-0" />
+                      ) : (
+                        <Zap className="w-4 h-4 text-signal-500 shrink-0" />
+                      )}
+                      <span className="text-xs font-medium text-[#F1F3F5] truncate">
+                        {progress ? progress.message : 'Ready to render'}
+                      </span>
+                    </div>
+                    <span className="text-xl font-bold font-mono tabular-nums text-signal-400 leading-none shrink-0 ml-2">
+                      {progress ? `${progress.percent}%` : '0%'}
+                    </span>
+                  </div>
+
+                  <div className="h-2 rounded-full bg-carbon-750 overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        progress?.stage === 'done'
+                          ? 'bg-emerald-500'
+                          : progress?.stage === 'error'
+                            ? 'bg-rose-500'
+                            : 'bg-signal-500'
+                      }`}
+                      style={{ width: `${progress?.percent ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* 4 Live Telemetry Metric Cards */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] p-2.5">
+                    <div className="flex items-center gap-1 text-[10px] text-[#636976]">
+                      <Clock className="w-3 h-3 text-signal-400" />
+                      <span>Time Elapsed</span>
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-[#F1F3F5] mt-0.5">
+                      {progress ? formatClock(displayedElapsed) : '00:00'}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] p-2.5">
+                    <div className="flex items-center gap-1 text-[10px] text-[#636976]">
+                      <Timer className="w-3 h-3 text-emerald-400" />
+                      <span>Est. Remaining</span>
+                    </div>
+                    <div className="text-base font-bold font-mono tabular-nums text-[#F1F3F5] mt-0.5">
+                      {progress?.stage === 'done'
+                        ? '00:00'
+                        : exporting
+                          ? displayedEta !== null
+                            ? `~${formatClock(displayedEta)}`
+                            : 'Calculating…'
+                          : '—'}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] p-2.5">
+                    <div className="flex items-center gap-1 text-[10px] text-[#636976]">
+                      <Gauge className="w-3 h-3 text-signal-400" />
+                      <span>Render Speed</span>
+                    </div>
+                    <div className="text-sm font-bold font-mono tabular-nums text-[#F1F3F5] mt-0.5">
+                      {progress?.speed || '—'}
+                      {progress?.fps ? (
+                        <span className="text-[10px] font-normal text-[#9AA0AC] ml-1.5">
+                          {progress.fps.toFixed(0)} fps
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] p-2.5">
+                    <div className="flex items-center gap-1 text-[10px] text-[#636976]">
+                      <HardDrive className="w-3 h-3 text-emerald-400" />
+                      <span>{progress?.stage === 'done' ? 'Final Size' : 'Written to Disk'}</span>
+                    </div>
+                    <div className="text-sm font-bold font-mono tabular-nums text-[#F1F3F5] mt-0.5">
+                      {progress?.stage === 'done' && progress.outputBytes
+                        ? formatBytes(progress.outputBytes)
+                        : progress?.writtenBytes
+                          ? formatBytes(progress.writtenBytes)
+                          : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Timeline & Chunk Sub-bar */}
+                {progress && (progress.renderedSec !== undefined || progress.totalChunks) && (
+                  <div className="flex items-center justify-between text-[10px] font-mono text-[#9AA0AC] px-0.5">
+                    <span>
+                      Timeline: {formatClock(progress.renderedSec ?? 0)} / {formatClock(progress.totalSec ?? manifest.durSec)}
+                    </span>
+                    {progress.totalChunks && progress.totalChunks > 1 ? (
+                      <span>
+                        Chunks: {progress.completedChunks ?? 0}/{progress.totalChunks}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
+                {progress?.error && (
+                  <p className="text-[10px] font-mono text-rose-400 break-all bg-rose-500/10 border border-rose-500/25 rounded p-2">
+                    {progress.error}
+                  </p>
+                )}
+              </div>
+
+              {/* Completed Output Actions */}
+              {progress?.stage === 'done' && progress.outputPath && (
+                <div className="pt-2 border-t border-[var(--hairline)] flex items-center gap-2">
+                  <button
+                    onClick={() => window.shutdacut?.revealInFolder(progress.outputPath!)}
+                    className="flex-1 h-8 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-400 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Show in Explorer</span>
+                  </button>
+                  <button
+                    onClick={handleCopyPath}
+                    className="h-8 px-2.5 rounded-lg bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-xs text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors"
+                    title="Copy output file path"
+                  >
+                    {copiedPath ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedPath ? 'Copied' : 'Path'}</span>
+                  </button>
+                </div>
               )}
             </div>
-          )}
+          </div>
         </div>
 
-        <div className="px-4 py-3 border-t border-[var(--hairline)] bg-carbon-900 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-1.5 text-[11px] font-mono text-[#636976]">
+        {/* Footer Action Bar */}
+        <div className="px-6 py-3 border-t border-[var(--hairline)] bg-carbon-900 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 text-[11px] font-mono text-[#9AA0AC]">
             {capabilities.nvencAvailable ? (
               <Zap className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
               <Cpu className="w-3.5 h-3.5" />
             )}
             <span>
-              {width}×{height} · {fps}fps
+              {width}×{height} · {fps}fps · {codec.toUpperCase()} · {audioSampleRate / 1000}kHz/{audioBitrateKbps}k
             </span>
           </div>
 
@@ -410,17 +1179,17 @@ export const ExportModal: React.FC = () => {
                 if (exporting && window.shutdacut) window.shutdacut.cancelExport();
                 else setExportModalOpen(false);
               }}
-              className="h-7 px-3 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-xs font-medium text-[#F1F3F5]"
+              className="h-8 px-4 rounded-lg bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-xs font-medium text-[#F1F3F5] transition-colors"
             >
-              {exporting ? 'Cancel' : 'Close'}
+              {exporting ? 'Cancel Render' : 'Close'}
             </button>
             <button
               onClick={handleStartExport}
               disabled={exporting}
-              className="h-7 px-4 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-xs font-bold flex items-center gap-1.5"
+              className="h-8 px-5 rounded-lg bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
             >
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{exporting ? 'Rendering…' : 'Export MP4'}</span>
+              <span>{exporting ? 'Rendering…' : 'Export Master MP4'}</span>
             </button>
           </div>
         </div>

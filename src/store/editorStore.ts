@@ -50,6 +50,7 @@ import {
 
 export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
 export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
+export type MonitorQualityMode = '540p' | '1080p' | '4k';
 export type StudioThemeId =
   | 'nixtio'
   | 'liquid'
@@ -335,6 +336,7 @@ interface EditorState {
   // Monitor & Timeline tools
   activeTool: TimelineTool;
   monitorZoom: MonitorZoomMode;
+  monitorQuality: MonitorQualityMode;
   showSafeZones: boolean;
   showGrid: boolean;
   beforeAfterEnabled: boolean;
@@ -344,6 +346,7 @@ interface EditorState {
   syncCaptionsWithSpeed: boolean;
   pxPerSec: number;
   exportModalOpen: boolean;
+  isExporting: boolean;
   capabilities: SystemCapabilities;
 
   // Media & Timeline data
@@ -399,6 +402,7 @@ interface EditorState {
   setCommandPaletteOpen: (v: boolean) => void;
   setActiveTool: (tool: TimelineTool) => void;
   setMonitorZoom: (zoom: MonitorZoomMode) => void;
+  setMonitorQuality: (q: MonitorQualityMode) => void;
   setShowSafeZones: (v: boolean) => void;
   setShowGrid: (v: boolean) => void;
   setBeforeAfterEnabled: (v: boolean) => void;
@@ -408,6 +412,7 @@ interface EditorState {
   setSyncCaptionsWithSpeed: (v: boolean) => void;
   setPxPerSec: (v: number) => void;
   setExportModalOpen: (v: boolean) => void;
+  setIsExporting: (v: boolean) => void;
   setCapabilities: (caps: SystemCapabilities) => void;
   setCurrentProjectPath: (filePath: string | null) => void;
   setLastSavedText: (text: string) => void;
@@ -700,6 +705,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   activeTool: 'select',
   monitorZoom: 'fit',
+  monitorQuality: loadSavedPref<MonitorQualityMode>('shutdacut-monitor-quality', ['540p', '1080p', '4k'], '1080p'),
   showSafeZones: false,
   showGrid: false,
   beforeAfterEnabled: false,
@@ -709,6 +715,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   syncCaptionsWithSpeed: true,
   pxPerSec: 72,
   exportModalOpen: false,
+  isExporting: false,
   capabilities: {
     ffmpegAvailable: true,
     ffprobeAvailable: true,
@@ -904,6 +911,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setActiveTool: (activeTool) => set({ activeTool }),
   setMonitorZoom: (monitorZoom) => set({ monitorZoom }),
+  setMonitorQuality: (monitorQuality) => {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-monitor-quality', monitorQuality);
+    } catch {
+      // ignore
+    }
+    set({ monitorQuality });
+  },
   setShowSafeZones: (showSafeZones) => set({ showSafeZones }),
   setShowGrid: (showGrid) => set({ showGrid }),
   setBeforeAfterEnabled: (beforeAfterEnabled) => set({ beforeAfterEnabled }),
@@ -913,6 +928,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSyncCaptionsWithSpeed: (syncCaptionsWithSpeed) => set({ syncCaptionsWithSpeed }),
   setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(0.5, Math.min(1400, pxPerSec)) }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+  setIsExporting: (isExporting) => set({ isExporting }),
   setCapabilities: (capabilities) => set({ capabilities }),
   setCurrentProjectPath: (currentProjectPath) => set({ currentProjectPath }),
   setLastSavedText: (lastSavedText) => set({ lastSavedText }),

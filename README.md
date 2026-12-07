@@ -5,7 +5,7 @@
 <br>
 
 ### Cut. Caption. Grade. Upscale.
-**A free, Windows-first AI video studio with 60fps editing, Groq Whisper word-synced lyrics, Premiere-style Color &amp; EQ, and NVIDIA NVENC + NGX 4K upscaling — no account, no watermark, no subscription.**
+**A free, Windows-first AI video studio with 60fps editing, a native C++ Direct3D 11 Hardware GPU render engine (`150–170 fps` at 4K60), Groq Whisper word-synced lyrics, Premiere-style Color &amp; EQ, and NVIDIA NGX 4K upscaling — no account, no watermark, no subscription.**
 
 <br>
 
@@ -18,7 +18,7 @@
 [![Latest release](https://img.shields.io/github/v/release/theshubzworld/ShutDaCut?style=flat-square&color=181920&label=release)](https://github.com/theshubzworld/ShutDaCut/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/theshubzworld/ShutDaCut/total?style=flat-square&color=f59e0b)](https://github.com/theshubzworld/ShutDaCut/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-f97316?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/releases)
-[![Built with](https://img.shields.io/badge/Electron%20%2B%20React%20%2B%20FFmpeg-181920?style=flat-square)](#-building-from-source)
+[![Built with](https://img.shields.io/badge/Electron%20%2B%20React%20%2B%20D3D11%20C%2B%2B-181920?style=flat-square)](#-building-from-source)
 [![License](https://img.shields.io/badge/license-Apache%202.0-10b981?style=flat-square)](LICENSE)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-f59e0b?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/issues)
 
@@ -60,7 +60,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
 | 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export NVENC MP4s. |
 | 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
-| 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
+| 🚀 Export 4K60 faster than real-time | **Export Studio (`Hardware GPU`)** | Native C++ D3D11 + Direct2D 1.1 + Media Foundation NVDEC/NVENC engine (`2.5×–2.8×` / `150–170 fps` at 4K60, `~2.1 GB` VRAM) with Rec.709 color tags & automatic FFmpeg fallback. |
 
 ### ShutDaCut at a glance
 
@@ -68,7 +68,8 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | :-- | :-: | :-: | :-: |
 | Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
 | Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
-| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Local FFmpeg + NVENC | 🔒 Pro curves | ✅ |
+| Native Zero-Copy Hardware GPU Export (`4K60`) | ✅ **C++ D3D11 + NVDEC/NVENC (`150–170 fps`)** | ✅ | ✅ Mercury GPU |
+| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Native GPU + FFmpeg fallback | 🔒 Pro curves | ✅ |
 | 1-Click Audio Waveform Sync & 2-Pass Video Stabilize | ✅ Built-in (`vidstab`) | 🔒 Pro | ✅ |
 | 3D `.CUBE` LUTs, Blend Modes & Local Asset Packs | ✅ + Custom `.TTF`/`.OTF` Fonts | 🔒 Pro | ✅ |
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
@@ -120,9 +121,11 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 - **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
 - **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
 
-### ⚡ Universal Workspace, Hardware NVENC Export & Social Aspect Ratios
+### ⚡ Native C++ Hardware GPU Render Engine, Export Studio & Universal Workspace
+- **Premiere-Class Native C++ GPU Engine (`shutdacut-gpu-render.exe`, `0.40 MB`, zero extra DLLs):** Single-process zero-copy VRAM pipeline (`MFSourceReader NVDEC` + `WIC` GPU images → `HLSL ps_5_0` transforms, transitions, 16-bit 3D `.CUBE` LUTs, 3-way color wheels, chroma key, feathered masks, blend modes, `blurBg`, creative FX & speed curves → `Direct2D 1.1` / `DirectWrite 3` custom `.ttf`/`.otf` fonts & Hormozi karaoke → lazy `OVERLAY_RGBA` motion titles → `ID3D11VideoProcessor` Rec.709 → `IMFSinkWriter` hardware NVENC H.264/HEVC).
+- **Verified 4K60 Benchmark (RTX 4050 Laptop 6 GB VRAM):** Renders a full **4m 58s 4K 60fps 55 Mbps** multi-clip film with 3D LUT, vignette, zoom keyframes, dissolves, motion titles, captions & 48 kHz AAC audio in **2m 20.8s** (`2.54×–2.85×` / `152–171 fps` GPU video, **only `2.1 GB` VRAM**, `~16%` CPU — **12.4× faster** than CPU-LUT FFmpeg).
+- **Redesigned Export Studio:** 8 delivery presets (`Match Source`, `YouTube 4K UHD`, `YouTube 1080p HD`, `Reels / Shorts / TikTok`, `Instagram Feed 4:5`, `X / Twitter 1080p`, `Vimeo / Master 4K`, `Compact 720p`), live poster frame, `H.264`/`HEVC`, `Auto Quality` & `Custom Bitrate (VBR)`, Keyframe Interval (`GOP`), Rec.709 VUI color tagging (`+faststart`), live telemetry HUD (elapsed clock, ETA, real fps, real written bytes), and seamless automatic FFmpeg fallback for exotic codecs (`ProRes`, `VP9`, `AV1`, `GIF`) or optical-flow `Smooth Slow-Mo`.
 - **Universal `ShutDaCut` Workspace:** One customizable workspace folder (defaults to `Videos\ShutDaCut\`, or pick any custom drive/folder — automatically creates a `ShutDaCut\` folder inside) neatly holding `Projects\`, `Exports\`, `Upscaled\`, and `Snapshots\`. Includes instant in-place `Ctrl+S`, `Ctrl+Shift+S` Save As, **Recent Projects**, and **45s rolling Auto-Recovery**.
-- Auto-detects **NVIDIA NVENC (`h264_nvenc`)** with automatic `libx264` fallback.
 - 1-click `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait canvas modes with toggleable Safe Zone guides.
 
 ---

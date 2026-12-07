@@ -8,7 +8,9 @@ import type { MediaAsset, MediaKind, SilenceRange, SystemCapabilities } from '..
 
 const execFileAsync = promisify(execFile);
 
-export function resolveFfmpegPath(): string {
+let cachedPreferredFfmpeg: string | null = null;
+
+function resolveBundledFfmpegPath(): string {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const staticPath = require('ffmpeg-static');
@@ -23,6 +25,16 @@ export function resolveFfmpegPath(): string {
   const winDefault = 'C:\\ffmpeg\\bin\\ffmpeg.exe';
   if (fs.existsSync(winDefault)) return winDefault;
   return 'ffmpeg';
+}
+
+export function resolveFfmpegPath(): string {
+  if (process.env.SHUTDACUT_FFMPEG_PATH && fs.existsSync(process.env.SHUTDACUT_FFMPEG_PATH)) {
+    return process.env.SHUTDACUT_FFMPEG_PATH;
+  }
+  if (cachedPreferredFfmpeg && fs.existsSync(cachedPreferredFfmpeg)) {
+    return cachedPreferredFfmpeg;
+  }
+  return resolveBundledFfmpegPath();
 }
 
 export function resolveFfprobePath(): string {
@@ -53,19 +65,74 @@ export function buildMediaUrl(filePath: string): string {
 
 let cachedCaps: SystemCapabilities | null = null;
 
+async function probeVulkanLibplacebo(ffmpegBin: string): Promise<boolean> {
+  try {
+    await execFileAsync(
+      ffmpegBin,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-init_hw_device',
+        'vulkan=vk:0',
+        '-filter_hw_device',
+        'vk',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=64x64:d=0.05',
+        '-frames:v',
+        '1',
+        '-vf',
+        'format=nv12,hwupload,libplacebo=format=nv12,hwdownload,format=nv12',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 6000 }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function detectCapabilities(): Promise<SystemCapabilities> {
   if (cachedCaps) return cachedCaps;
-  const ffmpeg = resolveFfmpegPath();
+  let ffmpeg = resolveFfmpegPath();
   const ffprobe = resolveFfprobePath();
   let ffmpegAvailable = false;
   let ffprobeAvailable = false;
   let nvencAvailable = false;
+  let libplaceboVulkanAvailable = false;
 
-  try {
-    await execFileAsync(ffmpeg, ['-version'], { timeout: 5000 });
-    ffmpegAvailable = true;
-  } catch {
-    ffmpegAvailable = false;
+  // Prefer a full Vulkan+libplacebo FFmpeg build (e.g. C:\ffmpeg\bin\ffmpeg.exe) when installed & verified!
+  const vulkanCandidates = Array.from(
+    new Set(
+      [
+        process.env.SHUTDACUT_FFMPEG_PATH,
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+        ffmpeg,
+      ].filter((p): p is string => Boolean(p && (p === 'ffmpeg' || fs.existsSync(p))))
+    )
+  );
+  for (const cand of vulkanCandidates) {
+    if (await probeVulkanLibplacebo(cand)) {
+      cachedPreferredFfmpeg = cand;
+      ffmpeg = cand;
+      ffmpegAvailable = true;
+      libplaceboVulkanAvailable = true;
+      break;
+    }
+  }
+
+  if (!ffmpegAvailable) {
+    try {
+      await execFileAsync(ffmpeg, ['-version'], { timeout: 5000 });
+      ffmpegAvailable = true;
+    } catch {
+      ffmpegAvailable = false;
+    }
   }
 
   try {
@@ -103,11 +170,40 @@ export async function detectCapabilities(): Promise<SystemCapabilities> {
     }
   }
 
+  let gpuName: string | undefined;
+  let gpuVramMb: number | undefined;
+
+  if (nvencAvailable) {
+    try {
+      const { stdout } = await execFileAsync(
+        'nvidia-smi',
+        ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+        { timeout: 3000 }
+      );
+      const firstLine = stdout.trim().split(/\r?\n/)[0] || '';
+      const parts = firstLine.split(',').map((s) => s.trim());
+      if (parts[0]) gpuName = parts[0];
+      const vram = parseInt(parts[1] || '', 10);
+      if (Number.isFinite(vram) && vram > 0) gpuVramMb = vram;
+    } catch {
+      // nvidia-smi optional
+    }
+  }
+
   cachedCaps = {
     ffmpegAvailable,
     ffprobeAvailable,
     nvencAvailable,
-    encoderLabel: nvencAvailable ? 'NVIDIA NVENC (GPU)' : 'x264 (CPU)',
+    libplaceboVulkanAvailable,
+    gpuName,
+    gpuVramMb,
+    encoderLabel: nvencAvailable
+      ? libplaceboVulkanAvailable
+        ? 'NVIDIA NVENC + Vulkan GPU'
+        : 'NVIDIA NVENC (GPU)'
+      : libplaceboVulkanAvailable
+        ? 'Vulkan GPU + x264'
+        : 'x264 (CPU)',
   };
   return cachedCaps;
 }
@@ -192,10 +288,23 @@ export async function createPreviewProxy(
     const scaleFilter =
       "scale='if(gte(iw,ih),min(960,iw),-2)':'if(gte(iw,ih),-2,min(960,ih))',scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
 
-    const runTranscode = async (useNvenc: boolean) => {
-      const videoArgs = useNvenc
-        ? ['-c:v', 'h264_nvenc', '-preset', 'p2', '-rc', 'vbr', '-cq', '25', '-b:v', '0']
-        : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24'];
+    const runTranscode = async (mode: 'cuda' | 'nvenc' | 'cpu') => {
+      const inputArgs =
+        mode === 'cuda'
+          ? ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '8', '-i', resolved]
+          : mode === 'nvenc'
+            ? ['-hwaccel', 'cuda', '-i', resolved]
+            : ['-i', resolved];
+      const vfArg =
+        mode === 'cuda'
+          ? "scale_cuda=w='if(gte(iw,ih),min(960,iw),-2)':h='if(gte(iw,ih),-2,min(960,ih))':force_divisible_by=2:interp_algo=bilinear"
+          : scaleFilter;
+      const videoArgs =
+        mode === 'cuda'
+          ? ['-c:v', 'h264_nvenc', '-preset', 'p2', '-rc', 'vbr', '-cq', '25', '-b:v', '0', '-surfaces', '32']
+          : mode === 'nvenc'
+            ? ['-c:v', 'h264_nvenc', '-preset', 'p2', '-rc', 'vbr', '-cq', '25', '-b:v', '0', '-surfaces', '32']
+            : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24'];
 
       await execFileAsync(
         ffmpeg,
@@ -204,14 +313,13 @@ export async function createPreviewProxy(
           '-hide_banner',
           '-loglevel',
           'error',
-          '-i',
-          resolved,
+          ...inputArgs,
           '-map',
           '0:v:0',
           '-map',
           '0:a:0?',
           '-vf',
-          scaleFilter,
+          vfArg,
           ...videoArgs,
           '-g',
           '30',
@@ -232,12 +340,16 @@ export async function createPreviewProxy(
     try {
       if (caps.nvencAvailable) {
         try {
-          await runTranscode(true);
+          await runTranscode('cuda');
         } catch {
-          await runTranscode(false);
+          try {
+            await runTranscode('nvenc');
+          } catch {
+            await runTranscode('cpu');
+          }
         }
       } else {
-        await runTranscode(false);
+        await runTranscode('cpu');
       }
 
       if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 0) {

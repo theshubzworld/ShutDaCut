@@ -42,6 +42,7 @@ import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/pl
 import {
   getCaptionStyleLook,
   useEditorStore,
+  type MonitorQualityMode,
   type MonitorZoomMode,
 } from '../store/editorStore';
 
@@ -133,9 +134,14 @@ export const PreviewStage: React.FC = () => {
   const loopInOut = useEditorStore((s) => s.loopInOut);
   const setLoopInOut = useEditorStore((s) => s.setLoopInOut);
   const isPlaying = useEditorStore((s) => s.isPlaying);
+  const isExporting = useEditorStore((s) => s.isExporting);
   const playbackRate = useEditorStore((s) => s.playbackRate);
   const monitorZoom = useEditorStore((s) => s.monitorZoom);
   const setMonitorZoom = useEditorStore((s) => s.setMonitorZoom);
+  const monitorQuality = useEditorStore((s) => s.monitorQuality);
+  const setMonitorQuality = useEditorStore((s) => s.setMonitorQuality);
+  const nativeWidth = useEditorStore((s) => s.nativeWidth);
+  const nativeHeight = useEditorStore((s) => s.nativeHeight);
   const showSafeZones = useEditorStore((s) => s.showSafeZones);
   const setShowSafeZones = useEditorStore((s) => s.setShowSafeZones);
   const showGrid = useEditorStore((s) => s.showGrid);
@@ -178,6 +184,7 @@ export const PreviewStage: React.FC = () => {
   const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
   const hoverImageRef = useRef<HTMLImageElement | null>(null);
   const hoverMediaActiveRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
+  const lastMasterVidTimeRef = useRef<{ poolKey: string; vidSec: number; wallMs: number } | null>(null);
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
   const [hoverBadge, setHoverBadge] = useState<string | null>(null);
@@ -192,6 +199,12 @@ export const PreviewStage: React.FC = () => {
       setInlineEditClipId(null);
     }
   }, [selectedClipId, inlineEditClipId]);
+
+  // Clear stale decode/proxy notices whenever project assets change (e.g. project switch or relink)
+  useEffect(() => {
+    setDecodeNotice(null);
+    proxyAttemptedRef.current.clear();
+  }, [assets]);
 
   const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
   const totalDurationMs = clips.reduce((m, c) => Math.max(m, c.timelineStartMs + c.durationMs), 0);
@@ -360,11 +373,69 @@ export const PreviewStage: React.FC = () => {
     }
   };
 
-  // Sync media pool + automatic proxy fallback + Original-vs-AI Before video pool
+  // Sync warm media pool (zero mid-playback eviction!) + automatic full VRAM flush ONLY while exporting
   useEffect(() => {
+    const disposeVideoEl = (el: HTMLVideoElement, poolKey?: string) => {
+      el.onerror = null;
+      el.onloadedmetadata = null;
+      el.onloadeddata = null;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+      if (poolKey) {
+        const prevChain = audioNodesRef.current.get(poolKey);
+        if (prevChain) {
+          try {
+            prevChain.source.disconnect();
+            prevChain.gain.disconnect();
+          } catch {
+            // ignore
+          }
+          audioNodesRef.current.delete(poolKey);
+        }
+      }
+    };
+
+    const freeCachedCanvas = (map: Map<string, HTMLCanvasElement>, key: string) => {
+      const c = map.get(key);
+      if (c) {
+        c.width = 0;
+        c.height = 0;
+        map.delete(key);
+      }
+    };
+
+    // FULL PREVIEW VRAM FLUSH ONLY DURING EXPORT: releases all hardware 4K <video> decoders (~2 GB VRAM!)
+    if (isExporting) {
+      for (const [key, el] of videoPoolRef.current.entries()) {
+        disposeVideoEl(el, key);
+      }
+      videoPoolRef.current.clear();
+      clipVideoMapRef.current.clear();
+
+      for (const [, el] of beforeVideoPoolRef.current.entries()) {
+        disposeVideoEl(el);
+      }
+      beforeVideoPoolRef.current.clear();
+
+      if (hoverVideoRef.current) {
+        disposeVideoEl(hoverVideoRef.current);
+        hoverVideoRef.current = null;
+        hoverMediaActiveRef.current = null;
+      }
+      for (const key of Array.from(frameCacheRef.current.keys())) {
+        freeCachedCanvas(frameCacheRef.current, key);
+      }
+      for (const key of Array.from(beforeFrameCacheRef.current.keys())) {
+        freeCachedCanvas(beforeFrameCacheRef.current, key);
+      }
+      return;
+    }
+
     const assetMap = new Map(assets.map((a) => [a.id, a]));
     const poolKeyMap = buildMediaPoolKeyMap(clips);
     mediaPoolKeyRef.current = poolKeyMap;
+
     const activeV = new Set<string>();
     const activeClipIds = new Set<string>();
     const activeBeforeV = new Set<string>();
@@ -391,25 +462,10 @@ export const PreviewStage: React.FC = () => {
         let vid = videoPoolRef.current.get(poolKey);
         if (!alreadyAllocatedThisPass && (!vid || vid.dataset.src !== playableUrl)) {
           if (vid) {
-            vid.onerror = null;
-            vid.onloadedmetadata = null;
-            vid.onloadeddata = null;
-            vid.pause();
-            vid.removeAttribute('src');
-            vid.load();
-          }
-          const prevChain = audioNodesRef.current.get(poolKey);
-          if (prevChain) {
-            try {
-              prevChain.source.disconnect();
-              prevChain.gain.disconnect();
-            } catch {
-              // ignore
-            }
-            audioNodesRef.current.delete(poolKey);
+            disposeVideoEl(vid, poolKey);
           }
           vid = document.createElement('video');
-          vid.crossOrigin = 'anonymous'; // safe because sdc-media:// has corsEnabled:true + ACAO:*
+          vid.crossOrigin = 'anonymous';
           vid.dataset.src = playableUrl;
           vid.preload = 'auto';
           vid.playsInline = true;
@@ -422,8 +478,8 @@ export const PreviewStage: React.FC = () => {
           const aname = asset.name;
 
           vid.onloadedmetadata = () => {
-            const st = useEditorStore.getState();
-            const cur = st.clips.find((c) => c.id === cid);
+            const curSt = useEditorStore.getState();
+            const cur = curSt.clips.find((c) => c.id === cid);
             if (!cur || !vid) return;
             const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
             const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
@@ -436,11 +492,9 @@ export const PreviewStage: React.FC = () => {
           };
           vid.onloadeddata = () => setDecodeNotice(null);
           vid.onerror = async () => {
-            // Ignore synthetic errors fired on detached/cleaned-up <video> elements
             if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(pKey) !== vid) {
               return;
             }
-            // Never transcode .webm clips to H.264 .mp4 proxy — H.264 strips alpha transparency!
             if (/\.webm$/i.test(fpath)) {
               setDecodeNotice({ kind: 'error', text: `Could not decode WebM sticker ${aname}` });
               return;
@@ -480,9 +534,7 @@ export const PreviewStage: React.FC = () => {
             let bvid = beforeVideoPoolRef.current.get(clip.id);
             if (!bvid || bvid.dataset.src !== origUrl) {
               if (bvid) {
-                bvid.pause();
-                bvid.removeAttribute('src');
-                bvid.load();
+                disposeVideoEl(bvid);
               }
               bvid = document.createElement('video');
               bvid.crossOrigin = 'anonymous';
@@ -492,8 +544,8 @@ export const PreviewStage: React.FC = () => {
               bvid.muted = true;
               const cid = clip.id;
               bvid.onloadedmetadata = () => {
-                const st = useEditorStore.getState();
-                const cur = st.clips.find((c) => c.id === cid);
+                const curSt = useEditorStore.getState();
+                const cur = curSt.clips.find((c) => c.id === cid);
                 if (!cur || !bvid) return;
                 const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
                 const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
@@ -550,31 +602,20 @@ export const PreviewStage: React.FC = () => {
 
     for (const [id, el] of videoPoolRef.current.entries()) {
       if (!activeV.has(id)) {
-        el.onerror = null;
-        el.onloadedmetadata = null;
-        el.onloadeddata = null;
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
+        disposeVideoEl(el, id);
         videoPoolRef.current.delete(id);
-        audioNodesRef.current.delete(id);
       }
     }
     for (const id of Array.from(frameCacheRef.current.keys())) {
       if (!activeClipIds.has(id)) {
-        frameCacheRef.current.delete(id);
+        freeCachedCanvas(frameCacheRef.current, id);
       }
     }
     for (const [id, el] of beforeVideoPoolRef.current.entries()) {
       if (!activeBeforeV.has(id)) {
-        el.onerror = null;
-        el.onloadedmetadata = null;
-        el.onloadeddata = null;
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
+        disposeVideoEl(el);
         beforeVideoPoolRef.current.delete(id);
-        beforeFrameCacheRef.current.delete(id);
+        freeCachedCanvas(beforeFrameCacheRef.current, id);
       }
     }
     for (const [id, el] of audioPoolRef.current.entries()) {
@@ -586,7 +627,7 @@ export const PreviewStage: React.FC = () => {
         audioNodesRef.current.delete(id);
       }
     }
-  }, [assets, clips, beforeAfterEnabled]);
+  }, [assets, clips, beforeAfterEnabled, isExporting]);
 
   // Master zero-lag 60fps compositor + hardware-locked playback loop
   useEffect(() => {
@@ -647,6 +688,13 @@ export const PreviewStage: React.FC = () => {
       const dt = Math.min(60, now - lastTs);
       lastTs = now;
       const st = useEditorStore.getState();
+
+      // Skip all preview GPU compositor work while an export is rendering!
+      if (st.isExporting) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+
       let tMs = getPlayheadMs();
 
       const trackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
@@ -680,7 +728,14 @@ export const PreviewStage: React.FC = () => {
             const vidTlMs =
               primaryClip.timelineStartMs +
               (pv.currentTime * 1000 - primaryClip.sourceStartMs) / primaryClip.speed;
-            if (Math.abs(vidTlMs - tMs) < 350 && vidTlMs >= primaryClip.timelineStartMs) {
+            const prevMark = lastMasterVidTimeRef.current;
+            const vidMoved = !prevMark || prevMark.poolKey !== pKey || Math.abs(pv.currentTime - prevMark.vidSec) > 0.0005;
+            if (vidMoved) {
+              lastMasterVidTimeRef.current = { poolKey: pKey, vidSec: pv.currentTime, wallMs: now };
+            }
+            const stalledMs = prevMark && prevMark.poolKey === pKey && !vidMoved ? now - prevMark.wallMs : 0;
+            // Only lock to hardware video clock while it is actively advancing (never deadlock on a stalled decoder!)
+            if (stalledMs < 110 && Math.abs(vidTlMs - tMs) < 350 && vidTlMs >= primaryClip.timelineStartMs) {
               tMs = vidTlMs;
               masterClockApplied = true;
               break;
@@ -875,15 +930,15 @@ export const PreviewStage: React.FC = () => {
                 }
               }
             } else if (!vid.seeking) {
-              // Playing: hard-seek if > 140ms off, or gently phase-lock via micro-rate PLL (20ms–140ms)
-              if (absDrift > 0.14) {
+              // Playing: hard-seek only if > 360ms off (prevents 4K GOP re-seek stall loops), pull 20ms–360ms smoothly via PLL
+              if (absDrift > 0.36) {
                 try {
                   vid.currentTime = clampedSec;
                 } catch {
                   // ignore
                 }
               } else if (absDrift > 0.02) {
-                const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
+                const pllNudge = Math.max(-0.08, Math.min(0.08, signedDrift * 0.75));
                 effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
               }
             }
@@ -1318,11 +1373,18 @@ export const PreviewStage: React.FC = () => {
   const finalW = Math.max(120, Math.round(dispW * zoomMul));
   const finalH = Math.max(120, Math.round(dispH * zoomMul));
 
-  // Bump canvas backing buffer up to 1920px during Before/After Compare or 150% zoom so 2x/4x AI sharpness is crisp!
-  const maxLongEdge = beforeAfterEnabled || monitorZoom === '150' ? 1920 : 960;
-  const previewScale = Math.min(1, maxLongEdge / Math.max(dims.width, dims.height));
-  const canvasW = Math.round((dims.width * previewScale) / 2) * 2;
-  const canvasH = Math.round((dims.height * previewScale) / 2) * 2;
+  // Respect user's Playback Quality choice (540p Fast / 1080p HD / 4K Full) & native 4K project dimensions
+  const baseW = nativeWidth >= dims.width && Math.abs(nativeWidth / Math.max(1, nativeHeight) - targetRatio) < 0.05 ? nativeWidth : dims.width;
+  const baseH = nativeWidth >= dims.width && Math.abs(nativeWidth / Math.max(1, nativeHeight) - targetRatio) < 0.05 ? nativeHeight : dims.height;
+  const maxLongEdge =
+    monitorQuality === '4k'
+      ? 3840
+      : monitorQuality === '1080p' || beforeAfterEnabled || monitorZoom === '150'
+        ? 1920
+        : 960;
+  const previewScale = Math.min(1, maxLongEdge / Math.max(baseW, baseH));
+  const canvasW = Math.round((baseW * previewScale) / 2) * 2;
+  const canvasH = Math.round((baseH * previewScale) / 2) * 2;
 
   // Dynamic Before/After compare metadata (Original vs AI Upscaled, Raw vs Graded, or No-Diff hint)
   const compareTargetClip =
@@ -1375,8 +1437,18 @@ export const PreviewStage: React.FC = () => {
             <option value="100">100%</option>
             <option value="150">150%</option>
           </select>
+          <select
+            value={monitorQuality}
+            onChange={(e) => setMonitorQuality(e.target.value as MonitorQualityMode)}
+            className="h-5 px-1.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC] outline-none cursor-pointer shrink-0"
+            title="Live monitor playback resolution (export always uses full resolution)"
+          >
+            <option value="540p">540p Fast</option>
+            <option value="1080p">1080p HD</option>
+            <option value="4k">4K Full</option>
+          </select>
           <span className="text-[10px] font-mono text-[#636976] truncate hidden lg:inline">
-            {aspectRatio} · {dims.width}×{dims.height}
+            {aspectRatio} · {baseW}×{baseH}
           </span>
         </div>
 
