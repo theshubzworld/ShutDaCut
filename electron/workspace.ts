@@ -176,3 +176,146 @@ export function clearProjectAutosave(): void {
     fs.rmSync(target, { force: true });
   }
 }
+
+function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpdatedAt?: number): RecentProjectEntry | null {
+  try {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) return null;
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size < 12) return null;
+    const baseName = path.basename(resolved, path.extname(resolved));
+    let name = (fallbackName || '').trim() || baseName || 'Untitled';
+    let aspectRatio: RecentProjectEntry['aspectRatio'];
+    let fps: number | undefined;
+    let durationMs = 0;
+    let clipCount = 0;
+    let thumbnailDataUrl: string | null = null;
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8')) as {
+        name?: string;
+        aspectRatio?: RecentProjectEntry['aspectRatio'];
+        fps?: number;
+        clips?: Array<{ timelineStartMs?: number; durationMs?: number }>;
+        assets?: Array<{ thumbnailDataUrl?: string | null; filmstripDataUrls?: string[] }>;
+      };
+      if (parsed.name && typeof parsed.name === 'string') name = parsed.name;
+      if (parsed.aspectRatio) aspectRatio = parsed.aspectRatio;
+      if (typeof parsed.fps === 'number') fps = parsed.fps;
+      if (Array.isArray(parsed.clips)) {
+        clipCount = parsed.clips.length;
+        for (const c of parsed.clips) {
+          const end = (c.timelineStartMs || 0) + (c.durationMs || 0);
+          if (end > durationMs) durationMs = end;
+        }
+      }
+      if (Array.isArray(parsed.assets)) {
+        for (const a of parsed.assets) {
+          const thumb = a?.thumbnailDataUrl || a?.filmstripDataUrls?.[0];
+          if (thumb && typeof thumb === 'string') {
+            thumbnailDataUrl = thumb;
+            break;
+          }
+        }
+      }
+    } catch {
+      // Malformed or partial JSON — still list the file safely
+    }
+
+    return {
+      name,
+      filePath: resolved,
+      updatedAt: Math.max(stat.mtimeMs, fallbackUpdatedAt || 0),
+      aspectRatio,
+      fps,
+      durationMs,
+      clipCount,
+      thumbnailDataUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function listWorkspaceProjects(): RecentProjectEntry[] {
+  const ws = getWorkspaceInfo();
+  const seen = new Map<string, RecentProjectEntry>();
+
+  // 1. Include tracked recent projects (even if saved outside workspace/Projects)
+  for (const r of loadRecentProjects()) {
+    const key = path.resolve(r.filePath).toLowerCase();
+    const sum = readProjectSummary(r.filePath, r.name, r.updatedAt);
+    if (sum) seen.set(key, sum);
+  }
+
+  // 2. Scan workspace/Projects for all .sdcproj files (excluding _autosave)
+  try {
+    const entries = fs.readdirSync(ws.projectsDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isFile()) continue;
+      const lower = ent.name.toLowerCase();
+      if (lower === '_autosave.sdcproj') continue;
+      if (!lower.endsWith('.sdcproj') && !lower.endsWith('.json')) continue;
+      const fullPath = path.resolve(ws.projectsDir, ent.name);
+      const key = fullPath.toLowerCase();
+      if (!seen.has(key)) {
+        const sum = readProjectSummary(fullPath);
+        if (sum) seen.set(key, sum);
+      }
+    }
+  } catch {
+    // ignore scan errors
+  }
+
+  return Array.from(seen.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 36);
+}
+
+export function duplicateProjectFile(filePath: string): RecentProjectEntry | null {
+  try {
+    const src = path.resolve(filePath);
+    if (!fs.existsSync(src)) return null;
+    const dir = path.dirname(src);
+    const ext = path.extname(src) || '.sdcproj';
+    const base = path.basename(src, ext);
+    let idx = 1;
+    let dest = path.join(dir, `${base} (Copy)${ext}`);
+    while (fs.existsSync(dest) && idx < 99) {
+      idx += 1;
+      dest = path.join(dir, `${base} (Copy ${idx})${ext}`);
+    }
+    const raw = fs.readFileSync(src, 'utf8');
+    let nextJson = raw;
+    let copyName = `${base} (Copy)`;
+    try {
+      const parsed = JSON.parse(raw) as { name?: string };
+      copyName = `${parsed.name || base} (Copy)`;
+      parsed.name = copyName;
+      nextJson = JSON.stringify(parsed, null, 2);
+    } catch {
+      // keep raw copy
+    }
+    fs.writeFileSync(dest, nextJson, 'utf8');
+    recordRecentProject(dest, copyName);
+    return readProjectSummary(dest, copyName, Date.now());
+  } catch {
+    return null;
+  }
+}
+
+export function deleteProjectFile(filePath: string): boolean {
+  try {
+    const resolved = path.resolve(filePath);
+    if (fs.existsSync(resolved)) {
+      fs.rmSync(resolved, { force: true });
+    }
+    const remaining = loadRecentProjects().filter(
+      (r) => path.resolve(r.filePath).toLowerCase() !== resolved.toLowerCase()
+    );
+    writeSettings({ recentProjects: remaining });
+    return true;
+  } catch {
+    return false;
+  }
+}

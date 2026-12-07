@@ -30,7 +30,10 @@ import {
 } from './effectsPack';
 import {
   clearProjectAutosave,
+  deleteProjectFile,
+  duplicateProjectFile,
   getWorkspaceInfo,
+  listWorkspaceProjects,
   readProjectAutosave,
   recordRecentProject,
   resetWorkspaceFolder,
@@ -231,8 +234,9 @@ function createWindow(): void {
     height: 920,
     minWidth: 1120,
     minHeight: 700,
+    show: false,
     frame: false,
-    backgroundColor: '#09090d',
+    backgroundColor: '#040407',
     title: 'ShutDaCut',
     ...(windowIcon ? { icon: windowIcon } : {}),
     webPreferences: {
@@ -241,6 +245,12 @@ function createWindow(): void {
       nodeIntegration: false,
       webSecurity: true,
     },
+  });
+
+  mainWindow.once('ready-to-show', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.maximize();
+    mainWindow.show();
   });
 
   const isDev = process.argv.includes('--dev') || Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -529,6 +539,21 @@ function registerIpc(): void {
     const filePath = res.filePaths[0];
     recordRecentProject(filePath);
     return { filePath, json: fs.readFileSync(filePath, 'utf8') };
+  });
+
+  ipcMain.handle('sdc:list-projects', () => listWorkspaceProjects());
+  ipcMain.handle('sdc:duplicate-project', (_ev, filePath: string) => duplicateProjectFile(filePath));
+  ipcMain.handle('sdc:delete-project', async (_ev, filePath: string) => {
+    const resolved = path.resolve(filePath);
+    try {
+      if (fs.existsSync(resolved)) {
+        await shell.trashItem(resolved);
+      }
+      deleteProjectFile(resolved);
+      return true;
+    } catch {
+      return deleteProjectFile(resolved);
+    }
   });
 
   ipcMain.handle('sdc:workspace-info', () => getWorkspaceInfo());

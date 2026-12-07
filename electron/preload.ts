@@ -73,6 +73,9 @@ const api: ShutDaCutBridge = {
   ) => ipcRenderer.invoke('sdc:save-project', json, defaultName, existingFilePath, forceSaveAs),
   openProjectFile: (specificFilePath?: string) =>
     ipcRenderer.invoke('sdc:open-project', specificFilePath),
+  listProjects: () => ipcRenderer.invoke('sdc:list-projects'),
+  duplicateProjectFile: (filePath: string) => ipcRenderer.invoke('sdc:duplicate-project', filePath),
+  deleteProjectFile: (filePath: string) => ipcRenderer.invoke('sdc:delete-project', filePath),
   getWorkspaceInfo: () => ipcRenderer.invoke('sdc:workspace-info'),
   chooseWorkspaceFolder: () => ipcRenderer.invoke('sdc:workspace-choose'),
   resetWorkspaceFolder: () => ipcRenderer.invoke('sdc:workspace-reset'),

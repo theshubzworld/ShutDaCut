@@ -10,6 +10,7 @@ import {
   FolderCog,
   FolderOpen,
   HelpCircle,
+  Home,
   Minus,
   Palette,
   PanelLeft,
@@ -60,6 +61,7 @@ export const TopBar: React.FC = () => {
     setLastSavedText,
     theme,
     setTheme,
+    setAppView,
     setHelpModalOpen,
     workspaceMode,
     setWorkspaceMode,
@@ -223,8 +225,23 @@ export const TopBar: React.FC = () => {
 
   return (
     <header className="h-11 shrink-0 bg-carbon-900 border-b border-[var(--hairline)] px-3 flex items-center justify-between gap-2.5 app-drag">
-      {/* Left: Brand + Menu + Mode Switcher */}
+      {/* Left: Home + Brand + Menu + Mode Switcher */}
       <div className="flex items-center gap-2 app-no-drag min-w-0">
+        <button
+          onClick={() => {
+            const s = useEditorStore.getState();
+            if (window.shutdacut && s.clips.length > 0) {
+              window.shutdacut.writeAutosave(JSON.stringify(s.getProjectPayload())).catch(() => {});
+            }
+            setAppView('hub');
+          }}
+          className="h-7 px-2 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors flex items-center gap-1 text-[11px] font-medium shrink-0"
+          title="Back to Project Hub"
+        >
+          <Home className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">Projects</span>
+        </button>
+
         <div className="relative" ref={menuRef}>
           <button
             onClick={() => setMenuOpen((o) => !o)}

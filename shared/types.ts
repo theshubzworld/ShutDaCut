@@ -165,6 +165,11 @@ export interface RecentProjectEntry {
   name: string;
   filePath: string;
   updatedAt: number;
+  aspectRatio?: AspectRatioId;
+  fps?: number;
+  durationMs?: number;
+  clipCount?: number;
+  thumbnailDataUrl?: string | null;
 }
 
 export interface WorkspaceInfo {
@@ -668,6 +673,9 @@ export interface ShutDaCutBridge {
     forceSaveAs?: boolean
   ) => Promise<string | null>;
   openProjectFile: (specificFilePath?: string) => Promise<{ filePath: string; json: string } | null>;
+  listProjects: () => Promise<RecentProjectEntry[]>;
+  duplicateProjectFile: (filePath: string) => Promise<RecentProjectEntry | null>;
+  deleteProjectFile: (filePath: string) => Promise<boolean>;
   getWorkspaceInfo: () => Promise<WorkspaceInfo>;
   chooseWorkspaceFolder: () => Promise<WorkspaceInfo | null>;
   resetWorkspaceFolder: () => Promise<WorkspaceInfo>;

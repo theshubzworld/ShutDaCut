@@ -6,7 +6,9 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { MediaPool } from './components/MediaPool';
 import { PasteAttributesModal } from './components/PasteAttributesModal';
 import { PreviewStage } from './components/PreviewStage';
+import { ProjectHub } from './components/ProjectHub';
 import { ScriptPanel } from './components/ScriptPanel';
+import { StartupSplash } from './components/StartupSplash';
 import { TimelineDock } from './components/TimelineDock';
 import { TopBar } from './components/TopBar';
 import { getPlayheadMs } from './engine/playheadClock';
@@ -14,6 +16,7 @@ import { useEditorStore } from './store/editorStore';
 
 export default function App() {
   const {
+    appView,
     showMediaPool,
     showScriptPanel,
     showInspector,
@@ -21,6 +24,11 @@ export default function App() {
     toasts,
     dismissToast,
   } = useEditorStore();
+
+  // Startup cinema intro overlay (Pure D1 + T1-A Playhead Cap)
+  const [splashKey, setSplashKey] = useState(0);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const [splashPlaySound, setSplashPlaySound] = useState(false);
 
   // Resizable panel dimensions
   const [mediaW, setMediaW] = useState(264);
@@ -51,6 +59,21 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey;
       const s = useEditorStore.getState();
+
+      // While on Project Hub, only allow ? (Help Guide) and Esc
+      if (s.appView === 'hub') {
+        const targetHub = e.target as HTMLElement | null;
+        const inHubInput =
+          targetHub &&
+          (targetHub.tagName === 'INPUT' || targetHub.tagName === 'TEXTAREA' || targetHub.isContentEditable);
+        if (e.key === 'Escape' && s.helpModalOpen) {
+          s.setHelpModalOpen(false);
+        } else if (!inHubInput && e.key === '?' && !ctrl) {
+          e.preventDefault();
+          s.setHelpModalOpen(!s.helpModalOpen);
+        }
+        return;
+      }
 
       // Command palette works even while focused inside an input
       if (ctrl && e.key.toLowerCase() === 'k') {
@@ -300,62 +323,83 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const replayIntroWithSound = () => {
+    setSplashPlaySound(true);
+    setSplashKey((k) => k + 1);
+    setSplashVisible(true);
+  };
+
   return (
     <div className="w-screen h-screen flex flex-col overflow-hidden bg-carbon-900 text-[#F1F3F5]">
-      <TopBar />
+      {appView === 'hub' ? (
+        <ProjectHub onReplayIntro={replayIntroWithSound} />
+      ) : (
+        <>
+          <TopBar />
 
-      {/* Resizable Upper Workspace */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {showMediaPool && (
-          <>
-            <MediaPool width={mediaW} />
-            <div
-              className="splitter-v"
-              onPointerDown={startSplitter('x', mediaW, 1, 220, 420, setMediaW)}
-              title="Drag to resize Media Pool"
-            />
-          </>
-        )}
+          {/* Resizable Upper Workspace */}
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            {showMediaPool && (
+              <>
+                <MediaPool width={mediaW} />
+                <div
+                  className="splitter-v"
+                  onPointerDown={startSplitter('x', mediaW, 1, 220, 420, setMediaW)}
+                  title="Drag to resize Media Pool"
+                />
+              </>
+            )}
 
-        {showScriptPanel && (
-          <>
-            <ScriptPanel width={scriptW} />
-            <div
-              className="splitter-v"
-              onPointerDown={startSplitter('x', scriptW, 1, 210, 440, setScriptW)}
-              title="Drag to resize Script Panel"
-            />
-          </>
-        )}
+            {showScriptPanel && (
+              <>
+                <ScriptPanel width={scriptW} />
+                <div
+                  className="splitter-v"
+                  onPointerDown={startSplitter('x', scriptW, 1, 210, 440, setScriptW)}
+                  title="Drag to resize Script Panel"
+                />
+              </>
+            )}
 
-        <PreviewStage />
+            <PreviewStage />
 
-        {showInspector && (
-          <>
-            <div
-              className="splitter-v"
-              onPointerDown={startSplitter('x', inspectorW, -1, 270, 420, setInspectorW)}
-              title="Drag to resize Inspector"
-            />
-            <InspectorPanel width={inspectorW} />
-          </>
-        )}
-      </div>
+            {showInspector && (
+              <>
+                <div
+                  className="splitter-v"
+                  onPointerDown={startSplitter('x', inspectorW, -1, 270, 420, setInspectorW)}
+                  title="Drag to resize Inspector"
+                />
+                <InspectorPanel width={inspectorW} />
+              </>
+            )}
+          </div>
 
-      {/* Horizontal Splitter between Monitor & Timeline */}
-      <div
-        className="splitter-h"
-        onPointerDown={startSplitter('y', timelineH, -1, 200, 520, setTimelineH)}
-        title="Drag to resize Timeline"
-      />
+          {/* Horizontal Splitter between Monitor & Timeline */}
+          <div
+            className="splitter-h"
+            onPointerDown={startSplitter('y', timelineH, -1, 200, 520, setTimelineH)}
+            title="Drag to resize Timeline"
+          />
 
-      {/* Bottom Pro Multi-Track Timeline + Stereo Audio VU Meter */}
-      <TimelineDock height={timelineH} />
+          {/* Bottom Pro Multi-Track Timeline + Stereo Audio VU Meter */}
+          <TimelineDock height={timelineH} />
 
-      <CommandPalette />
-      <ExportModal />
+          <CommandPalette />
+          <ExportModal />
+          <PasteAttributesModal />
+        </>
+      )}
+
       <HelpModal />
-      <PasteAttributesModal />
+
+      {splashVisible && (
+        <StartupSplash
+          key={splashKey}
+          playSound={splashPlaySound}
+          onComplete={() => setSplashVisible(false)}
+        />
+      )}
 
       {/* Subtle Toast Notifications */}
       {toasts.length > 0 && (

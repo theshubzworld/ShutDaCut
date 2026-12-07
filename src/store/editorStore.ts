@@ -51,6 +51,7 @@ import {
 export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
 export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
 export type StudioThemeId = 'dark' | 'espresso' | 'paper' | 'matcha';
+export type AppViewId = 'hub' | 'editor';
 
 function hasOverlapOnTrack(
   clips: TimelineClip[],
@@ -262,6 +263,7 @@ interface EditorState {
   lastSavedText: string;
 
   // Workspace layout state
+  appView: AppViewId;
   theme: StudioThemeId;
   helpModalOpen: boolean;
   workspaceMode: WorkspaceMode;
@@ -314,6 +316,8 @@ interface EditorState {
   // Actions
   setProjectName: (name: string) => void;
   setAspectRatio: (ar: AspectRatioId) => void;
+  setAppView: (view: AppViewId) => void;
+  startNewProject: (name: string, aspectRatio: AspectRatioId, fps: number) => void;
   setTheme: (theme: StudioThemeId) => void;
   toggleTheme: () => void;
   setHelpModalOpen: (v: boolean) => void;
@@ -602,6 +606,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   currentProjectPath: null,
   lastSavedText: 'Local session',
 
+  appView: 'hub',
   theme: loadSavedTheme(),
   helpModalOpen: false,
   workspaceMode: 'edit',
@@ -654,6 +659,42 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   setProjectName: (projectName) => set({ projectName }),
   setAspectRatio: (aspectRatio) => set({ aspectRatio }),
+  setAppView: (appView) => set({ appView, isPlaying: false }),
+  startNewProject: (name, aspectRatio, fps) => {
+    const dims =
+      aspectRatio === '16:9'
+        ? { w: 1920, h: 1080 }
+        : aspectRatio === '1:1'
+          ? { w: 1080, h: 1080 }
+          : aspectRatio === '4:5'
+            ? { w: 1080, h: 1350 }
+            : { w: 1080, h: 1920 };
+    setPlayheadClock(0);
+    set({
+      appView: 'editor',
+      projectName: name || 'Untitled Cut',
+      aspectRatio,
+      nativeWidth: dims.w,
+      nativeHeight: dims.h,
+      fps: fps || 30,
+      assets: [],
+      tracks: INITIAL_TRACKS,
+      clips: [],
+      markers: [],
+      transcriptWords: [],
+      selectedClipId: null,
+      selectedClipIds: [],
+      playheadMs: 0,
+      inPointMs: null,
+      outPointMs: null,
+      isPlaying: false,
+      undoStack: [],
+      redoStack: [],
+      currentProjectPath: null,
+      pasteAttributesModalOpen: false,
+      lastSavedText: 'New project',
+    });
+  },
   setTheme: (theme) => {
     try {
       if (typeof document !== 'undefined') document.documentElement.setAttribute('data-theme', theme);
