@@ -53,12 +53,12 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | :-- | :-: | :-- |
 | ✂️ Split, ripple-trim, dissolve or slip/slide | `B` / `Q` / `W` / `Y` / `Shift+D` | Zero-glitch blade cuts, true A→B Cross Dissolves, 1-frame stepping (`←`/`→`), and edge auto-scroll. |
 | ⚡ Speed curves, animations & cleanup | **Inspector → Video** | 6 Speed Curves + Smooth Slow-Mo, 15 In/Out/Combo animations, Blurred Bg, De-Noise, De-Flicker & 2-Pass Stabilize. |
-| ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 FFmpeg export. |
+| ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 Hardware GPU export. |
 | 🎨 Grade with WebGL2 3D `.CUBE` LUTs & Adjustment Layers | **Color / Effects** | Full-res GPU LUTs with Live Hover Preview, auto-generated LUT thumbnails, AI Color Match & Adjustment Layers. |
 | ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
 | 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
-| 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export NVENC MP4s. |
+| 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export Hardware GPU MP4s. |
 | 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
 | 🚀 Export 4K60 faster than real-time | **Export Studio (`Hardware GPU`)** | Native C++ D3D11 + Direct2D 1.1 + Media Foundation NVDEC/NVENC engine (`2.5×–2.8×` / `150–170 fps` at 4K60, `~2.1 GB` VRAM) with Rec.709 color tags & automatic FFmpeg fallback. |
 
@@ -100,13 +100,13 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 ### ⚡ Speed Curves, Smooth Slow-Mo, Animations & Video Cleanup
 - **Speed Curves (Speed Ramps) + Smooth Slow-Mo:** Switch between Normal speed (with **Sync Captions & Lyrics** toggle so lyrics stay locked when speeding up/down!) and 6 Speed Curve presets (`Montage`, `Hero`, `Bullet`, `Jump Cut`, `Flash In`, `Flash Out`) plus optical-flow **Smooth Slow-Mo** (`minterpolate`) on export.
-- **15 Clip & Caption Animations (`In / Out / Combo`):** Live 60fps preview + 1:1 FFmpeg export for **In** (`Pop In`, `Slide Up/Down`, `Focus Pull`, `Spin In`), **Out** (`Fade Out`, `Zoom Out`, `Slide Out`, `Blur Out`), and **Combo** (`Slow Zoom In/Out`, `Pendulum Sway`, `Beat Pulse`, `Handheld Drift`).
+- **15 Clip & Caption Animations (`In / Out / Combo`):** Live 60fps preview + 1:1 Hardware GPU export for **In** (`Pop In`, `Slide Up/Down`, `Focus Pull`, `Spin In`), **Out** (`Fade Out`, `Zoom Out`, `Slide Out`, `Blur Out`), and **Combo** (`Slow Zoom In/Out`, `Pendulum Sway`, `Beat Pulse`, `Handheld Drift`).
 - **Blurred Video Background, De-Noise, De-Flicker & 2-Pass Stabilize:** 1-click **Blurred Video Background** behind vertical/letterboxed footage, **Reduce Image Noise** (`hqdn3d`), **Remove Flicker** (`deflicker`), and Hollywood **2-Pass Video Stabilization** (`vidstabdetect` → `vidstabtransform`) saved cleanly into your workspace.
 
 ### 🎨 1:1 WYSIWYG Color Grading, WebGL2 3D `.CUBE` LUTs, Adjustment Layers & Video FX
 - **Full-Res WebGL2 GPU 3D `.CUBE` LUT Engine + Live Hover Preview:** Glide your mouse over any `.CUBE` LUT, FX Overlay, Sticker, Transition, Animation, or built-in Video FX card to see it live at full native HD resolution on your Cinema Monitor (zero Undo clutter!). Missing `.CUBE` thumbnails auto-generate on the GPU using a frame from your active video.
-- **Adjustment Layers:** Drop a single violet **Adjustment Layer** onto `V2`/`V3` above 10+ cut clips to apply a LUT, Color Grade, Vignette, or Video FX across every clip underneath at once — with 1:1 FFmpeg export parity.
-- **5 Built-In Video FX Shaders (Zero Downloads Needed):** **Dream Glow (Halation)**, **35mm Film Grain**, **RGB Split (Chromatic Aberration)**, **VHS Retro Scanlines**, and **Cinema 2.39:1 Letterbox Bars** — live hover preview, `0%–100%` intensity sliders, and exact 1:1 FFmpeg export.
+- **Adjustment Layers:** Drop a single violet **Adjustment Layer** onto `V2`/`V3` above 10+ cut clips to apply a LUT, Color Grade, Vignette, or Video FX across every clip underneath at once — with 1:1 Hardware GPU export parity.
+- **5 Built-In Video FX Shaders (Zero Downloads Needed):** **Dream Glow (Halation)**, **35mm Film Grain**, **RGB Split (Chromatic Aberration)**, **VHS Retro Scanlines**, and **Cinema 2.39:1 Letterbox Bars** — live hover preview, `0%–100%` intensity sliders, and exact 1:1 Hardware GPU export.
 - **Smart Local Effects Pack (`Pack | FX | Trans | Split`):** Link any local folder on your PC (`.cube`, `.mp4`, transparent `.png` frames/bars, alpha `.webm` stickers, `.mp3`/`.wav` SFX & music, `.ttf`/`.otf` fonts) with **automatic subfolder `Pack` filters**, **`★` Favorites**, and **1-click `▶` Audio Audition**.
 - **AI Color Palette, Blend Modes & Split-Wipe Compare:** Local reference-image color match, `Screen`/`Add`/`Lighten`/`Multiply`/`Overlay` blend modes, 5 cinematic Gradient Washes, and interactive **Before / After Split-Wipe** right on the Cinema Monitor.
 
@@ -119,7 +119,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 ### 💬 Groq Whisper Captions, Karaoke & AI Translation
 - **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
 - **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
-- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and exact ASS `\k` karaoke timing burned cleanly into MP4 exports.
+- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, custom `.TTF`/`.OTF` fonts, and DirectWrite word-level karaoke rendered cleanly on the GPU.
 
 ### ⚡ Native C++ Hardware GPU Render Engine, Export Studio & Universal Workspace
 - **Premiere-Class Native C++ GPU Engine (`shutdacut-gpu-render.exe`, `0.40 MB`, zero extra DLLs):** Single-process zero-copy VRAM pipeline (`MFSourceReader NVDEC` + `WIC` GPU images → `HLSL ps_5_0` transforms, transitions, 16-bit 3D `.CUBE` LUTs, 3-way color wheels, chroma key, feathered masks, blend modes, `blurBg`, creative FX & speed curves → `Direct2D 1.1` / `DirectWrite 3` custom `.ttf`/`.otf` fonts & Hormozi karaoke → lazy `OVERLAY_RGBA` motion titles → `ID3D11VideoProcessor` Rec.709 → `IMFSinkWriter` hardware NVENC H.264/HEVC).
@@ -176,7 +176,7 @@ ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`25` li
 - **Media & Timeline Assembly:** `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe`
 - **AI & Audio Automation:** `remove_silence`, `transcribe_and_caption`, `detect_beats`
 - **Titles, Grading & Appearance:** `list_title_templates` *(100 native motion titles)*, `add_title`, `apply_color_and_fx` *(including Adjustment Layers)*, `apply_transition`, `set_appearance`
-- **Vision Loop & Hardware Render:** **`capture_monitor_frame`** *(seeks playhead and returns a live `image/png` frame so the AI can visually verify framing, titles & color before exporting!)* and **`export_video`** *(NVENC / x264 MP4 with 1:1 motion titles)*
+- **Vision Loop & Hardware Render:** **`capture_monitor_frame`** *(seeks playhead and returns a live `image/png` frame so the AI can visually verify framing, titles & color before exporting!)* and **`export_video`** *(Hardware GPU / Software CPU MP4 with 1:1 motion titles)*
 
 > **Security & Privacy:** The local bridge binds strictly to `127.0.0.1` with an ephemeral 32-byte Bearer token stored only in your Windows user profile (`%APPDATA%\ShutDaCut\mcp-bridge.json`) and can be paused in 1 click anytime.
 
@@ -236,7 +236,7 @@ If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVID
 
 ## 🔒 Privacy by design
 
-- **100% Local Processing:** Media, proxies, waveforms, WebAudio DSP, silence removal, color grading, and FFmpeg/NVENC exports never leave your PC.
+- **100% Local Processing:** Media, proxies, waveforms, WebAudio DSP, silence removal, color grading, and Hardware GPU / FFmpeg exports never leave your PC.
 - **No Telemetry, No Accounts:** Zero analytics, zero tracking beacons, zero login walls.
 - **Explicit Network Actions Only:** ShutDaCut only makes external requests when you explicitly click **Transcribe** (Groq Whisper with your own API key) or **Download & Install RTX NGX Pack** (fetches `ShutDaCut-NGX-Engine.zip` from GitHub Releases).
 
@@ -270,13 +270,16 @@ npm run package:win
 
 # Regenerate multi-size Windows .ico & PNGs from public/icons/shutdacut-mark.svg
 npm run icons
+# Optional: recompile native C++ D3D11 GPU render engine (requires Visual Studio Build Tools x64)
+cd native/gpu-render
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++20 /W3 shutdacut_gpu_render.cpp /Fe:shutdacut-gpu-render.exe'
 ```
 
 ---
 
 ## 🤝 Contributing
 
-Contributions are very welcome — whether that's new caption presets, timeline tools, FFmpeg export optimizations, or bug fixes.
+Contributions are very welcome — whether that's new caption presets, timeline tools, D3D11 HLSL shader / export optimizations, or bug fixes.
 
 1. Fork the repo and branch from `main`:
    ```powershell
