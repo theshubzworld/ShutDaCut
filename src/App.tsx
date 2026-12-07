@@ -4,6 +4,7 @@ import { ExportModal } from './components/ExportModal';
 import { HelpModal } from './components/HelpModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { MediaPool } from './components/MediaPool';
+import { PasteAttributesModal } from './components/PasteAttributesModal';
 import { PreviewStage } from './components/PreviewStage';
 import { ScriptPanel } from './components/ScriptPanel';
 import { TimelineDock } from './components/TimelineDock';
@@ -124,9 +125,18 @@ export default function App() {
       } else if (ctrl && e.shiftKey && key === 'c') {
         e.preventDefault();
         s.copyClipAttributes();
+      } else if (ctrl && e.shiftKey && key === 'v') {
+        e.preventDefault();
+        s.openPasteAttributesModal();
       } else if (ctrl && e.altKey && key === 'v') {
         e.preventDefault();
-        s.pasteClipAttributes();
+        s.openPasteAttributesModal();
+      } else if (ctrl && e.shiftKey && key === 'g') {
+        e.preventDefault();
+        s.ungroupSelectedClips();
+      } else if (ctrl && !e.shiftKey && key === 'g') {
+        e.preventDefault();
+        s.groupSelectedClips();
       } else if (ctrl && key === 'c') {
         e.preventDefault();
         s.copySelectedClips();
@@ -137,7 +147,13 @@ export default function App() {
         e.preventDefault();
         s.pasteClipsAtPlayhead();
       } else if (e.key === 'Escape') {
-        if (!s.commandPaletteOpen && !s.exportModalOpen && !s.helpModalOpen) {
+        if (s.pasteAttributesModalOpen) {
+          s.setPasteAttributesModalOpen(false);
+        } else if (s.helpModalOpen) {
+          s.setHelpModalOpen(false);
+        } else if (s.commandPaletteOpen) {
+          s.setCommandPaletteOpen(false);
+        } else if (!s.exportModalOpen) {
           s.clearSelection();
         }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && s.selectedClipIds.length > 0) {
@@ -339,6 +355,7 @@ export default function App() {
       <CommandPalette />
       <ExportModal />
       <HelpModal />
+      <PasteAttributesModal />
 
       {/* Subtle Toast Notifications */}
       {toasts.length > 0 && (

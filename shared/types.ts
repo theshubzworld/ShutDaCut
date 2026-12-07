@@ -4,7 +4,39 @@ export type TrackType = 'video' | 'text' | 'audio';
 export type WorkspaceMode = 'edit' | 'script';
 export type TimelineTool = 'select' | 'blade' | 'slip';
 export type KeyframeProperty = 'scale' | 'x' | 'y' | 'rotation' | 'opacity' | 'volume';
-export type KeyframeEasing = 'linear' | 'easeInOut';
+export type KeyframeEasing = 'linear' | 'easeInOut' | 'easeIn' | 'easeOut' | 'bounce';
+export type MaskShapeId = 'none' | 'circle' | 'rectangle' | 'linear';
+
+export interface ClipMask {
+  shape: MaskShapeId;
+  x: number; // -0.5..0.5 center offset
+  y: number; // -0.5..0.5 center offset
+  width: number; // 0.1..1.25 normalized
+  height: number; // 0.1..1.25 normalized
+  feather: number; // 0..0.4
+  rotation: number; // -180..180 deg
+  invert: boolean;
+}
+
+export interface ClipChromaKey {
+  enabled: boolean;
+  mode: 'chroma' | 'luma_dark' | 'luma_light';
+  keyColor: string; // e.g. '#00D146' (green) or '#0047FF' (blue)
+  similarity: number; // 0.05..0.65
+  smoothness: number; // 0..0.4
+  spillSuppress: number; // 0..1
+}
+
+export interface PasteAttributesOptions {
+  transform: boolean;
+  color: boolean;
+  videoFx: boolean;
+  animation: boolean;
+  audioFx: boolean;
+  mask: boolean;
+  chromaKey: boolean;
+  textStyle: boolean;
+}
 
 export interface KeyframePoint {
   id: string;
@@ -15,6 +47,8 @@ export interface KeyframePoint {
 
 export type ClipKeyframes = Partial<Record<KeyframeProperty, KeyframePoint[]>>;
 export type CaptionPresetId = 'hormozi' | 'karaoke' | 'minimal' | 'neon' | 'cinema';
+export type TitleCategory = 'cinema' | 'hooks' | 'lower_third' | 'ui_hud' | 'social' | 'credits';
+export type TitleTemplateId = string;
 export type ColorLookId =
   | 'none'
   | 'cinema'
@@ -244,6 +278,16 @@ export interface ClipColor {
   gradientOpacity: number; // 0..1
   lutPath?: string; // Local .CUBE 3D LUT file path
   lutName?: string;
+  // 3-Way Color Wheels (Shadows/Lift, Midtones/Gamma, Highlights/Gain: -0.5..0.5)
+  liftR?: number;
+  liftG?: number;
+  liftB?: number;
+  gammaR?: number;
+  gammaG?: number;
+  gammaB?: number;
+  gainR?: number;
+  gainG?: number;
+  gainB?: number;
 }
 
 export interface ClipAudioFx {
@@ -264,6 +308,11 @@ export interface CaptionWord {
 
 export interface ClipTextStyle {
   text: string;
+  subtitle?: string; // Secondary line / role / @handle for Title & Lower Third templates
+  titleTemplate?: TitleTemplateId; // When set, renders via Native Motion Graphics Title Engine
+  letterSpacing?: number; // Extra tracking in em (0..0.6)
+  motionInMs?: number; // Title entrance motion duration (ms)
+  motionOutMs?: number; // Title exit motion duration (ms)
   words?: CaptionWord[]; // Exact per-word Groq timestamps (timeline ms) for true karaoke sync
   fontFamily?: string; // Built-in or custom .TTF/.OTF family name
   fontFilePath?: string; // Local .TTF/.OTF file path for live FontFace + FFmpeg ASS fontsdir export
@@ -302,6 +351,9 @@ export interface TimelineClip {
   voiceEnhance: boolean;
   audioFx: ClipAudioFx;
   videoFx?: ClipVideoFx;
+  mask?: ClipMask;
+  chromaKey?: ClipChromaKey;
+  groupId?: string; // Linked clip group (Ctrl+G)
   animation?: ClipAnimation;
   transform: ClipTransform;
   color: ClipColor;
@@ -389,6 +441,7 @@ export interface ExportConfig {
   audioDuckMusic: boolean;
   useInOutRange?: boolean;
   aiEnhance?: ExportAiEnhanceId;
+  titleOverlayPaths?: Record<string, string>; // clipId -> lossless RGBA overlay .mov rendered from Canvas2D
 }
 
 export interface UpscaleCapabilities {
@@ -536,6 +589,26 @@ export const DEFAULT_AUDIO_FX: ClipAudioFx = {
   compressor: false,
 };
 
+export const DEFAULT_MASK: ClipMask = {
+  shape: 'none',
+  x: 0,
+  y: 0,
+  width: 0.65,
+  height: 0.65,
+  feather: 0.08,
+  rotation: 0,
+  invert: false,
+};
+
+export const DEFAULT_CHROMA_KEY: ClipChromaKey = {
+  enabled: false,
+  mode: 'chroma',
+  keyColor: '#00D146',
+  similarity: 0.28,
+  smoothness: 0.12,
+  spillSuppress: 0.55,
+};
+
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
@@ -569,6 +642,19 @@ export interface ShutDaCutBridge {
   startExport: (project: ProjectPayload, config: ExportConfig) => Promise<{ ok: boolean; outputPath?: string; error?: string }>;
   cancelExport: () => Promise<void>;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
+  beginTitleOverlayEncode?: (req: {
+    clipId: string;
+    width: number;
+    height: number;
+    fps: number;
+  }) => Promise<{ ok: boolean; sessionId?: string; filePath?: string; error?: string }>;
+  writeTitleOverlayFrame?: (req: {
+    sessionId: string;
+    rgba: Uint8Array;
+    repeat?: number;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  endTitleOverlayEncode?: (req: { sessionId: string }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  cleanupTitleOverlays?: (filePaths: string[]) => Promise<void>;
   revealInFolder: (filePath: string) => Promise<void>;
   getEffectsPackFolder: () => Promise<string>;
   chooseEffectsPackFolder: () => Promise<LocalEffectsScanResult>;

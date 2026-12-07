@@ -1,0 +1,141 @@
+import { hasAnyKeyframes } from '../../shared/keyframes';
+import { getTitleTemplate } from '../../shared/titles';
+import type { ExportConfig, ProjectPayload, TimelineClip } from '../../shared/types';
+import { ensureCustomFontLoaded } from './fontLoader';
+import { drawTitleClip } from './titleRenderer';
+
+/**
+ * Rasterizes all active Motion Graphic Title clips at full export resolution using the exact same
+ * Canvas2D engine as live preview, streaming lossless RGBA frames (with fast static-hold repeat!)
+ * into temporary FFmpeg utvideo .mkv overlays for 1:1 WYSIWYG export.
+ */
+export async function renderTitleOverlaysForExport(
+  payload: ProjectPayload,
+  cfg: ExportConfig,
+  onStatus: (message: string, percent: number) => void
+): Promise<{ titleOverlayPaths: Record<string, string>; createdFiles: string[] }> {
+  const bridge = window.shutdacut;
+  if (
+    !bridge?.beginTitleOverlayEncode ||
+    !bridge?.writeTitleOverlayFrame ||
+    !bridge?.endTitleOverlayEncode
+  ) {
+    return { titleOverlayPaths: {}, createdFiles: [] };
+  }
+
+  const trackMap = new Map(payload.tracks.map((t) => [t.id, t]));
+  const totalDurMs = Math.max(500, ...payload.clips.map((c) => c.timelineStartMs + c.durationMs));
+  const rangeStartMs = cfg.useInOutRange && payload.inPointMs !== null ? Math.max(0, payload.inPointMs) : 0;
+  const rangeEndMs =
+    cfg.useInOutRange && payload.outPointMs !== null && payload.outPointMs > (payload.inPointMs ?? 0)
+      ? Math.min(totalDurMs, payload.outPointMs)
+      : totalDurMs;
+
+  const titleClips: TimelineClip[] = payload.clips.filter((c) => {
+    if (c.disabled || c.kind !== 'text' || !c.textStyle?.titleTemplate) return false;
+    const trk = trackMap.get(c.trackId);
+    if (!trk || trk.hidden) return false;
+    return c.timelineStartMs < rangeEndMs && c.timelineStartMs + c.durationMs > rangeStartMs;
+  });
+
+  if (titleClips.length === 0) {
+    return { titleOverlayPaths: {}, createdFiles: [] };
+  }
+
+  // Ensure any custom local .TTF/.OTF fonts are loaded before rasterizing
+  for (const clip of titleClips) {
+    ensureCustomFontLoaded(clip.textStyle?.fontFamily, clip.textStyle?.fontFilePath);
+  }
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready;
+  }
+
+  const outW = cfg.width - (cfg.width % 2);
+  const outH = cfg.height - (cfg.height % 2);
+  const fps = Math.max(1, Math.round(cfg.fps || 30));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { titleOverlayPaths: {}, createdFiles: [] };
+
+  const titleOverlayPaths: Record<string, string> = {};
+  const createdFiles: string[] = [];
+
+  for (let i = 0; i < titleClips.length; i++) {
+    const clip = titleClips[i];
+    const st = clip.textStyle!;
+    const spec = getTitleTemplate(st.titleTemplate!);
+    const totalFrames = Math.max(1, Math.round((clip.durationMs / 1000) * fps));
+
+    onStatus(`Rendering Title ${i + 1}/${titleClips.length}: ${spec.name}…`, Math.min(5, 1 + Math.round(((i + 0.2) / titleClips.length) * 3)));
+
+    const started = await bridge.beginTitleOverlayEncode({
+      clipId: clip.id,
+      width: outW,
+      height: outH,
+      fps,
+    });
+    if (!started.ok || !started.sessionId) continue;
+
+    const motionInMs = st.motionInMs ?? spec.defaults.motionInMs;
+    const motionOutMs = st.motionOutMs ?? spec.defaults.motionOutMs;
+    const hasExtraIn = Boolean(clip.animation?.inType && clip.animation.inType !== 'none');
+    const hasExtraOut = Boolean(clip.animation?.outType && clip.animation.outType !== 'none');
+    const hasContinuousCombo = Boolean(clip.animation?.comboType && clip.animation.comboType !== 'none');
+    const isDynamicThroughout = Boolean(spec.continuousMotion || hasContinuousCombo || hasAnyKeyframes(clip));
+
+    const inEndMs = Math.max(motionInMs, hasExtraIn ? clip.animation?.inDurMs ?? 450 : 0) + 60;
+    const outStartMs = Math.max(
+      inEndMs,
+      clip.durationMs - Math.max(motionOutMs, hasExtraOut ? clip.animation?.outDurMs ?? 450 : 0) - 60
+    );
+
+    const holdStartFrame = Math.min(totalFrames, Math.ceil((inEndMs / 1000) * fps));
+    const holdEndFrame = Math.max(holdStartFrame, Math.floor((outStartMs / 1000) * fps));
+    const canOptimizeHold = !isDynamicThroughout && holdEndFrame - holdStartFrame >= 4;
+
+    const renderAndSendFrame = async (frameIdx: number, repeat = 1): Promise<boolean> => {
+      const localMs = (frameIdx / fps) * 1000;
+      ctx.clearRect(0, 0, outW, outH);
+      drawTitleClip(ctx, outW, outH, clip, clip.timelineStartMs + localMs);
+      const imgData = ctx.getImageData(0, 0, outW, outH);
+      const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+      const wRes = await bridge.writeTitleOverlayFrame!({
+        sessionId: started.sessionId!,
+        rgba,
+        repeat,
+      });
+      return wRes.ok;
+    };
+
+    let ok = true;
+    if (canOptimizeHold) {
+      // 1. Entrance animation frames
+      for (let f = 0; f < holdStartFrame && ok; f++) {
+        ok = await renderAndSendFrame(f, 1);
+      }
+      // 2. Single static hold frame repeated cleanly inside Electron main process!
+      if (ok && holdEndFrame > holdStartFrame) {
+        ok = await renderAndSendFrame(holdStartFrame, holdEndFrame - holdStartFrame);
+      }
+      // 3. Exit animation frames
+      for (let f = holdEndFrame; f < totalFrames && ok; f++) {
+        ok = await renderAndSendFrame(f, 1);
+      }
+    } else {
+      for (let f = 0; f < totalFrames && ok; f++) {
+        ok = await renderAndSendFrame(f, 1);
+      }
+    }
+
+    const finished = await bridge.endTitleOverlayEncode({ sessionId: started.sessionId });
+    if (ok && finished.ok && finished.filePath) {
+      titleOverlayPaths[clip.id] = finished.filePath;
+      createdFiles.push(finished.filePath);
+    }
+  }
+
+  return { titleOverlayPaths, createdFiles };
+}

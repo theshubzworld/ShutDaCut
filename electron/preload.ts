@@ -50,6 +50,10 @@ const api: ShutDaCutBridge = {
   startExport: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:start-export', project, config),
   cancelExport: () => ipcRenderer.invoke('sdc:cancel-export'),
+  beginTitleOverlayEncode: (req) => ipcRenderer.invoke('sdc:title-overlay-begin', req),
+  writeTitleOverlayFrame: (req) => ipcRenderer.invoke('sdc:title-overlay-frame', req),
+  endTitleOverlayEncode: (req) => ipcRenderer.invoke('sdc:title-overlay-end', req),
+  cleanupTitleOverlays: (filePaths) => ipcRenderer.invoke('sdc:title-overlay-cleanup', filePaths),
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, payload: ExportProgressEvent) => cb(payload);
     ipcRenderer.on('sdc:export-progress', handler);

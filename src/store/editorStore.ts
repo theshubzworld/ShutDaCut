@@ -7,9 +7,12 @@ import {
   shiftAndClampKeyframes,
   splitKeyframesAt,
 } from '../../shared/keyframes';
+import { buildTitleTextStyle, getTitleTemplate } from '../../shared/titles';
 import {
   DEFAULT_AUDIO_FX,
+  DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR,
+  DEFAULT_MASK,
   DEFAULT_TRANSFORM,
   type AspectRatioId,
   type BlendModeId,
@@ -17,16 +20,20 @@ import {
   type CaptionWord,
   type ClipAnimation,
   type ClipAudioFx,
+  type ClipChromaKey,
   type ClipColor,
   type ClipKeyframes,
+  type ClipMask,
   type ClipTextStyle,
   type ClipTransform,
   type ClipTransition,
   type ClipVideoFx,
   type GroqTranscribeWord,
+  type KeyframeEasing,
   type KeyframePoint,
   type KeyframeProperty,
   type MediaAsset,
+  type PasteAttributesOptions,
   type ProjectPayload,
   type SplitScreenPresetId,
   type SystemCapabilities,
@@ -36,6 +43,7 @@ import {
   type Track,
   type TrackType,
   type TranscriptWord,
+  type TitleTemplateId,
   type TransitionTypeId,
   type WorkspaceMode,
 } from '../../shared/types';
@@ -141,6 +149,8 @@ export interface CopiedClipAttributes {
   voiceEnhance: boolean;
   transitionIn?: ClipTransition;
   videoFx?: ClipVideoFx;
+  mask?: ClipMask;
+  chromaKey?: ClipChromaKey;
   animation?: ClipAnimation;
   textStyle?: Omit<ClipTextStyle, 'text' | 'words'>;
 }
@@ -296,6 +306,7 @@ interface EditorState {
   // History & feedback
   clipboardClips: TimelineClip[];
   copiedAttributes: CopiedClipAttributes | null;
+  pasteAttributesModalOpen: boolean;
   undoStack: HistorySnapshot[];
   redoStack: HistorySnapshot[];
   toasts: ToastItem[];
@@ -341,6 +352,9 @@ interface EditorState {
   removeAsset: (assetId: string) => void;
   addAssetToTimeline: (assetId: string, preferredTrackId?: string, atMs?: number) => void;
   addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number) => void;
+  addTitleClip: (templateId: TitleTemplateId, atMs?: number) => void;
+  addCustomTitleClip: (textStyle: ClipTextStyle, name: string, defaultX?: number, atMs?: number) => void;
+  applyTitleTemplateToSelected: (templateId: TitleTemplateId) => void;
   addAdjustmentLayer: (atMs?: number, durationMs?: number) => void;
   selectClip: (clipId: string | null, mode?: 'replace' | 'toggle' | 'range') => void;
   selectClipIds: (clipIds: string[], append?: boolean) => void;
@@ -373,6 +387,8 @@ interface EditorState {
   updateSelectedColor: (patch: Partial<ClipColor>) => void;
   updateSelectedAudioFx: (patch: Partial<ClipAudioFx>) => void;
   updateSelectedVideoFx: (patch: Partial<ClipVideoFx>) => void;
+  updateSelectedMask: (patch: Partial<ClipMask>) => void;
+  updateSelectedChromaKey: (patch: Partial<ClipChromaKey>) => void;
   updateSelectedAnimation: (patch: Partial<ClipAnimation>) => void;
   updateSelectedTextStyle: (patch: Partial<ClipTextStyle>) => void;
 
@@ -396,7 +412,14 @@ interface EditorState {
   cutSelectedClips: () => void;
   pasteClipsAtPlayhead: () => void;
   copyClipAttributes: () => void;
-  pasteClipAttributes: () => void;
+  setPasteAttributesModalOpen: (v: boolean) => void;
+  openPasteAttributesModal: () => void;
+  pasteClipAttributes: (options?: Partial<PasteAttributesOptions>) => void;
+  groupSelectedClips: () => void;
+  ungroupSelectedClips: () => void;
+  setClipKeyframeEasing: (clipId: string, easing: KeyframeEasing) => void;
+  moveClipKeyframesAtTime: (clipId: string, oldTimeMs: number, newTimeMs: number) => void;
+  smartReframeProject: (targetAspect: AspectRatioId, useBlurredBg?: boolean) => void;
   deleteClip: (clipId: string, ripple?: boolean) => void;
   deleteSelectedClips: (ripple?: boolean) => void;
   duplicateSelectedClip: () => void;
@@ -624,6 +647,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   clipboardClips: [],
   copiedAttributes: null,
+  pasteAttributesModalOpen: false,
   undoStack: [],
   redoStack: [],
   toasts: [],
@@ -983,6 +1007,145 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
+  addTitleClip: (templateId, atMs) => {
+    const s = get();
+    const spec = getTitleTemplate(templateId);
+    const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
+    const durationMs = spec.defaultDurationMs;
+
+    const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
+    let targetTrack = textTracksBottomUp.find(
+      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
+    );
+    let nextTracks = s.tracks;
+    if (!targetTrack) {
+      const created = createNextTrackOfType(s.tracks, 'text');
+      targetTrack = created.track;
+      nextTracks = created.tracks;
+    }
+
+    const newClip: TimelineClip = {
+      id: makeId('title'),
+      trackId: targetTrack.id,
+      assetId: null,
+      kind: 'text',
+      name: spec.name,
+      timelineStartMs: startMs,
+      durationMs,
+      sourceStartMs: 0,
+      sourceDurationMs: durationMs,
+      speed: 1,
+      volume: 1,
+      muted: true,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: { ...DEFAULT_TRANSFORM, x: spec.defaultX },
+      color: { ...DEFAULT_COLOR },
+      textStyle: buildTitleTextStyle(templateId),
+    };
+
+    set({
+      ...pushUndoSnapshot(s),
+      tracks: nextTracks,
+      clips: [...s.clips, newClip],
+      selectedClipId: newClip.id,
+      selectedClipIds: [newClip.id],
+      inspectorTab: 'text',
+    });
+    s.pushToast(`Added "${spec.name}" title on ${targetTrack.shortLabel}`, 'success');
+  },
+
+  addCustomTitleClip: (textStyle, name, defaultX = 0, atMs) => {
+    const s = get();
+    const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
+    const durationMs = 4200;
+    const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
+    let targetTrack = textTracksBottomUp.find(
+      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
+    );
+    let nextTracks = s.tracks;
+    if (!targetTrack) {
+      const created = createNextTrackOfType(s.tracks, 'text');
+      targetTrack = created.track;
+      nextTracks = created.tracks;
+    }
+    const newClip: TimelineClip = {
+      id: makeId('title'),
+      trackId: targetTrack.id,
+      assetId: null,
+      kind: 'text',
+      name: name.slice(0, 28) || 'My Title',
+      timelineStartMs: startMs,
+      durationMs,
+      sourceStartMs: 0,
+      sourceDurationMs: durationMs,
+      speed: 1,
+      volume: 1,
+      muted: true,
+      fadeInMs: 0,
+      fadeOutMs: 0,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: { ...DEFAULT_TRANSFORM, x: defaultX },
+      color: { ...DEFAULT_COLOR },
+      textStyle: structuredClone(textStyle),
+    };
+    set({
+      ...pushUndoSnapshot(s),
+      tracks: nextTracks,
+      clips: [...s.clips, newClip],
+      selectedClipId: newClip.id,
+      selectedClipIds: [newClip.id],
+      inspectorTab: 'text',
+    });
+    s.pushToast(`Added "${name}" on ${targetTrack.shortLabel}`, 'success');
+  },
+
+  applyTitleTemplateToSelected: (templateId) => {
+    const s = get();
+    const target =
+      s.clips.find((c) => c.id === s.selectedClipId && c.kind === 'text') ??
+      s.clips.find((c) => s.selectedClipIds.includes(c.id) && c.kind === 'text');
+    if (!target || !target.textStyle) return;
+
+    const spec = getTitleTemplate(templateId);
+    const prevSpec = target.textStyle.titleTemplate ? getTitleTemplate(target.textStyle.titleTemplate) : null;
+    // Preserve custom user-typed headline/subtitle when swapping templates
+    const keepText =
+      target.textStyle.text && (!prevSpec || target.textStyle.text !== prevSpec.defaults.text)
+        ? target.textStyle.text
+        : spec.defaults.text;
+    const keepSubtitle =
+      target.textStyle.subtitle && (!prevSpec || target.textStyle.subtitle !== prevSpec.defaults.subtitle)
+        ? target.textStyle.subtitle
+        : spec.defaults.subtitle;
+
+    const nextStyle = buildTitleTextStyle(templateId, {
+      text: keepText,
+      subtitle: keepSubtitle,
+      fontFamily: target.textStyle.fontFamily || spec.defaults.fontFamily,
+      fontFilePath: target.textStyle.fontFilePath,
+    });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) =>
+        c.id === target.id
+          ? {
+              ...c,
+              name: keepText.slice(0, 28) || spec.name,
+              transform: { ...c.transform, x: spec.defaultX },
+              textStyle: nextStyle,
+            }
+          : c
+      ),
+      inspectorTab: 'text',
+    });
+    s.pushToast(`Switched title style to "${spec.name}"`, 'success');
+  },
+
   selectClip: (clipId, mode = 'replace') =>
     set((s) => {
       if (!clipId) return { selectedClipId: null, selectedClipIds: [] };
@@ -1030,7 +1193,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           nextPrimary = clipId;
         }
       } else {
-        nextIds = [clipId];
+        // Auto-select linked group members when clicking a grouped clip!
+        if (target.groupId) {
+          const groupMembers = s.clips
+            .filter((c) => c.groupId === target.groupId && !lockedTrackIds.has(c.trackId))
+            .map((c) => c.id);
+          nextIds = groupMembers.length > 0 ? groupMembers : [clipId];
+        } else {
+          nextIds = [clipId];
+        }
         nextPrimary = clipId;
       }
 
@@ -1477,6 +1648,32 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
+  updateSelectedMask: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment')
+            ? { ...c, mask: { ...DEFAULT_MASK, ...(c.mask || {}), ...patch } }
+            : c
+        ),
+      };
+    }),
+
+  updateSelectedChromaKey: (patch) =>
+    set((s) => {
+      const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+      if (targetIds.size === 0) return s;
+      return {
+        clips: s.clips.map((c) =>
+          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image')
+            ? { ...c, chromaKey: { ...DEFAULT_CHROMA_KEY, ...(c.chromaKey || {}), ...patch } }
+            : c
+        ),
+      };
+    }),
+
   updateSelectedAnimation: (patch) =>
     set((s) => {
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
@@ -1594,7 +1791,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           timelineStartMs: t,
           durationMs: rightDur,
           sourceStartMs:
-            c.kind === 'image' || c.kind === 'text'
+            c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
               ? 0
               : Math.round(c.sourceStartMs + leftDur * c.speed),
           keyframes: splitKfs.right,
@@ -1644,7 +1841,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ...c,
           durationMs: nextDur,
           sourceStartMs:
-            c.kind === 'image' || c.kind === 'text'
+            c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
               ? 0
               : Math.round(c.sourceStartMs + removed * c.speed),
           keyframes: shiftAndClampKeyframes(c, removed, nextDur),
@@ -2125,8 +2322,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         if (insideClip) {
           const leftDur = t - c.timelineStartMs;
           const rightDur = c.durationMs - leftDur;
+          const splitKfs = splitKeyframesAt(c, leftDur);
           nextClips.push(
-            { ...c, durationMs: leftDur },
+            { ...c, durationMs: leftDur, keyframes: splitKfs.left },
             freezeClip,
             {
               ...structuredClone(c),
@@ -2134,9 +2332,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               timelineStartMs: t + freezeDur,
               durationMs: rightDur,
               sourceStartMs:
-                c.kind === 'image' || c.kind === 'text'
+                c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
                   ? 0
                   : Math.round(c.sourceStartMs + leftDur * c.speed),
+              keyframes: splitKfs.right,
+              transitionIn: undefined,
             }
           );
         } else {
@@ -2210,6 +2410,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const workingClips = [...s.clips];
     const pasted: TimelineClip[] = [];
 
+    const pastedGroupMap = new Map<string, string>();
     for (const src of s.clipboardClips) {
       const targetStart = Math.max(0, Math.round(pasteAt + (src.timelineStartMs - baseStart)));
       const needType: TrackType =
@@ -2233,11 +2434,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         }
       }
 
+      let remappedGroupId: string | undefined;
+      if (src.groupId) {
+        remappedGroupId = pastedGroupMap.get(src.groupId);
+        if (!remappedGroupId) {
+          remappedGroupId = makeId('grp');
+          pastedGroupMap.set(src.groupId, remappedGroupId);
+        }
+      }
+
       const clone: TimelineClip = {
         ...structuredClone(src),
         id: makeId('clip'),
         trackId: chosenTrackId,
         timelineStartMs: targetStart,
+        groupId: remappedGroupId,
       };
       workingClips.push(clone);
       pasted.push(clone);
@@ -2278,6 +2489,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         voiceEnhance: src.voiceEnhance,
         transitionIn: src.transitionIn ? structuredClone(src.transitionIn) : undefined,
         videoFx: src.videoFx ? structuredClone(src.videoFx) : undefined,
+        mask: src.mask ? structuredClone(src.mask) : undefined,
+        chromaKey: src.chromaKey ? structuredClone(src.chromaKey) : undefined,
         animation: src.animation ? structuredClone(src.animation) : undefined,
         textStyle: textStyleAttr,
       },
@@ -2285,7 +2498,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     s.pushToast(`Copied attributes from "${src.name}"`, 'success');
   },
 
-  pasteClipAttributes: () => {
+  setPasteAttributesModalOpen: (pasteAttributesModalOpen) => set({ pasteAttributesModalOpen }),
+
+  openPasteAttributesModal: () => {
+    const s = get();
+    if (!s.copiedAttributes) {
+      s.pushToast('Copy attributes from a clip first (Ctrl+Shift+C)', 'info');
+      return;
+    }
+    const ids = s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [];
+    if (ids.length === 0) {
+      s.pushToast('Select one or more target clips first', 'info');
+      return;
+    }
+    set({ pasteAttributesModalOpen: true });
+  },
+
+  pasteClipAttributes: (options) => {
     const s = get();
     const attrs = s.copiedAttributes;
     if (!attrs) {
@@ -2297,26 +2526,43 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.pushToast('Select one or more target clips to paste attributes', 'info');
       return;
     }
+    const opts: PasteAttributesOptions = {
+      transform: options?.transform ?? true,
+      color: options?.color ?? true,
+      videoFx: options?.videoFx ?? true,
+      animation: options?.animation ?? true,
+      audioFx: options?.audioFx ?? true,
+      mask: options?.mask ?? true,
+      chromaKey: options?.chromaKey ?? true,
+      textStyle: options?.textStyle ?? true,
+    };
     set({
       ...pushUndoSnapshot(s),
+      pasteAttributesModalOpen: false,
       clips: s.clips.map((c) => {
         if (!ids.has(c.id)) return c;
         const next: TimelineClip = { ...c };
-        if (c.kind === 'video' || c.kind === 'image') {
-          next.transform = structuredClone(attrs.transform);
-          next.color = structuredClone(attrs.color);
-          next.transitionIn = attrs.transitionIn ? structuredClone(attrs.transitionIn) : undefined;
-          next.videoFx = attrs.videoFx ? structuredClone(attrs.videoFx) : undefined;
-          next.animation = attrs.animation ? structuredClone(attrs.animation) : undefined;
+        if (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment') {
+          if (opts.transform && c.kind !== 'adjustment') next.transform = structuredClone(attrs.transform);
+          if (opts.color) next.color = structuredClone(attrs.color);
+          if (opts.videoFx) next.videoFx = attrs.videoFx ? structuredClone(attrs.videoFx) : undefined;
+          if (opts.mask) next.mask = attrs.mask ? structuredClone(attrs.mask) : undefined;
+          if (opts.chromaKey && c.kind !== 'adjustment') {
+            next.chromaKey = attrs.chromaKey ? structuredClone(attrs.chromaKey) : undefined;
+          }
+          if (opts.animation && c.kind !== 'adjustment') {
+            next.transitionIn = attrs.transitionIn ? structuredClone(attrs.transitionIn) : undefined;
+            next.animation = attrs.animation ? structuredClone(attrs.animation) : undefined;
+          }
         }
-        if (c.kind === 'video' || c.kind === 'audio') {
+        if ((c.kind === 'video' || c.kind === 'audio') && opts.audioFx) {
           next.audioFx = structuredClone(attrs.audioFx);
           next.volume = attrs.volume;
           next.fadeInMs = attrs.fadeInMs;
           next.fadeOutMs = attrs.fadeOutMs;
           next.voiceEnhance = attrs.voiceEnhance;
         }
-        if (c.kind === 'text' && c.textStyle && attrs.textStyle) {
+        if (c.kind === 'text' && c.textStyle && attrs.textStyle && opts.textStyle) {
           next.textStyle = {
             ...c.textStyle,
             ...structuredClone(attrs.textStyle),
@@ -2326,6 +2572,126 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
     });
     s.pushToast(`Pasted attributes onto ${ids.size} clip${ids.size > 1 ? 's' : ''}`, 'success');
+  },
+
+  groupSelectedClips: () => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    if (ids.size < 2) {
+      s.pushToast('Select 2 or more clips to group (Ctrl+G)', 'info');
+      return;
+    }
+    const gid = makeId('grp');
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => (ids.has(c.id) ? { ...c, groupId: gid } : c)),
+    });
+    s.pushToast(`Grouped ${ids.size} clips together`, 'success');
+  },
+
+  ungroupSelectedClips: () => {
+    const s = get();
+    const ids = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
+    if (ids.size === 0) return;
+    const targetGroups = new Set<string>();
+    for (const c of s.clips) {
+      if (ids.has(c.id) && c.groupId) targetGroups.add(c.groupId);
+    }
+    if (targetGroups.size === 0) {
+      s.pushToast('Selected clips are not in a group', 'info');
+      return;
+    }
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => (c.groupId && targetGroups.has(c.groupId) ? { ...c, groupId: undefined } : c)),
+    });
+    s.pushToast('Ungrouped clips', 'info');
+  },
+
+  setClipKeyframeEasing: (clipId, easing) => {
+    const s = get();
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (c.id !== clipId || !c.keyframes) return c;
+        const nextKf: ClipKeyframes = {};
+        for (const [k, pts] of Object.entries(c.keyframes)) {
+          if (pts) {
+            nextKf[k as KeyframeProperty] = pts.map((p) => ({ ...p, easing }));
+          }
+        }
+        return { ...c, keyframes: nextKf };
+      }),
+    });
+  },
+
+  moveClipKeyframesAtTime: (clipId, oldTimeMs, newTimeMs) => {
+    set((s) => ({
+      clips: s.clips.map((c) => {
+        if (c.id !== clipId || !c.keyframes) return c;
+        const clampedNew = Math.max(0, Math.min(c.durationMs, Math.round(newTimeMs)));
+        const nextKf: ClipKeyframes = {};
+        for (const [k, pts] of Object.entries(c.keyframes)) {
+          if (!pts) continue;
+          const updated = pts
+            .map((p) => (Math.abs(p.timeMs - oldTimeMs) <= 45 ? { ...p, timeMs: clampedNew } : p))
+            .sort((a, b) => a.timeMs - b.timeMs);
+          nextKf[k as KeyframeProperty] = updated;
+        }
+        return { ...c, keyframes: nextKf };
+      }),
+    }));
+  },
+
+  smartReframeProject: (targetAspect, useBlurredBg = false) => {
+    const s = get();
+    const isVerticalTarget = targetAspect === '9:16' || targetAspect === '4:5';
+    const targetDims =
+      targetAspect === '9:16'
+        ? { w: 1080, h: 1920 }
+        : targetAspect === '16:9'
+          ? { w: 1920, h: 1080 }
+          : targetAspect === '1:1'
+            ? { w: 1080, h: 1080 }
+            : { w: 1080, h: 1350 };
+
+    set({
+      ...pushUndoSnapshot(s),
+      aspectRatio: targetAspect,
+      nativeWidth: targetDims.w,
+      nativeHeight: targetDims.h,
+      clips: s.clips.map((c) => {
+        if (c.kind === 'video' || c.kind === 'image') {
+          if (useBlurredBg && isVerticalTarget) {
+            return {
+              ...c,
+              transform: { ...c.transform, fit: 'contain', x: 0, y: 0, scale: 1 },
+              videoFx: { ...(c.videoFx || {}), blurBg: true, blurBgStrength: 0.7 },
+            };
+          }
+          return {
+            ...c,
+            transform: { ...c.transform, fit: 'cover', x: 0, y: 0, scale: Math.max(1, c.transform.scale) },
+            videoFx: c.videoFx ? { ...c.videoFx, blurBg: false } : undefined,
+          };
+        }
+        if (c.kind === 'text' && c.textStyle) {
+          return {
+            ...c,
+            transform: { ...c.transform, x: isVerticalTarget ? Math.max(-0.35, Math.min(0.35, c.transform.x)) : c.transform.x },
+            textStyle: {
+              ...c.textStyle,
+              yPos: isVerticalTarget && c.textStyle.yPos > 0.8 ? 0.76 : c.textStyle.yPos,
+            },
+          };
+        }
+        return c;
+      }),
+    });
+    s.pushToast(
+      `Smart Reframed timeline to ${targetAspect}${useBlurredBg && isVerticalTarget ? ' (with Blurred BG)' : ''}`,
+      'success'
+    );
   },
 
   deleteClip: (clipId, ripple) => {
@@ -2395,11 +2761,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const maxEnd = Math.max(...sources.map((c) => c.timelineStartMs + c.durationMs));
     const offset = Math.max(200, maxEnd - minStart);
 
-    const clones: TimelineClip[] = sources.map((src) => ({
-      ...structuredClone(src),
-      id: makeId('clip'),
-      timelineStartMs: src.timelineStartMs + offset,
-    }));
+    const dupGroupMap = new Map<string, string>();
+    const clones: TimelineClip[] = sources.map((src) => {
+      let remappedGroupId: string | undefined;
+      if (src.groupId) {
+        remappedGroupId = dupGroupMap.get(src.groupId);
+        if (!remappedGroupId) {
+          remappedGroupId = makeId('grp');
+          dupGroupMap.set(src.groupId, remappedGroupId);
+        }
+      }
+      return {
+        ...structuredClone(src),
+        id: makeId('clip'),
+        timelineStartMs: src.timelineStartMs + offset,
+        groupId: remappedGroupId,
+      };
+    });
     const cloneIds = clones.map((c) => c.id);
 
     set({
@@ -3481,12 +3859,42 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     try {
       const parsed = JSON.parse(json) as Partial<ProjectPayload>;
       if (!parsed || !Array.isArray(parsed.clips) || !Array.isArray(parsed.tracks)) return false;
+      const loadedAspect: AspectRatioId = parsed.aspectRatio || '9:16';
+      const fallbackDims =
+        loadedAspect === '16:9'
+          ? { w: 1920, h: 1080 }
+          : loadedAspect === '1:1'
+            ? { w: 1080, h: 1080 }
+            : loadedAspect === '4:5'
+              ? { w: 1080, h: 1350 }
+              : { w: 1080, h: 1920 };
+      const firstVisual = (parsed.assets || []).find(
+        (a) => (a.kind === 'video' || a.kind === 'image') && a.width > 0 && a.height > 0
+      );
+      let loadedNativeW = fallbackDims.w;
+      let loadedNativeH = fallbackDims.h;
+      if (firstVisual) {
+        const assetIsWide = firstVisual.width >= firstVisual.height;
+        const projIsWide = loadedAspect === '16:9';
+        const projIsSquare = loadedAspect === '1:1';
+        if (
+          (projIsWide && assetIsWide) ||
+          (!projIsWide && !projIsSquare && !assetIsWide) ||
+          (projIsSquare && Math.abs(firstVisual.width - firstVisual.height) <= 16)
+        ) {
+          loadedNativeW = firstVisual.width;
+          loadedNativeH = firstVisual.height;
+        }
+      }
       setPlayheadClock(0);
       set({
         projectName: parsed.name || 'Imported Project',
-        aspectRatio: parsed.aspectRatio || '9:16',
+        aspectRatio: loadedAspect,
+        nativeWidth: loadedNativeW,
+        nativeHeight: loadedNativeH,
         fps: parsed.fps || 30,
         bgColor: parsed.bgColor || '#08090B',
+        pasteAttributesModalOpen: false,
         assets: (parsed.assets || []).map((a) => ({
           ...a,
           filmstripDataUrls: a.filmstripDataUrls || (a.thumbnailDataUrl ? [a.thumbnailDataUrl] : []),

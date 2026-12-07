@@ -35,6 +35,7 @@ import {
   type CaptionPresetId,
   type TimelineClip,
 } from '../../shared/types';
+import { TITLE_TEMPLATES } from '../../shared/titles';
 import { renderCompositeFrame, type ClipOverlayRect } from '../engine/compositor';
 import { getHoverPreview, subscribeHoverPreview } from '../engine/hoverPreview';
 import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/playheadClock';
@@ -148,7 +149,9 @@ export const PreviewStage: React.FC = () => {
   const togglePlay = useEditorStore((s) => s.togglePlay);
   const updateClipTransform = useEditorStore((s) => s.updateClipTransform);
   const updateSelectedTransform = useEditorStore((s) => s.updateSelectedTransform);
+  const updateClipTextStyle = useEditorStore((s) => s.updateClipTextStyle);
   const updateSelectedTextStyle = useEditorStore((s) => s.updateSelectedTextStyle);
+  const applyTitleTemplateToSelected = useEditorStore((s) => s.applyTitleTemplateToSelected);
   const deleteSelectedClips = useEditorStore((s) => s.deleteSelectedClips);
   const duplicateSelectedClip = useEditorStore((s) => s.duplicateSelectedClip);
   const commitHistorySnapshot = useEditorStore((s) => s.commitHistorySnapshot);
@@ -182,6 +185,13 @@ export const PreviewStage: React.FC = () => {
   const [selectedRect, setSelectedRect] = useState<ClipOverlayRect | null>(null);
   const [masterMuted, setMasterMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [inlineEditClipId, setInlineEditClipId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (inlineEditClipId && inlineEditClipId !== selectedClipId) {
+      setInlineEditClipId(null);
+    }
+  }, [selectedClipId, inlineEditClipId]);
 
   const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
   const totalDurationMs = clips.reduce((m, c) => Math.max(m, c.timelineStartMs + c.durationMs), 0);
@@ -1408,6 +1418,7 @@ export const PreviewStage: React.FC = () => {
           style={{ width: finalW, height: finalH }}
         >
           <canvas
+            id="shutdacut-monitor-canvas"
             ref={canvasRef}
             width={canvasW}
             height={canvasH}
@@ -1445,10 +1456,16 @@ export const PreviewStage: React.FC = () => {
             </>
           )}
 
-          {/* Direct On-Canvas Bounding Box + Corner Scale Handles + Inline Caption Toolbar */}
+          {/* Direct On-Canvas Bounding Box + Corner Scale Handles + Inline Caption/Title Toolbar */}
           {selectedClip && selectedRect && selectedClip.kind !== 'audio' && !isPlaying && (
             <div
               onPointerDown={startMoveOverlay}
+              onDoubleClick={(e) => {
+                if (selectedClip.kind === 'text' && selectedClip.textStyle) {
+                  e.stopPropagation();
+                  setInlineEditClipId(selectedClip.id);
+                }
+              }}
               className="absolute border border-signal-400/90 pointer-events-auto cursor-move z-10"
               style={{
                 left: `${(selectedRect.cx - selectedRect.w / 2) * 100}%`,
@@ -1538,16 +1555,35 @@ export const PreviewStage: React.FC = () => {
                   </button>
                   <button
                     onClick={() => {
-                      const nextPreset =
-                        CAPTION_CYCLE[
-                          (CAPTION_CYCLE.indexOf(selectedClip.textStyle!.preset) + 1) % CAPTION_CYCLE.length
-                        ];
-                      updateSelectedTextStyle(getCaptionStyleLook(nextPreset));
+                      if (selectedClip.textStyle?.titleTemplate) {
+                        const idx = TITLE_TEMPLATES.findIndex(
+                          (t) => t.id === selectedClip.textStyle!.titleTemplate
+                        );
+                        const next = TITLE_TEMPLATES[(idx + 1) % TITLE_TEMPLATES.length];
+                        applyTitleTemplateToSelected(next.id);
+                      } else {
+                        const nextPreset =
+                          CAPTION_CYCLE[
+                            (CAPTION_CYCLE.indexOf(selectedClip.textStyle!.preset) + 1) % CAPTION_CYCLE.length
+                          ];
+                        updateSelectedTextStyle(getCaptionStyleLook(nextPreset));
+                      }
                     }}
                     className="p-1 rounded text-white/80 hover:text-signal-400 hover:bg-white/10"
-                    title="Cycle Caption Style"
+                    title={selectedClip.textStyle.titleTemplate ? 'Cycle Next Title Template' : 'Cycle Caption Style'}
                   >
                     <Type className="w-3 h-3" />
+                  </button>
+                  <button
+                    onClick={() => setInlineEditClipId((cur) => (cur === selectedClip.id ? null : selectedClip.id))}
+                    className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${
+                      inlineEditClipId === selectedClip.id
+                        ? 'bg-signal-500 text-[#0C0D0F]'
+                        : 'text-white/85 hover:bg-white/10'
+                    }`}
+                    title="Quick-edit text directly on canvas (or double-click box)"
+                  >
+                    Edit
                   </button>
                   <button
                     onClick={duplicateSelectedClip}
@@ -1565,6 +1601,48 @@ export const PreviewStage: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              {/* Floating Direct On-Canvas Quick Text Editor Popover */}
+              {selectedClip.kind === 'text' &&
+                selectedClip.textStyle &&
+                inlineEditClipId === selectedClip.id && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setInlineEditClipId(null);
+                    }}
+                    className="absolute left-1/2 -translate-x-1/2 top-full mt-2 w-64 p-2 rounded-md bg-[#111317]/95 border border-signal-500/60 shadow-2xl z-30 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[9.5px] font-bold uppercase tracking-wider text-signal-400">
+                      <span>{selectedClip.textStyle.titleTemplate ? 'Edit Motion Title' : 'Edit Caption'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setInlineEditClipId(null)}
+                        className="text-white/70 hover:text-white text-[10px] font-semibold"
+                      >
+                        Done
+                      </button>
+                    </div>
+                    <textarea
+                      autoFocus
+                      rows={2}
+                      value={selectedClip.textStyle.text}
+                      onChange={(e) => updateClipTextStyle(selectedClip.id, { text: e.target.value })}
+                      className="w-full rounded bg-black/60 border border-white/15 focus:border-signal-500 px-2 py-1 text-xs text-white outline-none resize-none"
+                      placeholder="Headline text…"
+                    />
+                    {selectedClip.textStyle.titleTemplate && (
+                      <input
+                        type="text"
+                        value={selectedClip.textStyle.subtitle ?? ''}
+                        onChange={(e) => updateClipTextStyle(selectedClip.id, { subtitle: e.target.value })}
+                        className="w-full h-7 rounded bg-black/60 border border-white/15 focus:border-signal-500 px-2 text-xs text-white outline-none"
+                        placeholder="Subtitle / role / @handle…"
+                      />
+                    )}
+                  </div>
+                )}
             </div>
           )}
 

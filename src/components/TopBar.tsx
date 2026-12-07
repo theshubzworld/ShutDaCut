@@ -517,10 +517,11 @@ export const TopBar: React.FC = () => {
 
         <button
           onClick={() => setHelpModalOpen(true)}
-          className="p-1.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors"
-          title="How to Use & Feature Guide (?)"
+          className="h-7 px-2 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors flex items-center gap-1.5 text-[11px] font-medium"
+          title="How to Use, Studio Workflows & Shortcuts (?)"
         >
           <HelpCircle className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Guide</span>
         </button>
 
         <div

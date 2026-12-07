@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Scissors,
   Sparkles,
+  Star,
   Trash2,
 } from 'lucide-react';
 import {
@@ -34,9 +35,12 @@ import {
   hasAnyKeyframes,
 } from '../../shared/keyframes';
 import { SPEED_CURVE_PRESETS } from '../../shared/speedCurves';
+import { getTitleTemplate, TITLE_TEMPLATES } from '../../shared/titles';
 import {
   DEFAULT_AUDIO_FX,
+  DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR,
+  DEFAULT_MASK,
   DEFAULT_TRANSFORM,
   type AiUpscaleProgressEvent,
   type AiUpscaleTask,
@@ -44,11 +48,14 @@ import {
   type CaptionPresetId,
   type ColorLookId,
   type GradientOverlayId,
+  type KeyframeEasing,
   type KeyframeProperty,
   type LocalFontItem,
+  type MaskShapeId,
   type MediaAsset,
   type NgxInstallProgressEvent,
   type TimelineClip,
+  type TitleTemplateId,
   type TransitionTypeId,
   type UpscaleCapabilities,
   type VoiceChangerId,
@@ -59,7 +66,16 @@ import {
   computeColorMatchPatch,
 } from '../engine/colorMatch';
 import { clearHoverPreview, scheduleHoverPreview } from '../engine/hoverPreview';
+import {
+  deleteCustomLookPreset,
+  loadSavedLookPresets,
+  saveCustomLookPreset,
+  saveCustomTitlePreset,
+  subscribeCustomPresets,
+  type SavedLookPreset,
+} from '../engine/customPresets';
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
+import { ColorScopesPanel } from './ColorScopesPanel';
 import { detectSilenceRanges } from '../engine/silenceCut';
 import {
   CAPTION_PRESETS,
@@ -259,6 +275,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     updateSelectedColor,
     updateSelectedAudioFx,
     updateSelectedVideoFx,
+    updateSelectedMask,
+    updateSelectedChromaKey,
     updateSelectedAnimation,
     updateClipTextStyle,
     updateSelectedTextStyle,
@@ -267,6 +285,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     placeEnhancedClipOnCompareTrack,
     revertClipToOriginalAsset,
     addTextClip,
+    applyTitleTemplateToSelected,
     addAdjustmentLayer,
     detectBeatsOnClip,
     commitHistorySnapshot,
@@ -276,6 +295,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     toggleKeyframeAtPlayhead,
     clearAllClipKeyframes,
     jumpToAdjacentKeyframe,
+    setClipKeyframeEasing,
+    smartReframeProject,
     setSelectedClipsDuration,
     autoFitAudioClipToTimeline,
     applyCubeLutToSelected,
@@ -297,7 +318,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [animTab, setAnimTab] = useState<'in' | 'out' | 'combo'>('in');
   const [stabilizing, setStabilizing] = useState(false);
   const [detectingBeats, setDetectingBeats] = useState(false);
+  const [savedLooks, setSavedLooks] = useState<SavedLookPreset[]>(() => loadSavedLookPresets());
   const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    return subscribeCustomPresets(() => {
+      setSavedLooks(loadSavedLookPresets());
+    });
+  }, []);
 
   useEffect(() => {
     if (inspectorTab !== 'text' || !window.shutdacut) return;
@@ -540,8 +568,41 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
           </div>
         </div>
       ) : (
-        <div className="px-3 py-2.5 border-b border-[var(--hairline)] text-[11px] text-[#636976]">
-          Select one or more clips (Ctrl/Shift+Click or drag box) to inspect &amp; batch edit.
+        <div className="px-3 py-2.5 border-b border-[var(--hairline)] space-y-2">
+          <div className="text-[11px] text-[#636976]">
+            Select one or more clips (Ctrl/Shift+Click or drag box) to inspect &amp; batch edit.
+          </div>
+          <div className="pt-1.5 border-t border-[var(--hairline)] space-y-1.5">
+            <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#9AA0AC]">
+              1-Click Smart Reframe
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => smartReframeProject('9:16', false)}
+                className="h-6 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[9.5px] font-semibold text-[#F1F3F5]"
+                title="Convert timeline to 9:16 Reels / Shorts (fill crop)"
+              >
+                9:16 Crop
+              </button>
+              <button
+                type="button"
+                onClick={() => smartReframeProject('9:16', true)}
+                className="h-6 rounded bg-carbon-900 hover:bg-carbon-750 border border-signal-500/50 text-[9.5px] font-semibold text-signal-400"
+                title="Convert 16:9 timeline to 9:16 with blurred video background"
+              >
+                9:16 Blur BG
+              </button>
+              <button
+                type="button"
+                onClick={() => smartReframeProject('16:9', false)}
+                className="h-6 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[9.5px] font-semibold text-[#F1F3F5]"
+                title="Reframe timeline to 16:9 YouTube Widescreen"
+              >
+                16:9 Wide
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -834,6 +895,299 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onChange={(cropRight) => updateSelectedTransform({ cropRight })}
                   />
                 </Accordion>
+
+                {/* Keyframe Easing Curve Selector (visible whenever clip has keyframes!) */}
+                {hasAnyKeyframes(visualClip) && (
+                  <Accordion title="Keyframe Motion Curve" defaultOpen={true}>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: 'linear', label: 'Linear' },
+                          { id: 'easeInOut', label: 'Smooth' },
+                          { id: 'easeIn', label: 'In' },
+                          { id: 'easeOut', label: 'Out' },
+                          { id: 'bounce', label: 'Bounce' },
+                        ] as Array<{ id: KeyframeEasing; label: string }>
+                      ).map((eItem) => {
+                        const firstKf = Object.values(visualClip.keyframes || {}).find((a) => a && a.length > 0)?.[0];
+                        const curEase = firstKf?.easing || 'easeInOut';
+                        return (
+                          <button
+                            key={eItem.id}
+                            type="button"
+                            onClick={() => setClipKeyframeEasing(visualClip.id, eItem.id)}
+                            className={`h-6 rounded text-[9.5px] font-semibold border transition-colors ${
+                              curEase === eItem.id
+                                ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
+                                : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                            }`}
+                          >
+                            {eItem.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[9.5px] text-[#636976]">
+                      Drag amber ◆ diamonds directly on the timeline clip to re-time keyframes.
+                    </p>
+                  </Accordion>
+                )}
+
+                {/* Feathered Masks (Circle / Rectangle / Linear + Invert + Feather) */}
+                <Accordion
+                  title="Feathered Mask"
+                  defaultOpen={false}
+                  rightSlot={
+                    visualClip.mask && visualClip.mask.shape !== 'none' ? (
+                      <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold uppercase">
+                        {visualClip.mask.shape}
+                      </span>
+                    ) : null
+                  }
+                >
+                  {(() => {
+                    const mk = { ...DEFAULT_MASK, ...(visualClip.mask || {}) };
+                    return (
+                      <>
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              { id: 'none', label: 'None' },
+                              { id: 'circle', label: 'Circle' },
+                              { id: 'rectangle', label: 'Rect' },
+                              { id: 'linear', label: 'Linear' },
+                            ] as Array<{ id: MaskShapeId; label: string }>
+                          ).map((sh) => (
+                            <button
+                              key={sh.id}
+                              type="button"
+                              onClick={() => {
+                                commitHistorySnapshot();
+                                updateSelectedMask({ shape: sh.id });
+                              }}
+                              className={`h-6 rounded text-[10px] font-semibold border transition-colors ${
+                                mk.shape === sh.id
+                                  ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
+                                  : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                              }`}
+                            >
+                              {sh.label}
+                            </button>
+                          ))}
+                        </div>
+                        {mk.shape !== 'none' && (
+                          <>
+                            <ProSliderRow
+                              label="Center X"
+                              value={mk.x}
+                              min={-0.5}
+                              max={0.5}
+                              step={0.01}
+                              display={`${Math.round(mk.x * 100)}%`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(x) => updateSelectedMask({ x })}
+                            />
+                            <ProSliderRow
+                              label="Center Y"
+                              value={mk.y}
+                              min={-0.5}
+                              max={0.5}
+                              step={0.01}
+                              display={`${Math.round(mk.y * 100)}%`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(y) => updateSelectedMask({ y })}
+                            />
+                            {mk.shape !== 'linear' && (
+                              <>
+                                <ProSliderRow
+                                  label="Width"
+                                  value={mk.width}
+                                  min={0.1}
+                                  max={1.25}
+                                  step={0.01}
+                                  display={`${Math.round(mk.width * 100)}%`}
+                                  onStart={commitHistorySnapshot}
+                                  onChange={(width) => updateSelectedMask({ width })}
+                                />
+                                <ProSliderRow
+                                  label="Height"
+                                  value={mk.height}
+                                  min={0.1}
+                                  max={1.25}
+                                  step={0.01}
+                                  display={`${Math.round(mk.height * 100)}%`}
+                                  onStart={commitHistorySnapshot}
+                                  onChange={(height) => updateSelectedMask({ height })}
+                                />
+                              </>
+                            )}
+                            <ProSliderRow
+                              label="Feather"
+                              value={mk.feather}
+                              min={0}
+                              max={0.4}
+                              step={0.01}
+                              display={`${Math.round(mk.feather * 250)}%`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(feather) => updateSelectedMask({ feather })}
+                            />
+                            <ProSliderRow
+                              label="Rotation"
+                              value={mk.rotation}
+                              min={-180}
+                              max={180}
+                              step={1}
+                              display={`${Math.round(mk.rotation)}°`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(rotation) => updateSelectedMask({ rotation })}
+                            />
+                            <div className="flex items-center justify-between pt-0.5">
+                              <span className="text-[11px] text-[#9AA0AC]">Invert Mask</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  commitHistorySnapshot();
+                                  updateSelectedMask({ invert: !mk.invert });
+                                }}
+                                className={`pro-switch ${mk.invert ? 'is-on' : ''}`}
+                              >
+                                <span className="pro-switch-thumb" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </>
+                    );
+                  })()}
+                </Accordion>
+
+                {/* Chroma Key (Green/Blue Screen) & Luma Key (Remove Black/White BG) */}
+                {visualClip.kind !== 'adjustment' && (
+                  <Accordion
+                    title="Chroma & Luma Key"
+                    defaultOpen={false}
+                    rightSlot={
+                      visualClip.chromaKey?.enabled ? (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 text-[9px] font-mono font-bold">
+                          KEYED
+                        </span>
+                      ) : null
+                    }
+                  >
+                    {(() => {
+                      const ck = { ...DEFAULT_CHROMA_KEY, ...(visualClip.chromaKey || {}) };
+                      return (
+                        <>
+                          <div className="flex items-center justify-between">
+                            <div>
+                              <div className="text-[11px] font-medium text-[#F1F3F5]">Enable Keying</div>
+                              <div className="text-[9.5px] text-[#636976]">WebGL2 GPU live + 1:1 FFmpeg export</div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                commitHistorySnapshot();
+                                updateSelectedChromaKey({ enabled: !ck.enabled });
+                              }}
+                              className={`pro-switch ${ck.enabled ? 'is-on' : ''}`}
+                            >
+                              <span className="pro-switch-thumb" />
+                            </button>
+                          </div>
+                          {ck.enabled && (
+                            <>
+                              <div className="grid grid-cols-3 gap-1">
+                                {(
+                                  [
+                                    { id: 'chroma', label: 'Chroma' },
+                                    { id: 'luma_dark', label: 'No Black' },
+                                    { id: 'luma_light', label: 'No White' },
+                                  ] as const
+                                ).map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => {
+                                      commitHistorySnapshot();
+                                      updateSelectedChromaKey({ mode: m.id });
+                                    }}
+                                    className={`h-6 rounded text-[9.5px] font-semibold border transition-colors ${
+                                      ck.mode === m.id
+                                        ? 'bg-emerald-500 text-[#0C0D0F] border-emerald-400'
+                                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                                    }`}
+                                  >
+                                    {m.label}
+                                  </button>
+                                ))}
+                              </div>
+                              {ck.mode === 'chroma' && (
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-[11px] text-[#9AA0AC]">Key Color</span>
+                                  <div className="flex items-center gap-1.5">
+                                    {['#00D146', '#00FF00', '#0047FF', '#00B8D9'].map((hex) => (
+                                      <button
+                                        key={hex}
+                                        type="button"
+                                        onClick={() => {
+                                          commitHistorySnapshot();
+                                          updateSelectedChromaKey({ keyColor: hex });
+                                        }}
+                                        className={`w-4 h-4 rounded-sm border ${
+                                          ck.keyColor.toUpperCase() === hex ? 'border-white scale-110' : 'border-white/25'
+                                        }`}
+                                        style={{ backgroundColor: hex }}
+                                      />
+                                    ))}
+                                    <input
+                                      type="color"
+                                      value={ck.keyColor}
+                                      onChange={(e) => updateSelectedChromaKey({ keyColor: e.target.value })}
+                                      className="w-5 h-5 rounded bg-transparent border border-white/20 cursor-pointer"
+                                      title="Pick custom screen color"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+                              <ProSliderRow
+                                label="Tolerance"
+                                value={ck.similarity}
+                                min={0.05}
+                                max={0.65}
+                                step={0.01}
+                                display={`${Math.round(ck.similarity * 100)}%`}
+                                onStart={commitHistorySnapshot}
+                                onChange={(similarity) => updateSelectedChromaKey({ similarity })}
+                              />
+                              <ProSliderRow
+                                label="Feather"
+                                value={ck.smoothness}
+                                min={0.01}
+                                max={0.4}
+                                step={0.01}
+                                display={`${Math.round(ck.smoothness * 100)}%`}
+                                onStart={commitHistorySnapshot}
+                                onChange={(smoothness) => updateSelectedChromaKey({ smoothness })}
+                              />
+                              {ck.mode === 'chroma' && (
+                                <ProSliderRow
+                                  label="Despill"
+                                  value={ck.spillSuppress}
+                                  min={0}
+                                  max={1}
+                                  step={0.02}
+                                  display={`${Math.round(ck.spillSuppress * 100)}%`}
+                                  onStart={commitHistorySnapshot}
+                                  onChange={(spillSuppress) => updateSelectedChromaKey({ spillSuppress })}
+                                />
+                              )}
+                            </>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </Accordion>
+                )}
 
                 <Accordion
                   title="Cleanup & Background"
@@ -1982,6 +2336,71 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
         {inspectorTab === 'color' && (
           visualClip ? (
             <>
+              <Accordion title="Scopes & 3-Way Color Wheels" defaultOpen={true}>
+                <ColorScopesPanel
+                  color={visualClip.color}
+                  onStart={commitHistorySnapshot}
+                  onChange={(patch) => updateSelectedColor({ ...patch, enabled: true })}
+                />
+              </Accordion>
+
+              <Accordion
+                title="My Saved Looks"
+                defaultOpen={savedLooks.length > 0}
+                rightSlot={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const label =
+                        visualClip.color.lutName ||
+                        (visualClip.color.look !== 'none' ? `Look · ${visualClip.color.look}` : `My Look #${savedLooks.length + 1}`);
+                      saveCustomLookPreset(label, visualClip.color, visualClip.videoFx);
+                      pushToast(`Saved "${label}" to My Looks`, 'success');
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-signal-500/20 hover:bg-signal-500/30 text-signal-400 text-[9.5px] font-bold flex items-center gap-0.5"
+                    title="Save current Color Grade + LUT + Video FX as a reusable 1-click preset"
+                  >
+                    <Star className="w-2.5 h-2.5 fill-signal-400" /> Save Look
+                  </button>
+                }
+              >
+                {savedLooks.length === 0 ? (
+                  <p className="text-[10px] text-[#636976]">
+                    Grade a clip and click <strong>Save Look</strong> to reuse your Color + LUT + Video FX stack in 1 click.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    {savedLooks.map((lk) => (
+                      <div
+                        key={lk.id}
+                        className="group flex items-center rounded bg-carbon-900 border border-[var(--hairline-strong)] overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            commitHistorySnapshot();
+                            updateSelectedColor({ ...lk.color, enabled: true });
+                            if (lk.videoFx) updateSelectedVideoFx(lk.videoFx);
+                            pushToast(`Applied "${lk.name}"`, 'success');
+                          }}
+                          className="h-6 px-2 text-[10px] font-medium text-[#F1F3F5] hover:text-signal-400 truncate max-w-[150px]"
+                        >
+                          {lk.name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteCustomLookPreset(lk.id)}
+                          className="h-6 px-1 text-[#636976] hover:text-rose-400 text-[10px]"
+                          title="Delete saved look"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Accordion>
+
               <Accordion
                 title={selectedVisualCount > 1 ? `Creative Look (${selectedVisualCount} clips)` : 'Creative Look'}
                 rightSlot={
@@ -2559,27 +2978,42 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
           </>
         )}
 
-        {/* TEXT & CAPTIONS TAB (supports batch styling for all selected T1 subtitles!) */}
+        {/* TEXT, TITLES & CAPTIONS TAB (supports Motion Graphic Titles + batch styling for T1 subtitles!) */}
         {inspectorTab === 'text' && (
           textClip && textClip.textStyle ? (
             <Accordion
               title={
-                selectedTextCount > 1
-                  ? `Caption Style (${selectedTextCount} selected)`
-                  : 'Caption & Typography'
+                textClip.textStyle.titleTemplate
+                  ? `Motion Title · ${getTitleTemplate(textClip.textStyle.titleTemplate).name}`
+                  : selectedTextCount > 1
+                    ? `Caption Style (${selectedTextCount} selected)`
+                    : 'Caption & Typography'
               }
               rightSlot={
                 <button
                   type="button"
                   onClick={() => {
-                    const pid = textClip.textStyle?.preset || 'minimal';
-                    const def = CAPTION_PRESETS[pid];
                     commitHistorySnapshot();
-                    updateSelectedTextStyle({ fontSize: def.fontSize, yPos: def.yPos, align: def.align });
-                    updateSelectedTransform({ x: 0, scale: 1 });
+                    if (textClip.textStyle?.titleTemplate) {
+                      const spec = getTitleTemplate(textClip.textStyle.titleTemplate);
+                      updateSelectedTextStyle({
+                        fontSize: spec.defaults.fontSize,
+                        letterSpacing: spec.defaults.letterSpacing,
+                        yPos: spec.defaults.yPos,
+                        align: spec.defaults.align,
+                        motionInMs: spec.defaults.motionInMs,
+                        motionOutMs: spec.defaults.motionOutMs,
+                      });
+                      updateSelectedTransform({ x: spec.defaultX, scale: 1, rotation: 0 });
+                    } else {
+                      const pid = textClip.textStyle?.preset || 'minimal';
+                      const def = CAPTION_PRESETS[pid];
+                      updateSelectedTextStyle({ fontSize: def.fontSize, yPos: def.yPos, align: def.align });
+                      updateSelectedTransform({ x: 0, scale: 1 });
+                    }
                   }}
                   className="text-[10px] text-[#636976] hover:text-signal-500"
-                  title="Reset caption size & position to preset default"
+                  title="Reset size, tracking & position to template default"
                 >
                   <RotateCcw className="w-3 h-3" />
                 </button>
@@ -2590,40 +3024,115 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   Batch-styling <strong>{selectedTextCount} captions</strong> — Preset, Font Size, Y Position, Color, Bold &amp; Uppercase apply to all at once.
                 </div>
               ) : (
-                <textarea
-                  rows={2}
-                  value={textClip.textStyle.text}
-                  onChange={(e) => updateClipTextStyle(textClip.id, { text: e.target.value })}
-                  className="w-full rounded bg-carbon-900 border border-[var(--hairline-strong)] focus:border-signal-500/60 px-2 py-1.5 text-xs text-[#F1F3F5] outline-none resize-none"
-                />
+                <div className="space-y-1.5">
+                  <div>
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976] mb-1">
+                      {textClip.textStyle.titleTemplate ? 'Headline Text' : 'Caption Text'}
+                    </div>
+                    <textarea
+                      rows={textClip.textStyle.titleTemplate === 'credits_roll' ? 5 : 2}
+                      value={textClip.textStyle.text}
+                      onChange={(e) => updateClipTextStyle(textClip.id, { text: e.target.value })}
+                      className="w-full rounded bg-carbon-900 border border-[var(--hairline-strong)] focus:border-signal-500/60 px-2 py-1.5 text-xs text-[#F1F3F5] outline-none resize-none"
+                    />
+                  </div>
+                  {textClip.textStyle.titleTemplate && (
+                    <div>
+                      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976] mb-1">
+                        Subtitle / Tag
+                      </div>
+                      <input
+                        type="text"
+                        value={textClip.textStyle.subtitle ?? ''}
+                        onChange={(e) => updateClipTextStyle(textClip.id, { subtitle: e.target.value })}
+                        placeholder="Optional subtitle, role, or @handle…"
+                        className="w-full h-7 rounded bg-carbon-900 border border-[var(--hairline-strong)] focus:border-signal-500/60 px-2 text-xs text-[#F1F3F5] outline-none"
+                      />
+                    </div>
+                  )}
+                </div>
               )}
 
-              <div className="flex flex-wrap gap-1">
-                {(
-                  [
-                    { id: 'minimal', label: 'Minimal' },
-                    { id: 'hormozi', label: 'Bold' },
-                    { id: 'karaoke', label: 'Karaoke' },
-                    { id: 'neon', label: 'Neon' },
-                    { id: 'cinema', label: 'Cinema' },
-                  ] as Array<{ id: CaptionPresetId; label: string }>
-                ).map(({ id: pid, label }) => (
-                  <button
-                    key={pid}
-                    onClick={() => {
-                      commitHistorySnapshot();
-                      updateSelectedTextStyle(getCaptionStyleLook(pid));
-                    }}
-                    className={`h-6 px-2 rounded text-[10px] font-semibold border transition-colors ${
-                      textClip.textStyle?.preset === pid
-                        ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
-                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
-                    }`}
+              {textClip.textStyle.titleTemplate ? (
+                <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
+                  <span className="text-[11px] text-[#9AA0AC] truncate">Template</span>
+                  <select
+                    value={textClip.textStyle.titleTemplate}
+                    onChange={(e) => applyTitleTemplateToSelected(e.target.value as TitleTemplateId)}
+                    className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
                   >
-                    {label}
-                  </button>
-                ))}
-              </div>
+                    <optgroup label="Cinema & Film (20)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'cinema').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Viral Hooks & Kinetic (20)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'hooks').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Lower Thirds (20)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'lower_third').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="UI, Tech & HUD (16)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'ui_hud').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="Editorial & Social (14)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'social').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label="End Screens & Credits (10)">
+                      {TITLE_TEMPLATES.filter((t) => t.category === 'credits').map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { id: 'minimal', label: 'Minimal' },
+                      { id: 'hormozi', label: 'Bold' },
+                      { id: 'karaoke', label: 'Karaoke' },
+                      { id: 'neon', label: 'Neon' },
+                      { id: 'cinema', label: 'Cinema' },
+                    ] as Array<{ id: CaptionPresetId; label: string }>
+                  ).map(({ id: pid, label }) => (
+                    <button
+                      key={pid}
+                      onClick={() => {
+                        commitHistorySnapshot();
+                        updateSelectedTextStyle(getCaptionStyleLook(pid));
+                      }}
+                      className={`h-6 px-2 rounded text-[10px] font-semibold border transition-colors ${
+                        textClip.textStyle?.preset === pid
+                          ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
+                          : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                 <span className="text-[11px] text-[#9AA0AC] truncate">Font</span>
@@ -2663,12 +3172,24 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 label="Font Size"
                 value={textClip.textStyle.fontSize}
                 min={22}
-                max={130}
+                max={140}
                 step={1}
                 display={`${Math.round(textClip.textStyle.fontSize)}px`}
                 onStart={commitHistorySnapshot}
                 onChange={(fontSize) => updateSelectedTextStyle({ fontSize })}
               />
+              {textClip.textStyle.titleTemplate && (
+                <ProSliderRow
+                  label="Tracking"
+                  value={textClip.textStyle.letterSpacing ?? 0.08}
+                  min={0}
+                  max={0.55}
+                  step={0.01}
+                  display={`${Math.round((textClip.textStyle.letterSpacing ?? 0.08) * 100)}%`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(letterSpacing) => updateSelectedTextStyle({ letterSpacing })}
+                />
+              )}
               <ProSliderRow
                 label="Y Position"
                 value={textClip.textStyle.yPos}
@@ -2679,6 +3200,30 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 onStart={commitHistorySnapshot}
                 onChange={(yPos) => updateSelectedTextStyle({ yPos })}
               />
+              {textClip.textStyle.titleTemplate && (
+                <>
+                  <ProSliderRow
+                    label="Motion In"
+                    value={textClip.textStyle.motionInMs ?? 650}
+                    min={150}
+                    max={1600}
+                    step={50}
+                    display={`${Math.round(textClip.textStyle.motionInMs ?? 650)}ms`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(motionInMs) => updateSelectedTextStyle({ motionInMs })}
+                  />
+                  <ProSliderRow
+                    label="Motion Out"
+                    value={textClip.textStyle.motionOutMs ?? 500}
+                    min={150}
+                    max={1600}
+                    step={50}
+                    display={`${Math.round(textClip.textStyle.motionOutMs ?? 500)}ms`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(motionOutMs) => updateSelectedTextStyle({ motionOutMs })}
+                  />
+                </>
+              )}
 
               <div className="flex items-center justify-between">
                 <span className="text-[11px] text-[#9AA0AC]">Color</span>
@@ -2695,6 +3240,46 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   ))}
                 </div>
               </div>
+              {textClip.textStyle.titleTemplate && (
+                <>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-[#9AA0AC]">Accent</span>
+                    <div className="flex items-center gap-1">
+                      {['#F28C28', '#EF4444', '#38BDF8', '#22C55E', '#FACC15', '#EC4899', '#FFFFFF'].map((hex) => (
+                        <button
+                          key={hex}
+                          onClick={() => updateSelectedTextStyle({ accentColor: hex })}
+                          className={`w-4 h-4 rounded-sm border ${
+                            textClip.textStyle?.accentColor === hex ? 'border-signal-400 scale-110' : 'border-white/25'
+                          }`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-[#9AA0AC]">Backdrop</span>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { val: 'transparent', label: 'None', swatch: 'repeating-conic-gradient(#333 0% 25%, #555 0% 50%) 50% / 8px 8px' },
+                        { val: 'rgba(10, 12, 16, 0.72)', label: 'Dark Glass', swatch: '#141820' },
+                        { val: 'rgba(0, 0, 0, 0.90)', label: 'Solid Black', swatch: '#050608' },
+                        { val: 'rgba(242, 140, 40, 0.85)', label: 'Amber', swatch: '#F28C28' },
+                      ].map((bg) => (
+                        <button
+                          key={bg.val}
+                          onClick={() => updateSelectedTextStyle({ bgColor: bg.val })}
+                          title={bg.label}
+                          className={`w-4 h-4 rounded-sm border ${
+                            textClip.textStyle?.bgColor === bg.val ? 'border-signal-400 scale-110' : 'border-white/25'
+                          }`}
+                          style={{ background: bg.swatch }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="flex items-center justify-between pt-1">
                 <span className="text-[11px] text-[#9AA0AC]">Uppercase</span>
@@ -2762,6 +3347,21 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   ))}
                 </div>
               </div>
+              {textClip.textStyle.titleTemplate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const label = textClip.textStyle!.text.split('\n')[0].trim().slice(0, 26) || 'My Custom Title';
+                    saveCustomTitlePreset(label, textClip.textStyle!, textClip.transform.x);
+                    pushToast(`Saved "${label}" to My Titles`, 'success');
+                  }}
+                  className="w-full h-7 mt-1.5 rounded bg-carbon-800 hover:bg-carbon-750 border border-amber-400/50 text-[10.5px] font-semibold text-amber-300 flex items-center justify-center gap-1.5"
+                  title="Save this customized Title (text, font, colors, tracking, motion) to reuse anytime in Titles → My Saved"
+                >
+                  <Star className="w-3 h-3 fill-amber-300" />
+                  <span>Save as “My Title” Preset</span>
+                </button>
+              )}
             </Accordion>
           ) : (
             <div className="p-3 space-y-2.5">
@@ -2784,6 +3384,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 className="w-full h-7 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-[11px] font-bold flex items-center justify-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" /> Add Caption at Playhead
+              </button>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('shutdacut:open-titles-tab'))}
+                className="w-full h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/45 text-[11px] font-semibold text-signal-400 flex items-center justify-center gap-1.5"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> Browse {TITLE_TEMPLATES.length} Motion Titles
               </button>
             </div>
           )

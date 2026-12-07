@@ -5,10 +5,12 @@ import {
   findOutgoingTransitionTail,
   type OutgoingTransitionTail,
 } from '../../shared/transitions';
-import type { BlendModeId, ClipColor, ClipVideoFx, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import type { BlendModeId, ClipColor, ClipMask, ClipVideoFx, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import { renderDrawableWithChromaKey } from './chromaKey';
 import { ensureCustomFontLoaded } from './fontLoader';
 import type { HoverPreviewPayload } from './hoverPreview';
 import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
+import { drawTitleClip, makePreviewTitleClip } from './titleRenderer';
 
 function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
   switch (mode) {
@@ -131,8 +133,6 @@ function computeClipFadeAlpha(clip: TimelineClip, timeMs: number): number {
 
 let grainTileCanvas: HTMLCanvasElement | null = null;
 let scanlineTileCanvas: HTMLCanvasElement | null = null;
-let fxWorkCanvas: HTMLCanvasElement | null = null;
-let adjSnapCanvas: HTMLCanvasElement | null = null;
 
 function getGrainTileCanvas(): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
@@ -179,13 +179,14 @@ function getScanlineTileCanvas(): HTMLCanvasElement | null {
   return c;
 }
 
-function ensureScratchCanvas(ref: 'fx' | 'adj', w: number, h: number): HTMLCanvasElement | null {
+const scratchCanvasMap = new Map<string, HTMLCanvasElement>();
+
+function ensureScratchCanvas(ref: string, w: number, h: number): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  let c = ref === 'fx' ? fxWorkCanvas : adjSnapCanvas;
+  let c = scratchCanvasMap.get(ref);
   if (!c) {
     c = document.createElement('canvas');
-    if (ref === 'fx') fxWorkCanvas = c;
-    else adjSnapCanvas = c;
+    scratchCanvasMap.set(ref, c);
   }
   if (c.width !== w || c.height !== h) {
     c.width = w;
@@ -311,6 +312,86 @@ function applyCreativeVideoFxToCanvas(
   }
 }
 
+function drawColorWheelWashes(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  color: ClipColor
+): void {
+  const applyWheel = (
+    r: number | undefined,
+    g: number | undefined,
+    b: number | undefined,
+    op: GlobalCompositeOperation,
+    strength: number
+  ) => {
+    const rr = r || 0;
+    const gg = g || 0;
+    const bb = b || 0;
+    const mag = Math.max(Math.abs(rr), Math.abs(gg), Math.abs(bb));
+    if (mag < 0.015) return;
+    const cr = Math.max(0, Math.min(255, Math.round(128 + rr * 255)));
+    const cg = Math.max(0, Math.min(255, Math.round(128 + gg * 255)));
+    const cb = Math.max(0, Math.min(255, Math.round(128 + bb * 255)));
+    ctx.save();
+    ctx.globalCompositeOperation = op;
+    ctx.fillStyle = `rgba(${cr},${cg},${cb},${Math.min(0.65, mag * strength).toFixed(3)})`;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  };
+  applyWheel(color.liftR, color.liftG, color.liftB, 'lighten', 0.45);
+  applyWheel(color.gammaR, color.gammaG, color.gammaB, 'soft-light', 0.85);
+  applyWheel(color.gainR, color.gainG, color.gainB, 'overlay', 0.65);
+}
+
+function applyFeatheredMaskToScratch(
+  scratchCtx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  mask: ClipMask
+): void {
+  if (!mask || mask.shape === 'none') return;
+  const maskCanvas = ensureScratchCanvas('mask_alpha', width, height);
+  const mctx = maskCanvas?.getContext('2d');
+  if (!maskCanvas || !mctx) return;
+
+  mctx.save();
+  mctx.clearRect(0, 0, width, height);
+  const cx = width * (0.5 + mask.x);
+  const cy = height * (0.5 + mask.y);
+  const mw = Math.max(8, width * Math.max(0.08, mask.width));
+  const mh = Math.max(8, height * Math.max(0.08, mask.height));
+  const featherPx = Math.max(0, mask.feather * Math.min(width, height) * 0.42);
+
+  mctx.translate(cx, cy);
+  if (Math.abs(mask.rotation || 0) > 0.1) {
+    mctx.rotate(((mask.rotation || 0) * Math.PI) / 180);
+  }
+  if (featherPx > 0.5) {
+    mctx.filter = `blur(${featherPx.toFixed(1)}px)`;
+  }
+  mctx.fillStyle = '#FFFFFF';
+  if (mask.shape === 'circle') {
+    mctx.beginPath();
+    mctx.ellipse(0, 0, mw / 2, mh / 2, 0, 0, Math.PI * 2);
+    mctx.fill();
+  } else if (mask.shape === 'rectangle') {
+    mctx.fillRect(-mw / 2, -mh / 2, mw, mh);
+  } else if (mask.shape === 'linear') {
+    // Linear half-plane wipe mask centered at (cx, cy)
+    mctx.fillRect(-width * 1.5, -height * 1.5, width * 3, height * 1.5);
+  }
+  mctx.filter = 'none';
+  mctx.restore();
+
+  scratchCtx.save();
+  scratchCtx.globalCompositeOperation = mask.invert ? 'destination-out' : 'destination-in';
+  scratchCtx.drawImage(maskCanvas, 0, 0, width, height);
+  scratchCtx.restore();
+}
+
 /**
  * Composites an Adjustment Layer clip over every visual track rendered underneath it.
  * Supports 3D .CUBE LUTs, Color Looks, Basic Grading, Gradient Washes, Vignette,
@@ -335,10 +416,17 @@ function applyAdjustmentLayer(
   sctx.clearRect(0, 0, width, height);
   sctx.drawImage(ctx.canvas, 0, 0, width, height);
 
-  ctx.save();
-  ctx.globalAlpha = adjAlpha;
+  const hasMask = Boolean(clip.mask && clip.mask.shape !== 'none');
+  const gradedBuf = hasMask ? ensureScratchCanvas('adj_masked', width, height) : null;
+  const targetCtx = hasMask && gradedBuf ? gradedBuf.getContext('2d')! : ctx;
+  if (hasMask && gradedBuf) {
+    targetCtx.clearRect(0, 0, width, height);
+  }
+
+  targetCtx.save();
+  targetCtx.globalAlpha = hasMask ? 1 : adjAlpha;
   const colorFilter = cssFilterForColor(clip.color);
-  ctx.filter = colorFilter;
+  targetCtx.filter = colorFilter;
 
   const parsedLut =
     clip.color.enabled && clip.color.lutPath ? getOrRequestCubeLut(clip.color.lutPath) : null;
@@ -346,58 +434,68 @@ function applyAdjustmentLayer(
     ? renderDrawableWithCubeLut(snap, 0, 0, width, height, parsedLut, clip.color.intensity ?? 1)
     : null;
   if (lutCanvas) {
-    ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, 0, 0, width, height);
-  } else if (colorFilter !== 'none') {
-    ctx.drawImage(snap, 0, 0, width, height);
+    targetCtx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, 0, 0, width, height);
+  } else if (colorFilter !== 'none' || hasMask) {
+    targetCtx.drawImage(snap, 0, 0, width, height);
   }
-  ctx.filter = 'none';
+  targetCtx.filter = 'none';
 
   if (clip.color.enabled) {
     const k = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
     const temp = clip.color.temperature || 0;
     if (Math.abs(temp) > 0.02) {
-      ctx.fillStyle =
+      targetCtx.fillStyle =
         temp > 0
           ? `rgba(255, 162, 64, ${(temp * 0.22).toFixed(3)})`
           : `rgba(56, 152, 255, ${(-temp * 0.22).toFixed(3)})`;
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
+      targetCtx.globalCompositeOperation = 'soft-light';
+      targetCtx.fillRect(0, 0, width, height);
+      targetCtx.globalCompositeOperation = 'source-over';
     }
     const tint = clip.color.tint || 0;
     if (Math.abs(tint) > 0.02) {
-      ctx.fillStyle =
+      targetCtx.fillStyle =
         tint > 0
           ? `rgba(232, 72, 168, ${(tint * 0.16).toFixed(3)})`
           : `rgba(48, 212, 128, ${(-tint * 0.16).toFixed(3)})`;
-      ctx.globalCompositeOperation = 'soft-light';
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
+      targetCtx.globalCompositeOperation = 'soft-light';
+      targetCtx.fillRect(0, 0, width, height);
+      targetCtx.globalCompositeOperation = 'source-over';
     }
+    drawColorWheelWashes(targetCtx, 0, 0, width, height, clip.color);
     if (clip.color.look === 'teal_orange' && k > 0.02) {
-      drawGradientWash(ctx, 0, 0, width, height, 'teal_cinema', 0.34 * k);
+      drawGradientWash(targetCtx, 0, 0, width, height, 'teal_cinema', 0.34 * k);
     }
     if ((clip.color.fadedFilm || 0) > 0.02) {
-      ctx.fillStyle = `rgba(28, 30, 36, ${(clip.color.fadedFilm * 0.22).toFixed(3)})`;
-      ctx.globalCompositeOperation = 'lighten';
-      ctx.fillRect(0, 0, width, height);
-      ctx.globalCompositeOperation = 'source-over';
+      targetCtx.fillStyle = `rgba(28, 30, 36, ${(clip.color.fadedFilm * 0.22).toFixed(3)})`;
+      targetCtx.globalCompositeOperation = 'lighten';
+      targetCtx.fillRect(0, 0, width, height);
+      targetCtx.globalCompositeOperation = 'source-over';
     }
     if (clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none') {
-      drawGradientWash(ctx, 0, 0, width, height, clip.color.gradientOverlay, clip.color.gradientOpacity ?? 0.35);
+      drawGradientWash(targetCtx, 0, 0, width, height, clip.color.gradientOverlay, clip.color.gradientOpacity ?? 0.35);
     }
     if ((clip.color.vignette || 0) > 0.02) {
       const rOuter = Math.max(width, height) * 0.72;
-      const grad = ctx.createRadialGradient(width / 2, height / 2, rOuter * 0.34, width / 2, height / 2, rOuter);
+      const grad = targetCtx.createRadialGradient(width / 2, height / 2, rOuter * 0.34, width / 2, height / 2, rOuter);
       grad.addColorStop(0, 'rgba(0,0,0,0)');
       grad.addColorStop(1, `rgba(0,0,0,${Math.min(0.88, clip.color.vignette * 0.84).toFixed(3)})`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, width, height);
+      targetCtx.fillStyle = grad;
+      targetCtx.fillRect(0, 0, width, height);
     }
   }
-  ctx.restore();
+  targetCtx.restore();
 
-  applyCreativeVideoFxToCanvas(ctx, width, height, clip.videoFx, nowMs, adjAlpha);
+  if (hasMask && gradedBuf && clip.mask) {
+    applyCreativeVideoFxToCanvas(targetCtx, width, height, clip.videoFx, nowMs, 1);
+    applyFeatheredMaskToScratch(targetCtx, width, height, clip.mask);
+    ctx.save();
+    ctx.globalAlpha = adjAlpha;
+    ctx.drawImage(gradedBuf, 0, 0, width, height);
+    ctx.restore();
+  } else {
+    applyCreativeVideoFxToCanvas(ctx, width, height, clip.videoFx, nowMs, adjAlpha);
+  }
 }
 
 function drawGradientWash(
@@ -661,6 +759,21 @@ function drawVisualClip(
       ? `${baseColorFilter} ${animBlurFilter}`
       : animBlurFilter || baseColorFilter;
 
+  // Optional WebGL2 Chroma Key (Green/Blue Screen) or Luma Key (Remove Black/White BG)
+  let activeSource: CanvasImageSource = source;
+  let activeSrcW = srcW;
+  let activeSrcH = srcH;
+  if (!rawBeforeMode && clip.chromaKey?.enabled) {
+    const keyed = renderDrawableWithChromaKey(source, srcW, srcH, clip.chromaKey);
+    if (keyed) {
+      activeSource = keyed;
+      activeSrcW = keyed.width;
+      activeSrcH = keyed.height;
+    }
+  }
+  const keyScaleX = activeSrcW / srcW;
+  const keyScaleY = activeSrcH / srcH;
+
   // Optional 3D .CUBE LUT (cached async load -> live trilinear pass)
   const parsedLut =
     !rawBeforeMode && clip.color.enabled && clip.color.lutPath
@@ -679,22 +792,30 @@ function drawVisualClip(
       sh = effSrcW / boxAspect;
       sy = effSrcY + (effSrcH - sh) / 2;
     }
+    const asx = sx * keyScaleX;
+    const asy = sy * keyScaleY;
+    const asw = sw * keyScaleX;
+    const ash = sh * keyScaleY;
     const lutCanvas = parsedLut
-      ? renderDrawableWithCubeLut(source, sx, sy, sw, sh, parsedLut, clip.color.intensity ?? 1)
+      ? renderDrawableWithCubeLut(activeSource, asx, asy, asw, ash, parsedLut, clip.color.intensity ?? 1)
       : null;
     if (lutCanvas) {
       ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, -boxW / 2, -boxH / 2, boxW, boxH);
     } else {
-      ctx.drawImage(source, sx, sy, sw, sh, -boxW / 2, -boxH / 2, boxW, boxH);
+      ctx.drawImage(activeSource, asx, asy, asw, ash, -boxW / 2, -boxH / 2, boxW, boxH);
     }
   } else {
+    const asx = effSrcX * keyScaleX;
+    const asy = effSrcY * keyScaleY;
+    const asw = effSrcW * keyScaleX;
+    const ash = effSrcH * keyScaleY;
     const lutCanvas = parsedLut
       ? renderDrawableWithCubeLut(
-          source,
-          effSrcX,
-          effSrcY,
-          effSrcW,
-          effSrcH,
+          activeSource,
+          asx,
+          asy,
+          asw,
+          ash,
           parsedLut,
           clip.color.intensity ?? 1
         )
@@ -702,7 +823,7 @@ function drawVisualClip(
     if (lutCanvas) {
       ctx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, -drawW / 2, -drawH / 2, drawW, drawH);
     } else {
-      ctx.drawImage(source, effSrcX, effSrcY, effSrcW, effSrcH, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.drawImage(activeSource, asx, asy, asw, ash, -drawW / 2, -drawH / 2, drawW, drawH);
     }
   }
 
@@ -734,6 +855,7 @@ function drawVisualClip(
       ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
       ctx.globalCompositeOperation = 'source-over';
     }
+    drawColorWheelWashes(ctx, -clipW / 2, -clipH / 2, clipW, clipH, clip.color);
 
     if (clip.color.look === 'teal_orange' && k > 0.02) {
       drawGradientWash(ctx, -clipW / 2, -clipH / 2, clipW, clipH, 'teal_cinema', 0.34 * k);
@@ -1273,8 +1395,12 @@ export function renderCompositeFrame(params: RenderFrameParams): {
           const ov = rawBefore
             ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
             : applyHoverVisualOverride(clip);
+          const hasMask = !rawBefore && Boolean(ov.clip.mask && ov.clip.mask.shape !== 'none');
+          const maskLayer = hasMask ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
+          const mctx = hasMask && maskLayer ? maskLayer.getContext('2d') : null;
+          if (mctx) mctx.clearRect(0, 0, width, height);
           const r = drawVisualClip(
-            ctx,
+            mctx || ctx,
             width,
             height,
             ov.clip,
@@ -1284,6 +1410,10 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
             ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
           );
+          if (mctx && maskLayer && ov.clip.mask) {
+            applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            ctx.drawImage(maskLayer, 0, 0, width, height);
+          }
           if (!rawBefore && ov.clip.videoFx) {
             applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
           }
@@ -1295,8 +1425,12 @@ export function renderCompositeFrame(params: RenderFrameParams): {
           const ov = rawBefore
             ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
             : applyHoverVisualOverride(clip);
+          const hasMask = !rawBefore && Boolean(ov.clip.mask && ov.clip.mask.shape !== 'none');
+          const maskLayer = hasMask ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
+          const mctx = hasMask && maskLayer ? maskLayer.getContext('2d') : null;
+          if (mctx) mctx.clearRect(0, 0, width, height);
           const r = drawVisualClip(
-            ctx,
+            mctx || ctx,
             width,
             height,
             ov.clip,
@@ -1306,6 +1440,10 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
             ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
           );
+          if (mctx && maskLayer && ov.clip.mask) {
+            applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            ctx.drawImage(maskLayer, 0, 0, width, height);
+          }
           if (!rawBefore && ov.clip.videoFx) {
             applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
           }
@@ -1399,11 +1537,22 @@ export function renderCompositeFrame(params: RenderFrameParams): {
         textClipToDraw = { ...clip, fadeInMs: 0, fadeOutMs: 0, animation: anim };
         textTimeMs = clip.timelineStartMs + elapsed;
       }
-      const rect = drawTextClip(ctx, width, height, textClipToDraw, textTimeMs);
+      const rect = textClipToDraw.textStyle?.titleTemplate
+        ? drawTitleClip(ctx, width, height, textClipToDraw, textTimeMs)
+        : drawTextClip(ctx, width, height, textClipToDraw, textTimeMs);
       if (clip.id === selectedClipId && rect) {
         selectedRect = rect;
       }
     }
+  }
+
+  // Live looping Motion Graphic Title hover preview directly over the Cinema Monitor!
+  if (hoverPreview?.kind === 'title') {
+    const previewClip = makePreviewTitleClip(hoverPreview.templateId);
+    const loopMs = Math.min(3400, Math.max(2200, previewClip.durationMs));
+    const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % (loopMs + 350));
+    const sampleClip = { ...previewClip, durationMs: loopMs };
+    drawTitleClip(ctx, width, height, sampleClip, Math.min(loopMs - 10, elapsed));
   }
 
   drawOverlays(ctx, width, height, showSafeZones, showGrid, aspectRatio, snapCrosshair);

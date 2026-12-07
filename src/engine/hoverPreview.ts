@@ -3,6 +3,7 @@ import type {
   ClipAnimation,
   ClipVideoFx,
   ColorLookId,
+  TitleTemplateId,
   TransitionTypeId,
 } from '../../shared/types';
 import { getOrRequestCubeLut } from './lut3d';
@@ -55,6 +56,12 @@ export type HoverPreviewPayload =
       label: string;
       videoFx: Partial<ClipVideoFx>;
       startedAt: number;
+    }
+  | {
+      kind: 'title';
+      label: string;
+      templateId: TitleTemplateId;
+      startedAt: number;
     };
 
 type HoverPreviewInput =
@@ -64,7 +71,8 @@ type HoverPreviewInput =
   | Omit<Extract<HoverPreviewPayload, { kind: 'sticker' }>, 'startedAt'>
   | Omit<Extract<HoverPreviewPayload, { kind: 'transition' }>, 'startedAt'>
   | Omit<Extract<HoverPreviewPayload, { kind: 'animation' }>, 'startedAt'>
-  | Omit<Extract<HoverPreviewPayload, { kind: 'videoFx' }>, 'startedAt'>;
+  | Omit<Extract<HoverPreviewPayload, { kind: 'videoFx' }>, 'startedAt'>
+  | Omit<Extract<HoverPreviewPayload, { kind: 'title' }>, 'startedAt'>;
 
 type Listener = (preview: HoverPreviewPayload | null) => void;
 

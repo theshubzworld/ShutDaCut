@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Film,
   Folder,
@@ -9,11 +9,13 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Type,
   Upload,
 } from 'lucide-react';
 import type { MediaKind } from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
+import { TitlesLibrary } from './TitlesLibrary';
 
 function formatDur(ms: number): string {
   const s = Math.max(0, ms / 1000);
@@ -24,7 +26,13 @@ function formatDur(ms: number): string {
 
 export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
   const { assets, addAssets, removeAsset, addAssetToTimeline, addTextClip, pushToast } = useEditorStore();
-  const [poolTab, setPoolTab] = useState<'media' | 'effects'>('media');
+  const [poolTab, setPoolTab] = useState<'media' | 'titles' | 'effects'>('media');
+
+  useEffect(() => {
+    const onOpenTitles = () => setPoolTab('titles');
+    window.addEventListener('shutdacut:open-titles-tab', onOpenTitles);
+    return () => window.removeEventListener('shutdacut:open-titles-tab', onOpenTitles);
+  }, []);
   const [filter, setFilter] = useState<'all' | MediaKind>('all');
   const [search, setSearch] = useState('');
   const [importing, setImporting] = useState(false);
@@ -126,13 +134,13 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
         dragOver ? 'ring-1 ring-inset ring-signal-500 bg-signal-500/5' : ''
       }`}
     >
-      {/* Header — Clean Full-Width Segmented Switcher (Zero Crowding) */}
+      {/* Header — Clean Full-Width 3-Tab Segmented Switcher */}
       <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center shrink-0">
-        <div className="w-full grid grid-cols-2 gap-1 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
+        <div className="w-full grid grid-cols-3 gap-0.5 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
           <button
             type="button"
             onClick={() => setPoolTab('media')}
-            className={`h-6 rounded text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'media'
                 ? 'bg-carbon-750 text-[#F1F3F5] shadow-sm'
                 : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
@@ -145,8 +153,20 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           </button>
           <button
             type="button"
+            onClick={() => setPoolTab('titles')}
+            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+              poolTab === 'titles'
+                ? 'bg-signal-500/20 text-signal-500 border border-signal-500/40'
+                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+            }`}
+          >
+            <Type className="w-3 h-3 shrink-0" />
+            <span>Titles</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setPoolTab('effects')}
-            className={`h-6 rounded text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'effects'
                 ? 'bg-signal-500/20 text-signal-500 border border-signal-500/40'
                 : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
@@ -160,6 +180,8 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
 
       {poolTab === 'effects' ? (
         <EffectsLibrary />
+      ) : poolTab === 'titles' ? (
+        <TitlesLibrary />
       ) : (
         <>
       {/* Actions + Search + Compact Filter Bins */}

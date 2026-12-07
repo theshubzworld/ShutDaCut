@@ -17,6 +17,12 @@ import { detectAudioBeats } from './beatDetect';
 import { stabilizeVideoClip } from './videoStabilize';
 import { cancelActiveExport, runProjectExport } from './exporter';
 import {
+  beginTitleOverlayEncode,
+  cleanupTitleOverlays,
+  endTitleOverlayEncode,
+  writeTitleOverlayFrame,
+} from './titleOverlayEncoder';
+import {
   loadEffectsPackFolder,
   readCubeLutFile,
   saveEffectsPackFolder,
@@ -394,6 +400,23 @@ function registerIpc(): void {
 
   ipcMain.handle('sdc:cancel-export', () => {
     cancelActiveExport();
+  });
+
+  ipcMain.handle(
+    'sdc:title-overlay-begin',
+    (_ev, req: { clipId: string; width: number; height: number; fps: number }) =>
+      beginTitleOverlayEncode(req)
+  );
+  ipcMain.handle(
+    'sdc:title-overlay-frame',
+    (_ev, req: { sessionId: string; rgba: Uint8Array; repeat?: number }) =>
+      writeTitleOverlayFrame(req)
+  );
+  ipcMain.handle('sdc:title-overlay-end', (_ev, req: { sessionId: string }) =>
+    endTitleOverlayEncode(req)
+  );
+  ipcMain.handle('sdc:title-overlay-cleanup', (_ev, filePaths: string[]) => {
+    cleanupTitleOverlays(filePaths);
   });
 
   ipcMain.handle('sdc:reveal-file', (_ev, filePath: string) => {

@@ -150,6 +150,14 @@ function clipTheme(clip: TimelineClip): { bg: string; border: string; wave: stri
     };
   }
   if (clip.kind === 'text') {
+    if (clip.textStyle?.titleTemplate) {
+      return {
+        bg: 'bg-[#2C2014]',
+        border: 'border-amber-400/70',
+        wave: '',
+        label: 'text-amber-200',
+      };
+    }
     return {
       bg: 'bg-[#2A2118]',
       border: 'border-signal-500/50',
@@ -250,7 +258,10 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     cutSelectedClips,
     pasteClipsAtPlayhead,
     copyClipAttributes,
-    pasteClipAttributes,
+    openPasteAttributesModal,
+    groupSelectedClips,
+    ungroupSelectedClips,
+    moveClipKeyframesAtTime,
     duplicateSelectedClip,
     deleteSelectedClips,
     setSelectedClipTransition,
@@ -1582,7 +1593,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               e.stopPropagation();
                               if (!selectedSet.has(clip.id)) selectClip(clip.id, 'replace');
                               const menuW = 228;
-                              const menuH = 340;
+                              const menuH = 460;
                               const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
                               const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
                               setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), clipId: clip.id });
@@ -1686,8 +1697,27 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                       AI
                                     </span>
                                   )}
+                                  {clip.groupId && (
+                                    <span className="px-1 rounded-sm bg-sky-500/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      LINK
+                                    </span>
+                                  )}
+                                  {clip.mask && clip.mask.shape !== 'none' && (
+                                    <span className="px-1 rounded-sm bg-purple-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      MSK
+                                    </span>
+                                  )}
+                                  {clip.chromaKey?.enabled && (
+                                    <span className="px-1 rounded-sm bg-emerald-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      KEY
+                                    </span>
+                                  )}
                                   <span className="truncate">
-                                    {clip.kind === 'text' ? `T  ${clip.textStyle?.text || clip.name}` : clip.name}
+                                    {clip.kind === 'text'
+                                      ? clip.textStyle?.titleTemplate
+                                        ? `✦ ${clip.textStyle.text.split('\n')[0] || clip.name}`
+                                        : `T  ${clip.textStyle?.text || clip.name}`
+                                      : clip.name}
                                   </span>
                                 </span>
                                 {widthPx > 64 && (
@@ -1744,10 +1774,36 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                           ev.stopPropagation();
                                           selectClip(clip.id, 'replace');
                                           setPlayheadMs(clip.timelineStartMs + localMs);
+                                          const startX = ev.clientX;
+                                          let lastTime = localMs;
+                                          let committed = false;
+                                          const onMove = (mv: PointerEvent) => {
+                                            const deltaPx = mv.clientX - startX;
+                                            if (!committed && Math.abs(deltaPx) > 3) {
+                                              commitHistorySnapshot();
+                                              committed = true;
+                                            }
+                                            if (!committed) return;
+                                            const nextLocal = Math.max(
+                                              0,
+                                              Math.min(clip.durationMs, Math.round(localMs + (deltaPx / Math.max(0.5, pxPerSec)) * 1000))
+                                            );
+                                            if (Math.abs(nextLocal - lastTime) >= 15) {
+                                              moveClipKeyframesAtTime(clip.id, lastTime, nextLocal);
+                                              lastTime = nextLocal;
+                                              setPlayheadMs(clip.timelineStartMs + nextLocal);
+                                            }
+                                          };
+                                          const onUp = () => {
+                                            window.removeEventListener('pointermove', onMove);
+                                            window.removeEventListener('pointerup', onUp);
+                                          };
+                                          window.addEventListener('pointermove', onMove);
+                                          window.addEventListener('pointerup', onUp);
                                         }}
                                         style={{ left: kx - 4 }}
-                                        className="pointer-events-auto absolute bottom-0 w-2 h-2 rotate-45 bg-signal-400 border border-[#0C0D0F] hover:scale-125 transition-transform shadow"
-                                        title={`Keyframe at ${(localMs / 1000).toFixed(2)}s (click to jump)`}
+                                        className="pointer-events-auto absolute bottom-0 w-2.5 h-2.5 rotate-45 bg-signal-400 border border-[#0C0D0F] hover:scale-125 cursor-ew-resize transition-transform shadow"
+                                        title={`Keyframe at ${(localMs / 1000).toFixed(2)}s — click to jump or drag left/right to re-time`}
                                       />
                                     );
                                   })}
@@ -1970,7 +2026,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="fixed z-50 w-56 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
+            className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto sidebar-scroll rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
           >
             {selectedClipIds.filter((id) => {
               const c = clips.find((cl) => cl.id === id);
@@ -2173,12 +2229,36 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               disabled={!copiedAttributes}
               onClick={() => {
                 setContextMenu(null);
-                pasteClipAttributes();
+                openPasteAttributesModal();
               }}
               className="w-full px-2.5 py-1.5 hover:bg-carbon-750 disabled:opacity-35 flex items-center justify-between gap-2 text-left"
             >
-              <span className="pl-5">Paste Attributes</span>
-              <span className="text-[9px] font-mono text-[#636976]">Ctrl+Alt+V</span>
+              <span className="pl-5">Paste Attributes…</span>
+              <span className="text-[9px] font-mono text-[#636976]">Ctrl+Shift+V</span>
+            </button>
+
+            <button
+              disabled={selectedClipIds.length < 2}
+              onClick={() => {
+                setContextMenu(null);
+                groupSelectedClips();
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-carbon-750 disabled:opacity-35 flex items-center justify-between gap-2 text-left"
+            >
+              <span className="pl-5">Group Clips</span>
+              <span className="text-[9px] font-mono text-[#636976]">Ctrl+G</span>
+            </button>
+
+            <button
+              disabled={!clips.some((c) => selectedClipIds.includes(c.id) && c.groupId)}
+              onClick={() => {
+                setContextMenu(null);
+                ungroupSelectedClips();
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-carbon-750 disabled:opacity-35 flex items-center justify-between gap-2 text-left"
+            >
+              <span className="pl-5">Ungroup Clips</span>
+              <span className="text-[9px] font-mono text-[#636976]">Ctrl+Shift+G</span>
             </button>
 
             <div className="my-1 border-t border-[var(--hairline)]" />

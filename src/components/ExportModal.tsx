@@ -16,6 +16,7 @@ import {
   type ExportProgressEvent,
   type UpscaleCapabilities,
 } from '../../shared/types';
+import { renderTitleOverlaysForExport } from '../engine/titleExporter';
 import { useEditorStore } from '../store/editorStore';
 
 const PRESET_CARDS: Array<{
@@ -141,13 +142,29 @@ export const ExportModal: React.FC = () => {
     };
 
     setExporting(true);
-    setProgress({ stage: 'preparing', percent: 2, message: 'Initializing FFmpeg…' });
-    const res = await window.shutdacut.startExport(payload, cfg);
-    setExporting(false);
-    if (res.ok) {
-      pushToast('MP4 exported successfully', 'success');
-    } else if (res.error && res.error !== 'Export cancelled') {
-      pushToast(`Export failed: ${res.error}`, 'error');
+    setProgress({ stage: 'preparing', percent: 2, message: 'Preparing Motion Titles & FFmpeg…' });
+    let createdTitleFiles: string[] = [];
+    try {
+      const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
+        setProgress({ stage: 'preparing', percent: pct, message: msg });
+      });
+      createdTitleFiles = renderedTitles.createdFiles;
+      if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
+        cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
+      }
+
+      const res = await window.shutdacut.startExport(payload, cfg);
+      setExporting(false);
+      if (res.ok) {
+        pushToast('MP4 exported successfully', 'success');
+      } else if (res.error && res.error !== 'Export cancelled') {
+        pushToast(`Export failed: ${res.error}`, 'error');
+      }
+    } finally {
+      setExporting(false);
+      if (createdTitleFiles.length > 0) {
+        window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
+      }
     }
   };
 

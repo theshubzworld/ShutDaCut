@@ -25,8 +25,18 @@ export function evaluateKeyframeTrack(
     if (localMs >= a.timeMs && localMs <= b.timeMs) {
       const span = Math.max(1, b.timeMs - a.timeMs);
       let u = (localMs - a.timeMs) / span;
-      if ((a.easing || 'easeInOut') === 'easeInOut') {
+      const ease = a.easing || 'easeInOut';
+      if (ease === 'easeInOut') {
         u = u * u * (3 - 2 * u);
+      } else if (ease === 'easeIn') {
+        u = u * u * u;
+      } else if (ease === 'easeOut') {
+        u = 1 - Math.pow(1 - u, 3);
+      } else if (ease === 'bounce') {
+        // Snappy spring overshoot curve
+        const c1 = 1.70158;
+        const c3 = c1 + 1;
+        u = 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
       }
       return a.value + (b.value - a.value) * u;
     }
@@ -107,7 +117,8 @@ export function hasAnyKeyframes(clip: TimelineClip): boolean {
 }
 
 /**
- * Builds an FFmpeg piecewise-linear expression over `t` (in seconds) for animated keyframes.
+ * Builds an FFmpeg piecewise curve expression over `t` (in seconds) for animated keyframes,
+ * matching the live Canvas2D easing curves (linear, easeInOut, easeIn, easeOut, bounce) 1:1.
  * `timeOffsetSec` is 0 for clip-local filters (like audio volume after asetpts=PTS-STARTPTS)
  * or `clip.timelineStartMs / 1000` for timeline-time filters (like overlay x/y or rotate).
  */
@@ -132,10 +143,22 @@ export function buildFfmpegKeyframeExpr(
     const v0 = mapVal(sorted[i].value);
     const v1 = mapVal(sorted[i + 1].value);
     const dt = Math.max(0.001, t1 - t0);
+    const u = `((${timeVar}-${f(t0)})/${f(dt)})`;
+    const ease = sorted[i].easing || 'easeInOut';
+    let easedU = u;
+    if (ease === 'easeInOut') {
+      easedU = `(${u}*${u}*(3-2*${u}))`;
+    } else if (ease === 'easeIn') {
+      easedU = `pow(${u},3)`;
+    } else if (ease === 'easeOut') {
+      easedU = `(1-pow(1-${u},3))`;
+    } else if (ease === 'bounce') {
+      easedU = `(1+2.70158*pow(${u}-1,3)+1.70158*pow(${u}-1,2))`;
+    }
     const seg =
       Math.abs(v1 - v0) < 0.0001
         ? f(v0)
-        : `(${f(v0)}+(${f(v1 - v0)})*(${timeVar}-${f(t0)})/${f(dt)})`;
+        : `(${f(v0)}+(${f(v1 - v0)})*${easedU})`;
     expr = `if(lt(${timeVar},${f(t1)}),${seg},${expr})`;
   }
   const firstT = timeOffsetSec + sorted[0].timeMs / 1000;
