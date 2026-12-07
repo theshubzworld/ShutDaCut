@@ -234,7 +234,7 @@ function createWindow(): void {
     height: 920,
     minWidth: 1120,
     minHeight: 700,
-    show: false,
+    show: true,
     frame: false,
     backgroundColor: '#040407',
     title: 'ShutDaCut',
@@ -247,10 +247,12 @@ function createWindow(): void {
     },
   });
 
+  mainWindow.maximize();
   mainWindow.once('ready-to-show', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.maximize();
+    if (!mainWindow.isMaximized()) mainWindow.maximize();
     mainWindow.show();
+    mainWindow.focus();
   });
 
   const isDev = process.argv.includes('--dev') || Boolean(process.env.VITE_DEV_SERVER_URL);

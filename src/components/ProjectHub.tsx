@@ -2,29 +2,31 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Clock,
-  Coffee,
-  Copy,
-  Cpu,
-  Film,
   FolderCog,
-  FolderOpen,
-  HelpCircle,
   Minus,
-  Palette,
-  Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  Sparkles,
   Square,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type { AspectRatioId, RecentProjectEntry, WorkspaceInfo } from '../../shared/types';
-import { useEditorStore, type StudioThemeId } from '../store/editorStore';
+import { useEditorStore } from '../store/editorStore';
 import { BrandMark } from './BrandMark';
+import {
+  DuotoneBolt,
+  DuotoneCoffee,
+  DuotoneCopy,
+  DuotoneCpu,
+  DuotoneEffects,
+  DuotoneFilm,
+  DuotoneFolder,
+  DuotoneGuide,
+  DuotonePlay,
+  DuotonePlus,
+  DuotoneSwatches,
+} from './StudioIcons';
 
 const ASPECT_CARDS: Array<{
   id: AspectRatioId;
@@ -37,13 +39,6 @@ const ASPECT_CARDS: Array<{
   { id: '9:16', title: '9:16 Vertical', tag: 'Reels · Shorts', dims: '1080×1920', ratioClass: 'w-4 h-6' },
   { id: '1:1', title: '1:1 Square', tag: 'Feed · Promo', dims: '1080×1080', ratioClass: 'w-5 h-5' },
   { id: '4:5', title: '4:5 Portrait', tag: 'Instagram', dims: '1080×1350', ratioClass: 'w-4 h-5' },
-];
-
-const STUDIO_THEMES: Array<{ id: StudioThemeId; label: string; bg: string; dot: string }> = [
-  { id: 'dark', label: 'Carbon Dark', bg: '#111317', dot: '#F28C28' },
-  { id: 'espresso', label: 'Midnight Espresso', bg: '#1B1714', dot: '#F59E3D' },
-  { id: 'paper', label: 'Warm Paper', bg: '#FBF8F3', dot: '#D97416' },
-  { id: 'matcha', label: 'Matcha Cream', bg: '#F5F9F3', dot: '#4A8C5E' },
 ];
 
 const CARD_GRADIENTS = [
@@ -81,8 +76,8 @@ interface ProjectHubProps {
 export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
   const {
     capabilities,
-    theme,
-    setTheme,
+    appearanceModalOpen,
+    setAppearanceModalOpen,
     setHelpModalOpen,
     setAppView,
     startNewProject,
@@ -105,7 +100,6 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
   const [query, setQuery] = useState('');
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
-  const [themeOpen, setThemeOpen] = useState(false);
 
   const refreshHubData = useCallback(async () => {
     if (!window.shutdacut) return;
@@ -238,17 +232,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
   };
 
   return (
-    <div className="w-screen h-screen flex flex-col overflow-hidden bg-carbon-950 text-[#F1F3F5] select-none">
+    <div className="w-screen h-screen flex flex-col overflow-hidden studio-shell text-ink select-none">
       {/* Frameless Top Studio Bar */}
-      <header className="h-12 shrink-0 bg-carbon-900/95 border-b border-[var(--hairline)] px-4 flex items-center justify-between gap-3 app-drag">
+      <header className="h-12 shrink-0 studio-panel-bar px-4 flex items-center justify-between gap-3 app-drag">
         <div className="flex items-center gap-2.5 app-no-drag">
           <BrandMark size={26} />
           <div className="flex items-baseline gap-2">
-            <span className="text-[14px] font-black tracking-tight text-[#F1F3F5]">
-              SHUT<span className="font-light text-[#B89B7C]">DA</span>
+            <span className="font-display text-[15px] font-bold tracking-tight text-ink">
+              SHUT<span className="font-normal text-ink-2">DA</span>
               <span className="text-signal-500">CUT</span>
             </span>
-            <span className="text-[10px] font-mono uppercase tracking-widest text-[#636976]">
+            <span className="text-[10px] font-mono uppercase tracking-widest text-ink-muted">
               Project Hub
             </span>
           </div>
@@ -259,86 +253,64 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
             className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded text-[10px] font-mono border ${
               capabilities.nvencAvailable
                 ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/30'
-                : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)]'
+                : 'bg-carbon-850 text-ink-2 border-[var(--hairline)]'
             }`}
             title="Hardware export encoder readiness"
           >
-            {capabilities.nvencAvailable ? <Zap className="w-3 h-3" /> : <Cpu className="w-3 h-3" />}
+            {capabilities.nvencAvailable ? <DuotoneBolt className="w-3.5 h-3.5" /> : <DuotoneCpu className="w-3.5 h-3.5" />}
             <span>{capabilities.nvencAvailable ? 'NVENC GPU ×2 READY' : 'x264 READY'}</span>
           </div>
 
           <button
             onClick={onReplayIntro}
-            className="h-7 px-2.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors flex items-center gap-1.5 text-[11px] font-medium"
+            className="h-7 px-2.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-ink-2 hover:text-signal-500 transition-colors flex items-center gap-1.5 text-[11px] font-medium"
             title="Replay ShutDaCut Cinema Intro"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <DuotoneEffects className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Intro</span>
           </button>
 
           <button
             onClick={() => setHelpModalOpen(true)}
-            className="h-7 px-2.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors flex items-center gap-1.5 text-[11px] font-medium"
+            className="h-7 px-2.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-ink-2 hover:text-signal-500 transition-colors flex items-center gap-1.5 text-[11px] font-medium"
             title="How to Use & Studio Workflows (?)"
           >
-            <HelpCircle className="w-3.5 h-3.5" />
+            <DuotoneGuide className="w-3.5 h-3.5" />
             <span>Guide</span>
           </button>
 
-          <div className="relative">
-            <button
-              onClick={() => setThemeOpen((v) => !v)}
-              className="h-7 w-7 grid place-items-center rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors"
-              title="Switch Studio Theme"
-            >
-              <Palette className="w-3.5 h-3.5" />
-            </button>
-            {themeOpen && (
-              <div className="absolute right-0 top-9 z-50 w-48 rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl p-1.5 space-y-0.5">
-                {STUDIO_THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => {
-                      setTheme(t.id);
-                      setThemeOpen(false);
-                    }}
-                    className={`w-full px-2 py-1.5 rounded flex items-center gap-2 text-left text-[11px] ${
-                      theme === t.id ? 'bg-carbon-750 text-[#F1F3F5] font-semibold' : 'text-[#9AA0AC] hover:bg-carbon-750/60'
-                    }`}
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full border border-black/30 grid place-items-center shrink-0"
-                      style={{ backgroundColor: t.bg }}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: t.dot }} />
-                    </span>
-                    <span className="flex-1 truncate">{t.label}</span>
-                    {theme === t.id && <span className="w-1.5 h-1.5 rounded-full bg-signal-500" />}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <button
+            onClick={() => setAppearanceModalOpen(!appearanceModalOpen)}
+            className={`h-7 px-2.5 rounded border transition-colors flex items-center gap-1.5 text-[11px] font-medium ${
+              appearanceModalOpen
+                ? 'bg-signal-500/15 border-signal-500/60 text-signal-500'
+                : 'bg-carbon-850 hover:bg-carbon-800 border-[var(--hairline)] text-ink-2 hover:text-signal-500'
+            }`}
+            title="Appearance Studio — Live Hover Preview for 8 Design Systems & Icon Packs"
+          >
+            <DuotoneSwatches className="w-3.5 h-3.5" />
+            <span>Appearance</span>
+          </button>
 
           {window.shutdacut && (
             <div className="flex items-center ml-1 pl-2 border-l border-[var(--hairline)]">
               <button
                 onClick={() => window.shutdacut?.windowControl('minimize')}
-                className="w-7 h-7 grid place-items-center rounded text-[#9AA0AC] hover:bg-carbon-800 hover:text-[#F1F3F5]"
+                className="w-7 h-7 grid place-items-center rounded text-ink-2 hover:bg-carbon-800 hover:text-ink"
                 title="Minimize"
               >
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => window.shutdacut?.windowControl('maximize')}
-                className="w-7 h-7 grid place-items-center rounded text-[#9AA0AC] hover:bg-carbon-800 hover:text-[#F1F3F5]"
+                className="w-7 h-7 grid place-items-center rounded text-ink-2 hover:bg-carbon-800 hover:text-ink"
                 title="Restore / Maximize"
               >
                 <Square className="w-3 h-3" />
               </button>
               <button
                 onClick={() => window.shutdacut?.windowControl('close')}
-                className="w-7 h-7 grid place-items-center rounded text-[#9AA0AC] hover:bg-rose-600 hover:text-white transition-colors"
+                className="w-7 h-7 grid place-items-center rounded text-ink-2 hover:bg-rose-600 hover:text-white transition-colors"
                 title="Close"
               >
                 <X className="w-3.5 h-3.5" />
@@ -356,20 +328,20 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
             <div className="p-3.5 rounded-lg bg-signal-500/12 border border-signal-500/40 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-9 h-9 rounded-md bg-signal-500/20 border border-signal-500/40 grid place-items-center shrink-0">
-                  <Play className="w-4 h-4 text-signal-400" />
+                  <DuotonePlay className="w-4 h-4 text-signal-500" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-[#F1F3F5] truncate">
+                  <div className="font-display text-xs font-bold text-ink truncate">
                     Active Timeline: {activeProjectName}
                   </div>
-                  <div className="text-[11px] text-[#9AA0AC]">
+                  <div className="text-[11px] text-ink-2">
                     {clips.length} clip{clips.length > 1 ? 's' : ''} currently open in your session
                   </div>
                 </div>
               </div>
               <button
                 onClick={() => setAppView('editor')}
-                className="h-8 px-4 rounded-md bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-xs font-bold flex items-center gap-1.5 transition-colors shrink-0"
+                className="h-8 px-4 studio-cta hover:opacity-90 text-xs font-bold flex items-center gap-1.5 transition-opacity shrink-0"
               >
                 <span>Resume Editing</span>
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -380,11 +352,11 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
           {/* Hero Section: New Project Creator + Quick Actions */}
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Create New Project Card */}
-            <div className="lg:col-span-8 p-5 rounded-xl bg-carbon-900 border border-[var(--hairline-strong)] shadow-xl space-y-4">
+            <div className="lg:col-span-8 p-5 studio-panel studio-panel-glow space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h1 className="text-base font-bold tracking-tight text-[#F1F3F5]">Start a New Cut</h1>
-                  <p className="text-[11.5px] text-[#8E96A5]">
+                  <h1 className="font-display text-lg font-bold tracking-tight text-ink">Start a New Cut</h1>
+                  <p className="text-[11.5px] text-ink-2">
                     Choose your canvas aspect ratio and framerate — jump straight into the timeline.
                   </p>
                 </div>
@@ -395,8 +367,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                       onClick={() => setNewFps(fpsOpt)}
                       className={`px-2.5 py-1 rounded transition-colors ${
                         newFps === fpsOpt
-                          ? 'bg-signal-500 text-[#0C0D0F] font-bold'
-                          : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                          ? 'bg-signal-500 text-signal-fg font-bold'
+                          : 'text-ink-2 hover:text-ink'
                       }`}
                     >
                       {fpsOpt} fps
@@ -422,14 +394,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                       <div className="h-7 flex items-center">
                         <div
                           className={`${card.ratioClass} rounded-[3px] border-2 ${
-                            active ? 'border-signal-400 bg-signal-500/20' : 'border-[#636976] bg-carbon-900'
+                            active ? 'border-signal-500 bg-signal-500/20' : 'border-ink-muted bg-carbon-900'
                           }`}
                         />
                       </div>
                       <div>
-                        <div className="text-xs font-bold text-[#F1F3F5]">{card.title}</div>
-                        <div className="text-[10px] text-[#8E96A5]">{card.tag}</div>
-                        <div className="text-[9.5px] font-mono text-[#636976] mt-0.5">{card.dims}</div>
+                        <div className="font-display text-xs font-bold text-ink">{card.title}</div>
+                        <div className="text-[10px] text-ink-2">{card.tag}</div>
+                        <div className="text-[9.5px] font-mono text-ink-muted mt-0.5">{card.dims}</div>
                       </div>
                     </button>
                   );
@@ -445,13 +417,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                     if (e.key === 'Enter') handleCreateNew();
                   }}
                   placeholder="Project name (e.g. Documentary Ep. 04)"
-                  className="flex-1 h-9 px-3 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] focus:border-signal-500 outline-none text-xs text-[#F1F3F5] placeholder:text-[#636976]"
+                  className="flex-1 h-9 px-3 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] focus:border-signal-500 outline-none text-xs text-ink placeholder:text-ink-muted"
                 />
                 <button
                   onClick={handleCreateNew}
-                  className="h-9 px-5 rounded-md bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shrink-0 shadow-lg shadow-signal-500/15"
+                  className="h-9 px-5 studio-cta hover:opacity-90 font-display text-xs font-bold flex items-center justify-center gap-1.5 transition-opacity shrink-0 shadow-lg"
                 >
-                  <Plus className="w-4 h-4" />
+                  <DuotonePlus className="w-3.5 h-3.5" />
                   <span>Create Project</span>
                 </button>
               </div>
@@ -461,14 +433,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
             <div className="lg:col-span-4 flex flex-col gap-2.5">
               <button
                 onClick={() => void handleOpenFile()}
-                className="flex-1 p-3.5 rounded-xl bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
+                className="flex-1 p-3.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
               >
                 <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
-                  <FolderOpen className="w-4 h-4 text-signal-500" />
+                  <DuotoneFolder className="w-4 h-4 text-signal-500" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#F1F3F5]">Open Project File</div>
-                  <div className="text-[10.5px] text-[#8E96A5] truncate">Browse for any .sdcproj on your PC</div>
+                  <div className="font-display text-xs font-semibold text-ink">Open Project File</div>
+                  <div className="text-[10.5px] text-ink-2 truncate">Browse for any .sdcproj on your PC</div>
                 </div>
               </button>
 
@@ -485,8 +457,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                   <RotateCcw className="w-4 h-4 text-amber-400" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#F1F3F5]">Recover Autosave</div>
-                  <div className="text-[10.5px] text-[#8E96A5] truncate">
+                  <div className="font-display text-xs font-semibold text-ink">Recover Autosave</div>
+                  <div className="text-[10.5px] text-ink-2 truncate">
                     {workspaceInfo?.hasAutosave
                       ? `Last backup ${formatRelativeTime(workspaceInfo.autosaveUpdatedAt)}`
                       : 'No autosave backup available yet'}
@@ -496,14 +468,14 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
               <button
                 onClick={() => void handleSampleKit()}
-                className="flex-1 p-3.5 rounded-xl bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
+                className="flex-1 p-3.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
               >
                 <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
-                  <Film className="w-4 h-4 text-sky-400" />
+                  <DuotoneFilm className="w-4 h-4 text-sky-400" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#F1F3F5]">Load Sample Reel Kit</div>
-                  <div className="text-[10.5px] text-[#8E96A5] truncate">Demo video + B-roll + beat + title</div>
+                  <div className="font-display text-xs font-semibold text-ink">Load Sample Reel Kit</div>
+                  <div className="text-[10.5px] text-ink-2 truncate">Demo video + B-roll + beat + title</div>
                 </div>
               </button>
             </div>
@@ -514,8 +486,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-signal-500" />
-                <h2 className="text-sm font-bold text-[#F1F3F5]">Your Projects</h2>
-                <span className="px-1.5 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#8E96A5]">
+                <h2 className="font-display text-sm font-bold text-ink">Your Projects</h2>
+                <span className="px-1.5 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-ink-2">
                   {projects.length}
                 </span>
               </div>
@@ -523,18 +495,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
               <div className="flex items-center gap-2">
                 {projects.length > 0 && (
                   <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-[#636976] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
                       placeholder="Filter projects…"
-                      className="h-7 w-44 pl-8 pr-2.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500 outline-none text-[11px] text-[#F1F3F5] placeholder:text-[#636976]"
+                      className="h-7 w-44 pl-8 pr-2.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500 outline-none text-[11px] text-ink placeholder:text-ink-muted"
                     />
                   </div>
                 )}
                 <button
                   onClick={() => void refreshHubData()}
-                  className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1.5"
+                  className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
                   title="Refresh project list"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingProjects ? 'animate-spin' : ''}`} />
@@ -543,10 +515,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                 {window.shutdacut && (
                   <button
                     onClick={() => window.shutdacut?.openWorkspaceFolder('projects')}
-                    className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1.5"
+                    className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
                     title="Open Projects folder in Windows Explorer"
                   >
-                    <FolderOpen className="w-3 h-3" />
+                    <DuotoneFolder className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Projects Folder</span>
                   </button>
                 )}
@@ -555,13 +527,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
             {filteredProjects.length === 0 ? (
               <div className="p-10 rounded-xl bg-carbon-900/70 border border-dashed border-[var(--hairline-strong)] text-center space-y-2">
-                <Film className="w-7 h-7 text-[#636976] mx-auto" />
-                <div className="text-xs font-semibold text-[#F1F3F5]">
+                <DuotoneFilm className="w-8 h-8 text-ink-muted mx-auto" />
+                <div className="font-display text-xs font-semibold text-ink">
                   {projects.length === 0
                     ? 'No saved projects yet'
                     : `No projects matching "${query}"`}
                 </div>
-                <p className="text-[11px] text-[#8E96A5] max-w-md mx-auto">
+                <p className="text-[11px] text-ink-2 max-w-md mx-auto">
                   {projects.length === 0
                     ? 'Click "Create Project" above to start your first timeline — press Ctrl+S inside the editor and your projects will appear here with visual thumbnails.'
                     : 'Try clearing your search filter to see all saved projects.'}
@@ -581,7 +553,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                       className="group rounded-xl bg-carbon-900 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden cursor-pointer transition-all hover:-translate-y-0.5 shadow-md hover:shadow-xl flex flex-col"
                     >
                       {/* Project Thumbnail Area */}
-                      <div className="relative h-36 bg-carbon-950 overflow-hidden">
+                      <div className="relative h-36 bg-[#0B0D12] overflow-hidden">
                         {proj.thumbnailDataUrl ? (
                           <img
                             src={proj.thumbnailDataUrl}
@@ -592,8 +564,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                           <div
                             className={`w-full h-full bg-gradient-to-br ${CARD_GRADIENTS[idx % CARD_GRADIENTS.length]} flex flex-col items-center justify-center gap-1.5`}
                           >
-                            <BrandMark size={34} className="opacity-80" />
-                            <span className="text-[9.5px] font-mono uppercase tracking-widest text-[#9AA0AC]/70">
+                            <BrandMark size={34} className="opacity-85" />
+                            <span className="text-[9.5px] font-mono uppercase tracking-widest text-white/70">
                               {proj.aspectRatio || '16:9'} Timeline
                             </span>
                           </div>
@@ -603,18 +575,18 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
                         {/* Top-left Aspect + FPS Pill */}
                         <div className="absolute top-2 left-2 flex items-center gap-1">
-                          <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-[9.5px] font-mono text-[#F1F3F5]">
+                          <span className="px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-[9.5px] font-mono text-white">
                             {proj.aspectRatio || '16:9'}
                           </span>
                           {proj.fps && (
-                            <span className="px-1.5 py-0.5 rounded bg-black/70 border border-white/10 text-[9.5px] font-mono text-signal-400">
+                            <span className="px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-[9.5px] font-mono text-[#FFBE76]">
                               {proj.fps}fps
                             </span>
                           )}
                         </div>
 
                         {/* Bottom-right Duration Badge */}
-                        <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-[#F1F3F5]">
+                        <div className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-white">
                           {formatDuration(proj.durationMs)}
                         </div>
 
@@ -622,10 +594,10 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                         <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                           <button
                             onClick={(e) => void handleDuplicate(e, proj.filePath)}
-                            className="p-1.5 rounded bg-black/75 hover:bg-signal-500 text-white hover:text-[#0C0D0F] transition-colors"
+                            className="p-1.5 rounded bg-black/75 hover:bg-signal-500 text-white hover:text-signal-fg transition-colors"
                             title="Duplicate Project"
                           >
-                            <Copy className="w-3 h-3" />
+                            <DuotoneCopy className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={(e) => {
@@ -635,7 +607,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                             className="p-1.5 rounded bg-black/75 hover:bg-carbon-700 text-white transition-colors"
                             title="Show in Explorer"
                           >
-                            <FolderOpen className="w-3 h-3" />
+                            <DuotoneFolder className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={(e) => void handleDelete(e, proj.filePath)}
@@ -653,12 +625,12 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
                       {/* Card Footer Metadata */}
                       <div className="p-3 space-y-1">
-                        <div className="text-xs font-semibold text-[#F1F3F5] truncate group-hover:text-signal-400 transition-colors">
+                        <div className="font-display text-xs font-semibold text-ink truncate group-hover:text-signal-500 transition-colors">
                           {proj.name}
                         </div>
-                        <div className="flex items-center justify-between text-[10px] font-mono text-[#7D8594]">
+                        <div className="flex items-center justify-between text-[10px] font-mono text-ink-muted">
                           <span>{proj.clipCount ?? 0} clips</span>
-                          <span className="text-signal-400/90">{formatRelativeTime(proj.updatedAt)}</span>
+                          <span className="text-signal-500">{formatRelativeTime(proj.updatedAt)}</span>
                         </div>
                       </div>
                     </div>
@@ -671,7 +643,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
       </main>
 
       {/* Bottom Workspace Footer */}
-      <footer className="h-10 shrink-0 bg-carbon-900 border-t border-[var(--hairline)] px-4 flex items-center justify-between gap-3 text-[11px] text-[#7D8594]">
+      <footer className="h-10 shrink-0 studio-panel px-4 flex items-center justify-between gap-3 text-[11px] text-ink-2 mt-[var(--shell-gap)]">
         <div className="flex items-center gap-2 min-w-0">
           <FolderCog className="w-3.5 h-3.5 text-signal-500 shrink-0" />
           <span className="truncate font-mono text-[10.5px]">
@@ -680,7 +652,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
           {window.shutdacut && (
             <button
               onClick={() => void handleChangeWorkspace()}
-              className="px-2 py-0.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[10px] text-[#9AA0AC] hover:text-[#F1F3F5] shrink-0"
+              className="px-2 py-0.5 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[10px] text-ink-2 hover:text-ink shrink-0"
             >
               Change
             </button>
@@ -693,7 +665,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
           rel="noopener noreferrer"
           className="h-6 px-2.5 rounded bg-[#FFDD00] hover:bg-[#FFD000] text-[#181920] text-[10.5px] font-bold inline-flex items-center gap-1.5 transition-colors shrink-0"
         >
-          <Coffee className="w-3 h-3" />
+          <DuotoneCoffee className="w-3.5 h-3.5" />
           <span>Support ShutDaCut</span>
         </a>
       </footer>

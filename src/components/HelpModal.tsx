@@ -22,6 +22,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useEditorStore } from '../store/editorStore';
+import { DuotoneCoffee, DuotoneGuide } from './StudioIcons';
 
 type GuideTabId = 'quickstart' | 'workflows' | 'shortcuts' | 'engine';
 
@@ -310,13 +311,13 @@ export const HelpModal: React.FC = () => {
         <div className="px-4 py-3 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-7 h-7 rounded bg-signal-500/15 border border-signal-500/35 grid place-items-center shrink-0">
-              <HelpCircle className="w-4 h-4 text-signal-500" />
+              <DuotoneGuide className="w-4 h-4 text-signal-500" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-xs font-bold uppercase tracking-wider text-[#F1F3F5] truncate">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wider text-ink truncate">
                 ShutDaCut — How to Use &amp; Studio Workflows
               </h2>
-              <p className="text-[10px] text-[#7D8594] truncate">
+              <p className="text-[10px] text-ink-muted truncate">
                 Step-by-step editing recipes, real-world use cases, keyboard shortcuts &amp; GPU export guide
               </p>
             </div>
@@ -330,10 +331,10 @@ export const HelpModal: React.FC = () => {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`h-7 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-colors border ${
+                  className={`h-7 px-2.5 rounded text-[11px] font-display font-semibold flex items-center gap-1.5 transition-colors border ${
                     isActive
-                      ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
-                      : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5] hover:bg-carbon-800'
+                      ? 'bg-signal-500 text-signal-fg border-signal-600'
+                      : 'bg-carbon-850 text-ink-2 border-[var(--hairline)] hover:text-ink hover:bg-carbon-800'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" />
@@ -707,17 +708,17 @@ export const HelpModal: React.FC = () => {
             className="h-7 px-3 rounded bg-[#FFDD00] hover:bg-[#FFD000] text-[#181920] text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors"
             title="Support ShutDaCut development on Buy Me a Coffee"
           >
-            <Coffee className="w-3.5 h-3.5" />
+            <DuotoneCoffee className="w-3.5 h-3.5" />
             Buy Me a Coffee
           </a>
           <div className="flex items-center gap-2">
-            <span className="text-[10px] text-[#636976] hidden sm:inline">
-              Press <kbd className="px-1 py-0.5 rounded bg-carbon-800 font-mono text-[#9AA0AC]">?</kbd> anytime to open
+            <span className="text-[10px] text-ink-muted hidden sm:inline">
+              Press <kbd className="px-1 py-0.5 rounded bg-carbon-800 font-mono text-ink-2">?</kbd> anytime to open
               this guide
             </span>
             <button
               onClick={() => setHelpModalOpen(false)}
-              className="h-7 px-4 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-xs font-bold"
+              className="h-7 px-4 rounded bg-signal-500 hover:bg-signal-400 text-signal-fg font-display text-xs font-bold"
             >
               Got It
             </button>

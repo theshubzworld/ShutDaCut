@@ -1,8 +1,8 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.6.1",
-  "description": "Free, local-first AI video editor for Windows — 60fps multi-track timeline, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, 4 Studio Themes, and NVIDIA NVENC + NGX 4K upscaling.",
+  "version": "0.6.2",
+  "description": "Free, local-first AI video editor for Windows — 60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, and NVIDIA NVENC + NGX 4K upscaling.",
   "license": "Apache-2.0",
   "author": {
     "name": "theshubzworld",
@@ -29,6 +29,10 @@
     "package:win": "npm run build && electron-builder --win"
   },
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@fontsource/space-grotesk": "^5.3.1",
+    "@phosphor-icons/react": "^2.1.10",
     "clsx": "^2.1.1",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",

@@ -41,6 +41,14 @@ import {
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { useEditorStore } from '../store/editorStore';
 import { AudioMeter } from './AudioMeter';
+import {
+  StudioBladeIcon,
+  StudioMagnetIcon,
+  StudioRippleIcon,
+  StudioSelectIcon,
+  StudioSlipIcon,
+  StudioSplitIcon,
+} from './StudioIcons';
 
 const TRACK_HEADER_W = 216;
 const TRACK_ROW_H = 56;
@@ -1056,7 +1064,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
   return (
     <section
       style={{ height }}
-      className="shrink-0 bg-carbon-900 flex flex-col overflow-hidden"
+      className="shrink-0 studio-panel flex flex-col"
     >
       {/* Compact Pro Timeline Toolbar */}
       <div className="h-9 shrink-0 px-2.5 border-b border-[var(--hairline)] bg-carbon-850 flex items-center justify-between gap-2 overflow-hidden">
@@ -1087,12 +1095,12 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               onClick={() => setActiveTool('select')}
               className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
                 activeTool === 'select'
-                  ? 'bg-carbon-750 text-[#F1F3F5] font-semibold shadow-sm'
-                  : 'text-[#636976] hover:text-[#9AA0AC]'
+                  ? 'bg-carbon-750 text-ink font-semibold shadow-sm'
+                  : 'text-ink-muted hover:text-ink-2'
               }`}
               title="Select & Move Tool (V)"
             >
-              <MousePointer2 className="w-3 h-3" />
+              <StudioSelectIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Select</span>
               <span className="text-[9px] font-mono opacity-60">V</span>
             </button>
@@ -1100,12 +1108,12 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               onClick={() => setActiveTool(activeTool === 'blade' ? 'select' : 'blade')}
               className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
                 activeTool === 'blade'
-                  ? 'bg-signal-500 text-[#0C0D0F] font-bold shadow-sm'
-                  : 'text-[#636976] hover:text-[#9AA0AC]'
+                  ? 'bg-signal-500 text-signal-fg font-bold shadow-sm'
+                  : 'text-ink-muted hover:text-ink-2'
               }`}
               title="Blade Cut Tool (B) — click again to deselect back to Select"
             >
-              <Scissors className="w-3 h-3" />
+              <StudioBladeIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Blade</span>
               <span className="text-[9px] font-mono opacity-75">B</span>
             </button>
@@ -1113,12 +1121,12 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               onClick={() => setActiveTool(activeTool === 'slip' ? 'select' : 'slip')}
               className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 transition-colors ${
                 activeTool === 'slip'
-                  ? 'bg-signal-500 text-[#0C0D0F] font-bold shadow-sm'
-                  : 'text-[#636976] hover:text-[#9AA0AC]'
+                  ? 'bg-signal-500 text-signal-fg font-bold shadow-sm'
+                  : 'text-ink-muted hover:text-ink-2'
               }`}
               title="Slip / Slide Tool (Y) — Drag clip to slip source in/out; hold Shift to slide between neighbors"
             >
-              <MoveHorizontal className="w-3 h-3" />
+              <StudioSlipIcon className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Slip</span>
               <span className="text-[9px] font-mono opacity-75">Y</span>
             </button>
@@ -1126,10 +1134,12 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
 
           <button
             onClick={splitAtPlayhead}
-            className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline)] text-[11px] text-[#9AA0AC] hover:text-[#F1F3F5] transition-colors"
+            className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink transition-colors flex items-center gap-1"
             title="Split at playhead (C)"
           >
-            Split <span className="text-[9px] font-mono opacity-60">C</span>
+            <StudioSplitIcon className="w-3.5 h-3.5 text-signal-500" />
+            <span>Split</span>
+            <span className="text-[9px] font-mono opacity-60">C</span>
           </button>
 
           <button
@@ -1192,24 +1202,25 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             onClick={() => setSnapEnabled(!snapEnabled)}
             className={`h-6 px-2 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
               snapEnabled
-                ? 'bg-signal-500 text-[#0C0D0F] border-signal-600 shadow-sm'
-                : 'bg-carbon-900 text-[#636976] hover:text-[#9AA0AC] border-[var(--hairline)]'
+                ? 'bg-signal-500 text-signal-fg border-signal-600 shadow-sm'
+                : 'bg-carbon-900 text-ink-muted hover:text-ink-2 border-[var(--hairline)]'
             }`}
             title="Magnetic Snapping (N) — click to toggle"
           >
-            <Magnet className="w-3 h-3" />
+            <StudioMagnetIcon className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Snap</span>
           </button>
           <button
             onClick={() => setRippleMode(!rippleMode)}
-            className={`h-6 px-2 rounded text-[11px] font-semibold border transition-colors ${
+            className={`h-6 px-2 rounded text-[11px] font-semibold flex items-center gap-1 border transition-colors ${
               rippleMode
-                ? 'bg-signal-500 text-[#0C0D0F] border-signal-600 shadow-sm'
-                : 'bg-carbon-900 text-[#636976] hover:text-[#9AA0AC] border-[var(--hairline)]'
+                ? 'bg-signal-500 text-signal-fg border-signal-600 shadow-sm'
+                : 'bg-carbon-900 text-ink-muted hover:text-ink-2 border-[var(--hairline)]'
             }`}
             title="Ripple Delete (R) — click to toggle"
           >
-            Ripple
+            <StudioRippleIcon className="w-3.5 h-3.5" />
+            <span>Ripple</span>
           </button>
 
           <div className="h-4 w-px bg-[var(--hairline-strong)] mx-1 hidden lg:block" />
@@ -1606,18 +1617,22 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                             onPointerLeave={() => {
                               if (bladeHover?.clipId === clip.id) setBladeHover(null);
                             }}
-                            className={`absolute top-1 bottom-1 rounded-[4px] border overflow-hidden group ${theme.bg} ${
+                            className={`absolute top-1 bottom-1 rounded-[5px] overflow-hidden group ${theme.bg} ${
                               clip.disabled ? 'opacity-40 grayscale' : ''
                             } ${
                               activeTool === 'blade' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
                             } ${
                               isSelected
                                 ? isPrimary
-                                  ? 'border-signal-400 ring-[1.5px] ring-signal-500/85 z-10'
-                                  : 'border-signal-500 ring-1 ring-signal-500/60 z-10'
-                                : theme.border
+                                  ? 'border-2 shadow-md z-10'
+                                  : 'border-[1.5px] z-10'
+                                : `border ${theme.border}`
                             }`}
-                            style={{ left: leftPx, width: widthPx }}
+                            style={{
+                              left: leftPx,
+                              width: widthPx,
+                              borderColor: isSelected ? 'var(--clip-frame)' : undefined,
+                            }}
                             title={`${clip.kind === 'text' ? clip.textStyle?.text || clip.name : clip.name} (${(clip.durationMs / 1000).toFixed(2)}s)`}
                           >
                             {/* Virtualized Frame-Accurate Filmstrip for Video Clips */}
@@ -1842,19 +1857,33 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               );
                             })()}
 
-                            {/* Left & Right Edge Trim Handles (hidden on micro slivers < 22px so you can still click/delete them) */}
+                            {/* Left & Right Tactile Trim Handles (bold white/accent grip pills when selected!) */}
                             {activeTool === 'select' && widthPx >= 22 && (
                               <>
                                 <div
                                   onPointerDown={(e) => startClipInteraction(e, clip, trackIdx, 'trim-left')}
-                                  className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-signal-500/90 transition-colors z-10"
+                                  className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center hover:bg-signal-500/80 transition-colors z-10"
                                   title="Trim start"
-                                />
+                                >
+                                  {isSelected && widthPx >= 36 && (
+                                    <span
+                                      className="w-[3px] h-4 rounded-full shadow-sm pointer-events-none"
+                                      style={{ backgroundColor: 'var(--clip-frame)' }}
+                                    />
+                                  )}
+                                </div>
                                 <div
                                   onPointerDown={(e) => startClipInteraction(e, clip, trackIdx, 'trim-right')}
-                                  className="absolute right-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-signal-500/90 transition-colors z-10"
+                                  className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize flex items-center justify-center hover:bg-signal-500/80 transition-colors z-10"
                                   title="Trim end"
-                                />
+                                >
+                                  {isSelected && widthPx >= 36 && (
+                                    <span
+                                      className="w-[3px] h-4 rounded-full shadow-sm pointer-events-none"
+                                      style={{ backgroundColor: 'var(--clip-frame)' }}
+                                    />
+                                  )}
+                                </div>
                               </>
                             )}
                           </div>

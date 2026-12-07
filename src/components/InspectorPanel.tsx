@@ -76,6 +76,13 @@ import {
 } from '../engine/customPresets';
 import { getPlayheadMs, subscribePlayhead } from '../engine/playheadClock';
 import { ColorScopesPanel } from './ColorScopesPanel';
+import {
+  DuotoneAudio,
+  DuotoneColor,
+  DuotoneSliders,
+  DuotoneTitles,
+  StudioReframeIcon,
+} from './StudioIcons';
 import { detectSilenceRanges } from '../engine/silenceCut';
 import {
   CAPTION_PRESETS,
@@ -490,34 +497,39 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     }
   };
 
-  const tabs: Array<{ id: InspectorTabId; label: string }> = [
-    { id: 'inspector', label: 'Inspector' },
-    { id: 'color', label: 'Color' },
-    { id: 'audio', label: 'Audio' },
-    { id: 'text', label: 'Text' },
+  const tabs: Array<{ id: InspectorTabId; label: string; icon: React.FC<{ className?: string }> }> = [
+    { id: 'inspector', label: 'Clip', icon: DuotoneSliders },
+    { id: 'color', label: 'Color', icon: DuotoneColor },
+    { id: 'audio', label: 'Audio', icon: DuotoneAudio },
+    { id: 'text', label: 'Text', icon: DuotoneTitles },
   ];
 
   return (
     <aside
       style={{ width }}
-      className="h-full shrink-0 bg-carbon-850 flex flex-col overflow-hidden"
+      className="h-full shrink-0 studio-panel studio-panel-glow flex flex-col"
     >
       {/* Top Tabs */}
       <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center gap-0.5 shrink-0">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setInspectorTab(t.id)}
-            className={`relative h-full px-2.5 text-[11px] font-medium transition-colors ${
-              inspectorTab === t.id ? 'text-[#F1F3F5]' : 'text-[#636976] hover:text-[#9AA0AC]'
-            }`}
-          >
-            {t.label}
-            {inspectorTab === t.id && (
-              <span className="absolute bottom-0 inset-x-1.5 h-[2px] bg-signal-500" />
-            )}
-          </button>
-        ))}
+        {tabs.map((t) => {
+          const TabIcon = t.icon;
+          const active = inspectorTab === t.id;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setInspectorTab(t.id)}
+              className={`relative h-full px-2 text-[11px] font-display font-semibold flex items-center gap-1 transition-colors ${
+                active ? 'text-ink' : 'text-ink-muted hover:text-ink-2'
+              }`}
+            >
+              <TabIcon className={`w-3.5 h-3.5 ${active ? 'text-signal-500' : 'opacity-70'}`} />
+              <span>{t.label}</span>
+              {active && (
+                <span className="absolute bottom-0 inset-x-1.5 h-[2px] bg-signal-500 rounded-full" />
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {/* Clip Header Summary */}
@@ -573,8 +585,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
             Select one or more clips (Ctrl/Shift+Click or drag box) to inspect &amp; batch edit.
           </div>
           <div className="pt-1.5 border-t border-[var(--hairline)] space-y-1.5">
-            <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#9AA0AC]">
-              1-Click Smart Reframe
+            <div className="text-[9.5px] font-display font-semibold uppercase tracking-wider text-ink-2 flex items-center gap-1.5">
+              <StudioReframeIcon className="w-3.5 h-3.5 text-signal-500" />
+              <span>1-Click Smart Reframe</span>
             </div>
             <div className="grid grid-cols-3 gap-1">
               <button

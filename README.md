@@ -27,7 +27,7 @@
 [**Why ShutDaCut**](#-why-shutdacut) ·
 [**Quick start**](#-quick-start) ·
 [**Features**](#-features) ·
-[**Themes**](#-studio-themes) ·
+[**Design Systems**](#-appearance-studio--8-design-systems) ·
 [**Shortcuts**](#-keyboard-shortcuts) ·
 [**Groq Whisper**](#-groq-whisper-subtitles--lyrics) ·
 [**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
@@ -57,6 +57,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
 | 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
+| 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
 | 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
 ### ShutDaCut at a glance
@@ -71,7 +72,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
 | Live WebAudio 3-Band EQ, Voice Changer & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
 | Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
-| Cozy Studio Themes & Universal Workspace | ✅ **4 themes** + 1-click folder | ❌ | ❌ |
+| Appearance Studio & Design Systems | ✅ **8 Design Systems** + Live Hover Preview + 4 Icon Packs | ❌ | ❌ |
 
 ---
 
@@ -123,16 +124,35 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 ---
 
-## 🎨 Studio Themes
+## 🎨 Appearance Studio & 8 Design Systems
 
-Switch instantly from the Top Bar palette button (persisted in `localStorage`). The Cinema Monitor always stays neutral `#08090B` dark so your color grading stays accurate in every theme:
+Click **Appearance** in the Top Bar or Project Hub (or run `Ctrl+K` → *Appearance Studio*) to open a **non-blocking right-side drawer** with **instant LUT-style Hover Preview**:
 
-| Theme | Vibe | Surface |
-| :-- | :-- | :-- |
-| **Warm Paper** | Cozy cream daylight desk | `#FBF8F3` |
-| **Matcha Cream** | Calm sage-tinted light studio | `#F5F9F3` |
-| **Carbon Dark** | Deep neutral charcoal studio | `#0C0D12` |
-| **Midnight Espresso** | Warm roasted-coffee dark mode | `#130F0C` |
+- **Live Hover-to-Preview:** Glide your cursor over any Design System card, Icon Pack, Panel Geometry, or Corner option to see the entire real workspace transform in real time without saving until you click.
+- **Hold-to-Peek (`Peek`):** Hold the eye button in the drawer header to temporarily fade the drawer out and inspect the full workspace behind it.
+- **Mix-and-Match Overrides:** Combine any skin with **4 Global Icon Packs** (`Apple Soft Fill`, `Studio Duotone`, `Hairline`, `Bold Deck` — dynamically updating both Phosphor and custom NLE vector icons), **Workspace Layout** (`Floating Bento` vs `Docked NLE`), and **Control Corners** (`4px` / `8px` / `Pill`).
+- **Color-True Monitor:** The Cinema Monitor always stays neutral `#08090B` dark so your color grading stays accurate in every light and dark Design System.
+- **100% Offline Bundled Typography:** Ships with locally bundled `Space Grotesk`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts.
+
+### Flagship 2026 Design Systems
+
+| Design System | Layout | Default Icons | Aesthetic & Signature Details |
+| :-- | :-: | :-: | :-- |
+| **Nixtio Bento** *(Default)* | Floating | Duotone | Floating dark Bento modules, amber spark accent, crisp white pill CTA & bold white clip trim handles |
+| **Apple Liquid Glass** | Floating | Soft Fill | Translucent frosted glass panels (`backdrop-filter`), deep oceanic radial canvas, iOS cyan glow & soft SF-style icons |
+| **Alabaster Ink** | Floating | Soft Fill | Crisp editorial daylight gallery, pure black pill CTA & WCAG-AA high-contrast status accents |
+| **Obsidian Dot** | Floating | Hairline | Dot-matrix studio canvas, top-edge specular highlight rim & ultra-clean hairline icons |
+
+### Classic & Studio Skins
+
+| Design System | Layout | Default Icons | Aesthetic & Signature Details |
+| :-- | :-: | :-: | :-- |
+| **Carbon Pro** | Docked | Duotone | Zero-gap classic broadcast NLE, neutral graphite panels & signal amber accent |
+| **Tactile Espresso** | Floating | Bold | Warm roasted-cocoa hardware deck, roasted gold highlights & bold tactile icons |
+| **Warm Paper** | Floating | Duotone | Editorial ivory desk with burnt terracotta accents for soft daylight editing |
+| **Matcha Zen** | Floating | Soft Fill | Calm botanical sage surface with deep forest green pill controls |
+
+> Try all **8 Design Systems live with Hover Preview** right on the [ShutDaCut Website](https://theshubzworld.github.io/ShutDaCut/#studio-look)!
 
 ---
 

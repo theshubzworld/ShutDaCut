@@ -3,21 +3,32 @@
 @tailwind utilities;
 
 /* ==========================================================================
-   SHUTDACUT PRO INTERFACE — 4 Cozy Studio Themes
-   Carbon Dark · Warm Paper · Matcha Cream · Midnight Espresso
-   Signal Amber (#F28C28) accent + Coral Playhead (#FF6B35)
+   SHUTDACUT APPEARANCE STUDIO — 8 Full-Transformation Design Systems
+   Flagship 2026: Nixtio Bento · Apple Liquid Glass · Alabaster Ink · Obsidian Dot
+   Classic & Cozy: Carbon Pro · Tactile Espresso · Warm Paper · Matcha Zen
    ========================================================================== */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --c-950: 8 9 11;       /* #08090B Deep Viewport / Timeline Well */
-  --c-900: 12 13 15;     /* #0C0D0F Chassis / Chrome */
-  --c-850: 17 19 23;     /* #111317 Docked Panels */
-  --c-800: 23 26 32;     /* #171A20 Elevated Controls */
-  --c-750: 29 33 41;     /* #1D2129 Active / Hover Surface */
-  --c-700: 37 42 52;     /* #252A34 Slider Tracks */
-  --c-600: 50 56 70;     /* #323846 Strong Dividers */
+  --c-950: 8 9 11;
+  --c-900: 12 13 15;
+  --c-850: 17 19 23;
+  --c-800: 23 26 32;
+  --c-750: 29 33 41;
+  --c-700: 37 42 52;
+  --c-600: 50 56 70;
+
+  --s-300: 255 190 118;
+  --s-400: 255 164 71;
+  --s-500: 242 140 40;
+  --s-600: 217 116 22;
+  --s-fg: 12 13 15;
+  --playhead-rgb: 255 107 53;
+
+  --ink-rgb: 241 243 245;
+  --ink-2-rgb: 154 160 172;
+  --ink-muted-rgb: 103 110 124;
 
   --hairline: rgba(255, 255, 255, 0.08);
   --hairline-strong: rgba(255, 255, 255, 0.15);
@@ -27,67 +38,390 @@
   --signal: #f28c28;
   --playhead: #ff6b35;
   --scroll-thumb: rgba(255, 255, 255, 0.14);
+
+  /* Design System Geometry & Surface Material */
+  --shell-bg: rgb(var(--c-900));
+  --shell-pattern: none;
+  --shell-pattern-size: auto;
+  --shell-pad: 0px;
+  --shell-gap: 0px;
+  --panel-radius: 0px;
+  --panel-bg: rgb(var(--c-850));
+  --panel-blur: 0px;
+  --panel-rim: none;
+  --panel-top-glow: none;
+  --ctrl-radius: 5px;
+  --cta-bg: rgb(var(--s-500));
+  --cta-fg: rgb(var(--s-fg));
+  --cta-radius: 5px;
+  --slider-h: 3px;
+  --slider-thumb: 11px;
+  --slider-thumb-r: 999px;
+  --clip-frame: #f28c28;
 }
 
+/* 1. NIXTIO BENTO (#1 Dribbble Video Editor Aesthetic) */
+[data-theme='nixtio'] {
+  color-scheme: dark;
+  --c-950: 10 10 14;
+  --c-900: 14 14 20;
+  --c-850: 20 20 28;
+  --c-800: 28 28 38;
+  --c-750: 37 37 50;
+  --c-700: 48 48 66;
+  --c-600: 66 66 88;
+
+  --s-300: 216 180 254;
+  --s-400: 192 132 252;
+  --s-500: 167 139 250;
+  --s-600: 139 92 246;
+  --s-fg: 12 12 18;
+  --playhead-rgb: 244 114 182;
+
+  --ink-rgb: 245 246 250;
+  --ink-2-rgb: 164 168 186;
+  --ink-muted-rgb: 108 112 132;
+
+  --hairline: rgba(255, 255, 255, 0.085);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
+  --ink: #f5f6fa;
+  --ink-2: #a4a8ba;
+  --ink-muted: #6c7084;
+  --signal: #a78bfa;
+  --playhead: #f472b6;
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+
+  --shell-bg: #0a0a0e;
+  --shell-pattern: radial-gradient(circle at 22% 14%, rgba(139, 92, 246, 0.14), transparent 46%),
+    radial-gradient(circle at 82% 84%, rgba(242, 140, 40, 0.09), transparent 44%);
+  --shell-pad: 6px;
+  --shell-gap: 6px;
+  --panel-radius: 14px;
+  --panel-bg: rgba(20, 20, 28, 0.94);
+  --panel-blur: 14px;
+  --panel-rim: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 12px 28px -12px rgba(0, 0, 0, 0.72);
+  --panel-top-glow: linear-gradient(90deg, transparent, rgba(167, 139, 250, 0.45), transparent);
+  --ctrl-radius: 999px;
+  --cta-bg: #ffffff;
+  --cta-fg: #0d0d12;
+  --cta-radius: 999px;
+  --slider-h: 4px;
+  --slider-thumb: 13px;
+  --clip-frame: #ffffff;
+}
+
+/* 2. APPLE LIQUID GLASS (iOS / macOS Tahoe Dark Frosted Glass) */
+[data-theme='liquid'] {
+  color-scheme: dark;
+  --c-950: 8 11 20;
+  --c-900: 14 18 32;
+  --c-850: 24 30 48;
+  --c-800: 36 44 66;
+  --c-750: 48 58 84;
+  --c-700: 62 74 104;
+  --c-600: 82 96 128;
+
+  --s-300: 255 204 112;
+  --s-400: 255 178 48;
+  --s-500: 255 159 10;
+  --s-600: 224 132 0;
+  --s-fg: 13 15 20;
+  --playhead-rgb: 255 69 58;
+
+  --ink-rgb: 248 250 255;
+  --ink-2-rgb: 185 196 220;
+  --ink-muted-rgb: 127 141 168;
+
+  --hairline: rgba(255, 255, 255, 0.14);
+  --hairline-strong: rgba(255, 255, 255, 0.25);
+  --ink: #f8faff;
+  --ink-2: #b9c4dc;
+  --ink-muted: #7f8da8;
+  --signal: #ff9f0a;
+  --playhead: #ff453a;
+  --scroll-thumb: rgba(255, 255, 255, 0.2);
+
+  --shell-bg: #0b1020;
+  --shell-pattern: radial-gradient(circle at 18% 16%, #243366 0%, #0e1324 50%, #080a10 100%);
+  --shell-pad: 7px;
+  --shell-gap: 7px;
+  --panel-radius: 16px;
+  --panel-bg: rgba(26, 33, 52, 0.62);
+  --panel-blur: 20px;
+  --panel-rim: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 14px 34px -12px rgba(0, 0, 0, 0.78);
+  --panel-top-glow: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  --ctrl-radius: 999px;
+  --cta-bg: #ff9f0a;
+  --cta-fg: #0d0f14;
+  --cta-radius: 999px;
+  --slider-h: 5px;
+  --slider-thumb: 14px;
+  --clip-frame: #ffffff;
+}
+
+/* 3. ALABASTER INK (HALO LAB Seto + Minimalist iPhone / Owlio Light!) */
+[data-theme='alabaster'] {
+  color-scheme: light;
+  --c-950: 237 240 245;
+  --c-900: 243 245 248;
+  --c-850: 255 255 255;
+  --c-800: 247 248 251;
+  --c-750: 234 237 243;
+  --c-700: 214 219 229;
+  --c-600: 184 191 204;
+
+  --s-300: 71 85 105;
+  --s-400: 36 41 51;
+  --s-500: 17 19 24;
+  --s-600: 0 0 0;
+  --s-fg: 255 255 255;
+  --playhead-rgb: 242 100 25;
+
+  --ink-rgb: 17 19 24;
+  --ink-2-rgb: 82 88 102;
+  --ink-muted-rgb: 130 137 152;
+
+  --hairline: rgba(15, 23, 42, 0.085);
+  --hairline-strong: rgba(15, 23, 42, 0.16);
+  --ink: #111318;
+  --ink-2: #525866;
+  --ink-muted: #828998;
+  --signal: #111318;
+  --playhead: #f26419;
+  --scroll-thumb: rgba(15, 23, 42, 0.2);
+
+  --shell-bg: #eef0f5;
+  --shell-pattern: radial-gradient(circle at 86% 94%, rgba(242, 140, 40, 0.13), transparent 46%),
+    radial-gradient(circle at 12% 10%, rgba(99, 102, 241, 0.08), transparent 45%);
+  --shell-pad: 7px;
+  --shell-gap: 7px;
+  --panel-radius: 16px;
+  --panel-bg: rgba(255, 255, 255, 0.92);
+  --panel-blur: 14px;
+  --panel-rim: 0 8px 24px -12px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --panel-top-glow: none;
+  --ctrl-radius: 999px;
+  --cta-bg: #111318;
+  --cta-fg: #ffffff;
+  --cta-radius: 999px;
+  --slider-h: 4px;
+  --slider-thumb: 13px;
+  --clip-frame: #111318;
+}
+
+/* 4. OBSIDIAN DOT (RonDesignLab PicGen + Linear Craft) */
+[data-theme='obsidian'] {
+  color-scheme: dark;
+  --c-950: 8 9 11;
+  --c-900: 11 12 15;
+  --c-850: 17 18 22;
+  --c-800: 23 25 31;
+  --c-750: 31 34 42;
+  --c-700: 42 46 56;
+  --c-600: 58 63 76;
+
+  --s-300: 255 198 130;
+  --s-400: 255 168 76;
+  --s-500: 242 140 40;
+  --s-600: 214 112 20;
+  --s-fg: 10 11 14;
+  --playhead-rgb: 242 140 40;
+
+  --ink-rgb: 246 247 249;
+  --ink-2-rgb: 156 161 176;
+  --ink-muted-rgb: 96 101 117;
+
+  --hairline: rgba(255, 255, 255, 0.09);
+  --hairline-strong: rgba(255, 255, 255, 0.18);
+  --ink: #f6f7f9;
+  --ink-2: #9ca1b0;
+  --ink-muted: #606575;
+  --signal: #f28c28;
+  --playhead: #f28c28;
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+
+  --shell-bg: #08090b;
+  --shell-pattern: radial-gradient(rgba(255, 255, 255, 0.11) 1px, transparent 1px);
+  --shell-pattern-size: 16px 16px;
+  --shell-pad: 6px;
+  --shell-gap: 6px;
+  --panel-radius: 12px;
+  --panel-bg: rgba(17, 18, 22, 0.92);
+  --panel-blur: 10px;
+  --panel-rim: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 30px -14px rgba(0, 0, 0, 0.85);
+  --panel-top-glow: linear-gradient(90deg, transparent, rgba(255, 180, 100, 0.5), rgba(147, 197, 253, 0.4), transparent);
+  --ctrl-radius: 8px;
+  --cta-bg: #ffffff;
+  --cta-fg: #090a0c;
+  --cta-radius: 999px;
+  --slider-h: 3px;
+  --slider-thumb: 12px;
+  --clip-frame: #ffffff;
+}
+
+/* 5. TACTILE ESPRESSO (Hardware Deck + Roasted Gold) */
 [data-theme='espresso'] {
   color-scheme: dark;
-  --c-950: 14 11 10;     /* #0E0B0A Deep Roasted Well */
-  --c-900: 20 17 15;     /* #14110F Warm Espresso Chrome */
-  --c-850: 27 23 20;     /* #1B1714 Cozy Docked Panels */
-  --c-800: 36 30 26;     /* #241E1A Elevated Controls */
-  --c-750: 46 38 33;     /* #2E2621 Active / Hover Surface */
-  --c-700: 58 49 42;     /* #3A312A Slider Tracks */
-  --c-600: 76 64 55;     /* #4C4037 Strong Dividers */
+  --c-950: 14 11 10;
+  --c-900: 20 17 15;
+  --c-850: 27 23 20;
+  --c-800: 36 30 26;
+  --c-750: 46 38 33;
+  --c-700: 58 49 42;
+  --c-600: 76 64 55;
 
-  --hairline: rgba(255, 236, 214, 0.09);
-  --hairline-strong: rgba(255, 236, 214, 0.16);
+  --s-300: 255 210 148;
+  --s-400: 250 178 88;
+  --s-500: 245 158 61;
+  --s-600: 214 124 34;
+  --s-fg: 20 15 12;
+  --playhead-rgb: 255 118 68;
+
+  --ink-rgb: 246 239 232;
+  --ink-2-rgb: 184 170 157;
+  --ink-muted-rgb: 130 116 104;
+
+  --hairline: rgba(255, 236, 214, 0.1);
+  --hairline-strong: rgba(255, 236, 214, 0.18);
   --ink: #f6efe8;
   --ink-2: #b8aa9d;
   --ink-muted: #827468;
   --signal: #f59e3d;
-  --playhead: #ff6b35;
+  --playhead: #ff7644;
   --scroll-thumb: rgba(255, 236, 214, 0.16);
+
+  --shell-bg: #120f0d;
+  --shell-pad: 4px;
+  --shell-gap: 4px;
+  --panel-radius: 6px;
+  --panel-bg: rgb(var(--c-850));
+  --panel-rim: inset 0 1px 0 rgba(255, 240, 220, 0.08), inset 0 -1px 0 rgba(0, 0, 0, 0.55);
+  --ctrl-radius: 4px;
+  --cta-bg: rgb(var(--s-500));
+  --cta-fg: rgb(var(--s-fg));
+  --cta-radius: 4px;
+  --slider-h: 5px;
+  --slider-thumb: 10px;
+  --slider-thumb-r: 2px;
+  --clip-frame: #f59e3d;
 }
 
+/* 6. WARM PAPER (Editorial Ivory + Burnt Terracotta) */
 [data-theme='paper'],
 [data-theme='light'] {
   color-scheme: light;
-  --c-950: 235 230 220;  /* #EBE6DC Warm Recessed Well */
-  --c-900: 245 241 233;  /* #F5F1E9 Warm Paper Chrome */
-  --c-850: 251 248 243;  /* #FBF8F3 Cozy Ivory Panels */
-  --c-800: 255 254 251;  /* #FFFEFB Crisp Paper Controls */
-  --c-750: 237 231 221;  /* #EDE7DD Active / Hover */
-  --c-700: 218 210 198;  /* #DAD2C6 Slider Tracks */
-  --c-600: 192 183 169;  /* #C0B7A9 Strong Dividers */
+  --c-950: 234 228 218;
+  --c-900: 244 239 230;
+  --c-850: 250 247 241;
+  --c-800: 255 254 251;
+  --c-750: 237 230 219;
+  --c-700: 217 208 195;
+  --c-600: 188 178 164;
 
-  --hairline: rgba(24, 25, 32, 0.09);
-  --hairline-strong: rgba(24, 25, 32, 0.17);
+  --s-300: 230 132 62;
+  --s-400: 214 102 32;
+  --s-500: 200 90 23;
+  --s-600: 168 71 15;
+  --s-fg: 255 253 249;
+  --playhead-rgb: 216 67 21;
+
+  --ink-rgb: 24 25 32;
+  --ink-2-rgb: 74 71 66;
+  --ink-muted-rgb: 118 112 103;
+
+  --hairline: rgba(24, 25, 32, 0.1);
+  --hairline-strong: rgba(24, 25, 32, 0.18);
   --ink: #181920;
-  --ink-2: #4c4a46;
-  --ink-muted: #78736b;
-  --signal: #d97416;
-  --playhead: #e64a19;
-  --scroll-thumb: rgba(24, 25, 32, 0.18);
+  --ink-2: #4a4742;
+  --ink-muted: #767067;
+  --signal: #c85a17;
+  --playhead: #d84315;
+  --scroll-thumb: rgba(24, 25, 32, 0.2);
+
+  --shell-bg: #e7e0d4;
+  --shell-pad: 5px;
+  --shell-gap: 5px;
+  --panel-radius: 10px;
+  --panel-bg: rgb(var(--c-850));
+  --panel-rim: 0 6px 18px -8px rgba(24, 25, 32, 0.14);
+  --ctrl-radius: 7px;
+  --cta-bg: #c85a17;
+  --cta-fg: #fffdf9;
+  --cta-radius: 7px;
+  --slider-h: 4px;
+  --slider-thumb: 12px;
+  --clip-frame: #c85a17;
 }
 
+/* 7. MATCHA ZEN (Botanical Sage + Forest Green) */
 [data-theme='matcha'] {
   color-scheme: light;
-  --c-950: 223 232 220;  /* #DFE8DC Soft Sage Well */
-  --c-900: 236 242 233;  /* #ECF2E9 Matcha Chrome */
-  --c-850: 245 249 243;  /* #F5F9F3 Matcha Cream Panels */
-  --c-800: 253 255 252;  /* #FDFFFC Crisp Controls */
-  --c-750: 226 236 222;  /* #E2ECDE Active / Hover */
-  --c-700: 201 214 196;  /* #C9D6C4 Slider Tracks */
-  --c-600: 173 189 167;  /* #ADBDA7 Strong Dividers */
+  --c-950: 221 232 218;
+  --c-900: 235 242 232;
+  --c-850: 245 249 243;
+  --c-800: 253 255 252;
+  --c-750: 224 236 220;
+  --c-700: 198 214 193;
+  --c-600: 166 186 160;
 
-  --hairline: rgba(20, 36, 24, 0.09);
-  --hairline-strong: rgba(20, 36, 24, 0.17);
-  --ink: #152118;
-  --ink-2: #415546;
-  --ink-muted: #687c6d;
-  --signal: #d97416;
-  --playhead: #e64a19;
-  --scroll-thumb: rgba(20, 36, 24, 0.18);
+  --s-300: 98 168 122;
+  --s-400: 64 142 94;
+  --s-500: 46 125 79;
+  --s-600: 33 99 61;
+  --s-fg: 248 255 250;
+  --playhead-rgb: 217 83 47;
+
+  --ink-rgb: 21 34 25;
+  --ink-2-rgb: 62 84 68;
+  --ink-muted-rgb: 98 120 104;
+
+  --hairline: rgba(20, 38, 25, 0.1);
+  --hairline-strong: rgba(20, 38, 25, 0.18);
+  --ink: #152219;
+  --ink-2: #3e5444;
+  --ink-muted: #627868;
+  --signal: #2e7d4f;
+  --playhead: #d9532f;
+  --scroll-thumb: rgba(20, 38, 25, 0.2);
+
+  --shell-bg: #d7e5d3;
+  --shell-pad: 6px;
+  --shell-gap: 6px;
+  --panel-radius: 13px;
+  --panel-bg: rgba(246, 250, 244, 0.94);
+  --panel-blur: 10px;
+  --panel-rim: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 8px 20px -10px rgba(24, 58, 36, 0.16);
+  --ctrl-radius: 10px;
+  --cta-bg: #2e7d4f;
+  --cta-fg: #f8fffa;
+  --cta-radius: 999px;
+  --slider-h: 4px;
+  --slider-thumb: 13px;
+  --clip-frame: #2e7d4f;
+}
+
+/* Live Mix-and-Match Overrides (Layout Feel & Corner Density) */
+[data-layout='floating'] {
+  --shell-pad: 7px;
+  --shell-gap: 7px;
+  --panel-radius: 14px;
+}
+[data-layout='docked'] {
+  --shell-pad: 0px;
+  --shell-gap: 0px;
+  --panel-radius: 0px;
+}
+[data-corners='sharp'] {
+  --ctrl-radius: 4px;
+  --cta-radius: 4px;
+}
+[data-corners='modern'] {
+  --ctrl-radius: 8px;
+  --cta-radius: 8px;
+}
+[data-corners='pill'] {
+  --ctrl-radius: 999px;
+  --cta-radius: 999px;
 }
 
 @layer base {
@@ -100,36 +434,197 @@
     padding: 0;
     overflow: hidden;
     user-select: none;
-    background: rgb(var(--c-900));
+    background: var(--shell-bg);
     color: var(--ink);
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
+
+  h1,
+  h2,
+  h3 {
+    font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+    letter-spacing: -0.015em;
+  }
 }
 
-/* Light & Espresso semantic ink overrides so utility classes stay razor-crisp in all 4 themes */
+/* ==========================================================================
+   Design System Shell & Floating Bento / Glass Panel Primitives
+   ========================================================================== */
+.studio-shell {
+  background-color: var(--shell-bg);
+  background-image: var(--shell-pattern);
+  background-size: var(--shell-pattern-size);
+  padding: var(--shell-pad);
+  transition: background-color 220ms ease, padding 200ms ease;
+}
+
+.studio-panel {
+  position: relative;
+  background: var(--panel-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-rim);
+  backdrop-filter: blur(var(--panel-blur));
+  -webkit-backdrop-filter: blur(var(--panel-blur));
+  overflow: hidden;
+  transition: border-radius 200ms ease, box-shadow 220ms ease, background 220ms ease;
+}
+
+/* Header bar panel (no overflow:hidden so menus/dropdowns float cleanly above panels) */
+.studio-panel-bar {
+  position: relative;
+  z-index: 30;
+  background: var(--panel-bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--panel-rim);
+  backdrop-filter: blur(var(--panel-blur));
+  -webkit-backdrop-filter: blur(var(--panel-blur));
+  margin-bottom: var(--shell-gap);
+  transition: border-radius 200ms ease, box-shadow 220ms ease, background 220ms ease, margin-bottom 200ms ease;
+}
+
+.studio-panel-glow::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14%;
+  right: 14%;
+  height: 1px;
+  background: var(--panel-top-glow);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.studio-cta {
+  background: var(--cta-bg) !important;
+  color: var(--cta-fg) !important;
+  border-radius: var(--cta-radius) !important;
+}
+
+/* ==========================================================================
+   Semantic Ink & Contrast Safety Layer across ALL Light & Dark Themes
+   ========================================================================== */
 [data-theme='light'] .text-\[\#F1F3F5\],
 [data-theme='paper'] .text-\[\#F1F3F5\],
 [data-theme='matcha'] .text-\[\#F1F3F5\],
-[data-theme='espresso'] .text-\[\#F1F3F5\] {
+[data-theme='alabaster'] .text-\[\#F1F3F5\],
+[data-theme='espresso'] .text-\[\#F1F3F5\],
+[data-theme='nixtio'] .text-\[\#F1F3F5\],
+[data-theme='liquid'] .text-\[\#F1F3F5\],
+[data-theme='obsidian'] .text-\[\#F1F3F5\] {
   color: var(--ink) !important;
 }
+
 [data-theme='light'] .text-\[\#9AA0AC\],
 [data-theme='paper'] .text-\[\#9AA0AC\],
 [data-theme='matcha'] .text-\[\#9AA0AC\],
-[data-theme='espresso'] .text-\[\#9AA0AC\] {
+[data-theme='alabaster'] .text-\[\#9AA0AC\],
+[data-theme='espresso'] .text-\[\#9AA0AC\],
+[data-theme='nixtio'] .text-\[\#9AA0AC\],
+[data-theme='liquid'] .text-\[\#9AA0AC\],
+[data-theme='obsidian'] .text-\[\#9AA0AC\],
+[data-theme='light'] .text-\[\#8E96A5\],
+[data-theme='paper'] .text-\[\#8E96A5\],
+[data-theme='matcha'] .text-\[\#8E96A5\],
+[data-theme='alabaster'] .text-\[\#8E96A5\],
+[data-theme='light'] .text-\[\#C8D0DC\],
+[data-theme='paper'] .text-\[\#C8D0DC\],
+[data-theme='matcha'] .text-\[\#C8D0DC\],
+[data-theme='alabaster'] .text-\[\#C8D0DC\] {
   color: var(--ink-2) !important;
 }
+
 [data-theme='light'] .text-\[\#636976\],
 [data-theme='paper'] .text-\[\#636976\],
 [data-theme='matcha'] .text-\[\#636976\],
-[data-theme='espresso'] .text-\[\#636976\] {
+[data-theme='alabaster'] .text-\[\#636976\],
+[data-theme='espresso'] .text-\[\#636976\],
+[data-theme='nixtio'] .text-\[\#636976\],
+[data-theme='liquid'] .text-\[\#636976\],
+[data-theme='obsidian'] .text-\[\#636976\],
+[data-theme='light'] .text-\[\#7D8594\],
+[data-theme='paper'] .text-\[\#7D8594\],
+[data-theme='matcha'] .text-\[\#7D8594\],
+[data-theme='alabaster'] .text-\[\#7D8594\] {
   color: var(--ink-muted) !important;
 }
+
 [data-theme='light'] .placeholder-\[\#636976\]::placeholder,
 [data-theme='paper'] .placeholder-\[\#636976\]::placeholder,
 [data-theme='matcha'] .placeholder-\[\#636976\]::placeholder,
-[data-theme='espresso'] .placeholder-\[\#636976\]::placeholder {
+[data-theme='alabaster'] .placeholder-\[\#636976\]::placeholder {
   color: var(--ink-muted) !important;
+}
+
+[data-theme='light'] .bg-signal-500.text-\[\#0C0D0F\],
+[data-theme='paper'] .bg-signal-500.text-\[\#0C0D0F\],
+[data-theme='matcha'] .bg-signal-500.text-\[\#0C0D0F\],
+[data-theme='alabaster'] .bg-signal-500.text-\[\#0C0D0F\] {
+  color: rgb(var(--s-fg)) !important;
+}
+
+/* Crisp WCAG-AA status colors on all Light themes (Alabaster, Paper, Matcha) */
+[data-theme='light'] .text-emerald-300,
+[data-theme='paper'] .text-emerald-300,
+[data-theme='matcha'] .text-emerald-300,
+[data-theme='alabaster'] .text-emerald-300,
+[data-theme='light'] .text-emerald-400,
+[data-theme='paper'] .text-emerald-400,
+[data-theme='matcha'] .text-emerald-400,
+[data-theme='alabaster'] .text-emerald-400 {
+  color: #0f764a !important;
+}
+
+[data-theme='light'] .text-amber-300,
+[data-theme='paper'] .text-amber-300,
+[data-theme='matcha'] .text-amber-300,
+[data-theme='alabaster'] .text-amber-300,
+[data-theme='light'] .text-amber-400,
+[data-theme='paper'] .text-amber-400,
+[data-theme='matcha'] .text-amber-400,
+[data-theme='alabaster'] .text-amber-400 {
+  color: #b45309 !important;
+}
+
+[data-theme='light'] .text-sky-300,
+[data-theme='paper'] .text-sky-300,
+[data-theme='matcha'] .text-sky-300,
+[data-theme='alabaster'] .text-sky-300,
+[data-theme='light'] .text-sky-400,
+[data-theme='paper'] .text-sky-400,
+[data-theme='matcha'] .text-sky-400,
+[data-theme='alabaster'] .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+[data-theme='light'] .text-rose-300,
+[data-theme='paper'] .text-rose-300,
+[data-theme='matcha'] .text-rose-300,
+[data-theme='alabaster'] .text-rose-300,
+[data-theme='light'] .text-rose-400,
+[data-theme='paper'] .text-rose-400,
+[data-theme='matcha'] .text-rose-400,
+[data-theme='alabaster'] .text-rose-400 {
+  color: #be123c !important;
+}
+
+[data-theme='light'] .text-purple-300,
+[data-theme='paper'] .text-purple-300,
+[data-theme='matcha'] .text-purple-300,
+[data-theme='alabaster'] .text-purple-300,
+[data-theme='light'] .text-purple-400,
+[data-theme='paper'] .text-purple-400,
+[data-theme='matcha'] .text-purple-400,
+[data-theme='alabaster'] .text-purple-400 {
+  color: #7e22ce !important;
+}
+
+[data-theme='paper'] .shadow-2xl,
+[data-theme='matcha'] .shadow-2xl,
+[data-theme='alabaster'] .shadow-2xl,
+[data-theme='light'] .shadow-2xl {
+  box-shadow: 0 20px 44px -14px rgba(15, 23, 42, 0.16), 0 4px 14px -4px rgba(15, 23, 42, 0.08);
 }
 
 .app-drag {
@@ -144,13 +639,13 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Precision straight-rail studio slider */
+/* Precision straight-rail studio slider (adapts height, thumb & accent per Design System!) */
 input[type='range'].pro-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 3px;
-  border-radius: 2px;
+  height: var(--slider-h);
+  border-radius: 999px;
   background: rgb(var(--c-700));
   outline: none;
   cursor: pointer;
@@ -159,18 +654,18 @@ input[type='range'].pro-slider {
 input[type='range'].pro-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
+  width: var(--slider-thumb);
+  height: var(--slider-thumb);
+  border-radius: var(--slider-thumb-r);
   background: #ffffff;
-  border: 2px solid #f28c28;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  border: 2px solid rgb(var(--s-500));
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.38);
   transition: transform 0.1s ease, background-color 0.1s ease;
 }
 
 input[type='range'].pro-slider::-webkit-slider-thumb:hover {
   transform: scale(1.18);
-  background: #ffbe76;
+  background: rgb(var(--s-300));
 }
 
 /* Crisp hardware-style micro switch */
@@ -187,8 +682,8 @@ input[type='range'].pro-slider::-webkit-slider-thumb:hover {
 }
 
 .pro-switch.is-on {
-  background: #f28c28;
-  border-color: #f28c28;
+  background: rgb(var(--s-500));
+  border-color: rgb(var(--s-500));
 }
 
 .pro-switch-thumb {
@@ -207,9 +702,9 @@ input[type='range'].pro-slider::-webkit-slider-thumb:hover {
   transform: translateX(14px);
 }
 
-/* Resizable splitters */
+/* Resizable splitters — seamlessly become the exact floating gap in Bento/Glass skins */
 .splitter-v {
-  width: 5px;
+  width: max(5px, var(--shell-gap));
   cursor: col-resize;
   background: transparent;
   position: relative;
@@ -220,18 +715,31 @@ input[type='range'].pro-slider::-webkit-slider-thumb:hover {
 .splitter-v::after {
   content: '';
   position: absolute;
-  inset: 0 2px;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 100%;
+  transform: translate(-50%, -50%);
+  border-radius: 99px;
+  background: transparent;
+  transition: background-color 0.14s ease, height 0.14s ease, width 0.14s ease;
+}
+
+[data-theme='dark']:not([data-layout='floating']) .splitter-v::after,
+[data-layout='docked'] .splitter-v::after {
+  width: 1px;
   background: var(--hairline);
-  transition: background-color 0.12s ease;
 }
 
 .splitter-v:hover::after,
 .splitter-v:active::after {
-  background: #f28c28;
+  width: 3px;
+  height: 44px;
+  background: rgb(var(--s-500));
 }
 
 .splitter-h {
-  height: 5px;
+  height: max(5px, var(--shell-gap));
   cursor: row-resize;
   background: transparent;
   position: relative;
@@ -242,17 +750,30 @@ input[type='range'].pro-slider::-webkit-slider-thumb:hover {
 .splitter-h::after {
   content: '';
   position: absolute;
-  inset: 2px 0;
+  top: 50%;
+  left: 50%;
+  height: 2px;
+  width: 100%;
+  transform: translate(-50%, -50%);
+  border-radius: 99px;
+  background: transparent;
+  transition: background-color 0.14s ease, width 0.14s ease, height 0.14s ease;
+}
+
+[data-theme='dark']:not([data-layout='floating']) .splitter-h::after,
+[data-layout='docked'] .splitter-h::after {
+  height: 1px;
   background: var(--hairline);
-  transition: background-color 0.12s ease;
 }
 
 .splitter-h:hover::after,
 .splitter-h:active::after {
-  background: #f28c28;
+  height: 3px;
+  width: 56px;
+  background: rgb(var(--s-500));
 }
 
-/* Clean uniform scrollbars (no jagged white blocks) */
+/* Clean uniform scrollbars */
 select {
   min-width: 0;
   max-width: 100%;
@@ -280,7 +801,7 @@ select {
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(242, 140, 40, 0.65);
+  background: rgb(var(--s-500) / 0.65);
   background-clip: padding-box;
 }
 

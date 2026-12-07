@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { IconContext } from '@phosphor-icons/react';
+import { AppearanceModal } from './components/AppearanceModal';
 import { CommandPalette } from './components/CommandPalette';
 import { ExportModal } from './components/ExportModal';
 import { HelpModal } from './components/HelpModal';
@@ -9,6 +11,7 @@ import { PreviewStage } from './components/PreviewStage';
 import { ProjectHub } from './components/ProjectHub';
 import { ScriptPanel } from './components/ScriptPanel';
 import { StartupSplash } from './components/StartupSplash';
+import { resolveIconWeight } from './components/StudioIcons';
 import { TimelineDock } from './components/TimelineDock';
 import { TopBar } from './components/TopBar';
 import { getPlayheadMs } from './engine/playheadClock';
@@ -17,6 +20,10 @@ import { useEditorStore } from './store/editorStore';
 export default function App() {
   const {
     appView,
+    theme,
+    iconPack,
+    previewTheme,
+    previewIconPack,
     showMediaPool,
     showScriptPanel,
     showInspector,
@@ -36,9 +43,14 @@ export default function App() {
   const [inspectorW, setInspectorW] = useState(314);
   const [timelineH, setTimelineH] = useState(314);
 
-  // Apply saved theme attribute on mount & detect FFmpeg / NVENC capabilities
+  // Apply saved theme, layout & corner attributes on mount & detect FFmpeg / NVENC capabilities
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', useEditorStore.getState().theme);
+    const st = useEditorStore.getState();
+    document.documentElement.setAttribute('data-theme', st.theme);
+    if (st.layoutMode === 'auto') document.documentElement.removeAttribute('data-layout');
+    else document.documentElement.setAttribute('data-layout', st.layoutMode);
+    if (st.cornerStyle === 'auto') document.documentElement.removeAttribute('data-corners');
+    else document.documentElement.setAttribute('data-corners', st.cornerStyle);
     if (window.shutdacut) {
       window.shutdacut
         .getCapabilities()
@@ -66,7 +78,9 @@ export default function App() {
         const inHubInput =
           targetHub &&
           (targetHub.tagName === 'INPUT' || targetHub.tagName === 'TEXTAREA' || targetHub.isContentEditable);
-        if (e.key === 'Escape' && s.helpModalOpen) {
+        if (e.key === 'Escape' && s.appearanceModalOpen) {
+          s.setAppearanceModalOpen(false);
+        } else if (e.key === 'Escape' && s.helpModalOpen) {
           s.setHelpModalOpen(false);
         } else if (!inHubInput && e.key === '?' && !ctrl) {
           e.preventDefault();
@@ -170,7 +184,9 @@ export default function App() {
         e.preventDefault();
         s.pasteClipsAtPlayhead();
       } else if (e.key === 'Escape') {
-        if (s.pasteAttributesModalOpen) {
+        if (s.appearanceModalOpen) {
+          s.setAppearanceModalOpen(false);
+        } else if (s.pasteAttributesModalOpen) {
           s.setPasteAttributesModalOpen(false);
         } else if (s.helpModalOpen) {
           s.setHelpModalOpen(false);
@@ -329,98 +345,107 @@ export default function App() {
     setSplashVisible(true);
   };
 
+  const resolvedIconWeight = resolveIconWeight(previewTheme ?? theme, previewIconPack ?? iconPack);
+
   return (
-    <div className="w-screen h-screen flex flex-col overflow-hidden bg-carbon-900 text-[#F1F3F5]">
-      {appView === 'hub' ? (
-        <ProjectHub onReplayIntro={replayIntroWithSound} />
-      ) : (
-        <>
-          <TopBar />
+    <IconContext.Provider value={{ weight: resolvedIconWeight }}>
+      <div
+        className={`w-screen h-screen flex flex-col overflow-hidden text-ink ${
+          appView === 'editor' ? 'studio-shell' : 'bg-carbon-900'
+        }`}
+      >
+        {appView === 'hub' ? (
+          <ProjectHub onReplayIntro={replayIntroWithSound} />
+        ) : (
+          <>
+            <TopBar />
 
-          {/* Resizable Upper Workspace */}
-          <div className="flex-1 min-h-0 flex overflow-hidden">
-            {showMediaPool && (
-              <>
-                <MediaPool width={mediaW} />
-                <div
-                  className="splitter-v"
-                  onPointerDown={startSplitter('x', mediaW, 1, 220, 420, setMediaW)}
-                  title="Drag to resize Media Pool"
-                />
-              </>
-            )}
+            {/* Resizable Upper Workspace */}
+            <div className="flex-1 min-h-0 flex overflow-hidden">
+              {showMediaPool && (
+                <>
+                  <MediaPool width={mediaW} />
+                  <div
+                    className="splitter-v"
+                    onPointerDown={startSplitter('x', mediaW, 1, 220, 420, setMediaW)}
+                    title="Drag to resize Media Pool"
+                  />
+                </>
+              )}
 
-            {showScriptPanel && (
-              <>
-                <ScriptPanel width={scriptW} />
-                <div
-                  className="splitter-v"
-                  onPointerDown={startSplitter('x', scriptW, 1, 210, 440, setScriptW)}
-                  title="Drag to resize Script Panel"
-                />
-              </>
-            )}
+              {showScriptPanel && (
+                <>
+                  <ScriptPanel width={scriptW} />
+                  <div
+                    className="splitter-v"
+                    onPointerDown={startSplitter('x', scriptW, 1, 210, 440, setScriptW)}
+                    title="Drag to resize Script Panel"
+                  />
+                </>
+              )}
 
-            <PreviewStage />
+              <PreviewStage />
 
-            {showInspector && (
-              <>
-                <div
-                  className="splitter-v"
-                  onPointerDown={startSplitter('x', inspectorW, -1, 270, 420, setInspectorW)}
-                  title="Drag to resize Inspector"
-                />
-                <InspectorPanel width={inspectorW} />
-              </>
-            )}
-          </div>
+              {showInspector && (
+                <>
+                  <div
+                    className="splitter-v"
+                    onPointerDown={startSplitter('x', inspectorW, -1, 270, 420, setInspectorW)}
+                    title="Drag to resize Inspector"
+                  />
+                  <InspectorPanel width={inspectorW} />
+                </>
+              )}
+            </div>
 
-          {/* Horizontal Splitter between Monitor & Timeline */}
-          <div
-            className="splitter-h"
-            onPointerDown={startSplitter('y', timelineH, -1, 200, 520, setTimelineH)}
-            title="Drag to resize Timeline"
+            {/* Horizontal Splitter between Monitor & Timeline */}
+            <div
+              className="splitter-h"
+              onPointerDown={startSplitter('y', timelineH, -1, 200, 520, setTimelineH)}
+              title="Drag to resize Timeline"
+            />
+
+            {/* Bottom Pro Multi-Track Timeline + Stereo Audio VU Meter */}
+            <TimelineDock height={timelineH} />
+
+            <CommandPalette />
+            <ExportModal />
+            <PasteAttributesModal />
+          </>
+        )}
+
+        <AppearanceModal />
+        <HelpModal />
+
+        {splashVisible && (
+          <StartupSplash
+            key={splashKey}
+            playSound={splashPlaySound}
+            onComplete={() => setSplashVisible(false)}
           />
+        )}
 
-          {/* Bottom Pro Multi-Track Timeline + Stereo Audio VU Meter */}
-          <TimelineDock height={timelineH} />
-
-          <CommandPalette />
-          <ExportModal />
-          <PasteAttributesModal />
-        </>
-      )}
-
-      <HelpModal />
-
-      {splashVisible && (
-        <StartupSplash
-          key={splashKey}
-          playSound={splashPlaySound}
-          onComplete={() => setSplashVisible(false)}
-        />
-      )}
-
-      {/* Subtle Toast Notifications */}
-      {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-16 z-50 flex flex-col gap-1.5 pointer-events-none">
-          {toasts.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => dismissToast(t.id)}
-              className={`pointer-events-auto px-3 py-1.5 rounded text-xs font-medium shadow-xl border text-left ${
-                t.tone === 'success'
-                  ? 'bg-carbon-800 border-emerald-500/50 text-emerald-300'
-                  : t.tone === 'error'
-                    ? 'bg-carbon-800 border-rose-500/50 text-rose-300'
-                    : 'bg-carbon-800 border-[var(--hairline-strong)] text-[#F1F3F5]'
-              }`}
-            >
-              {t.message}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+        {/* Subtle Toast Notifications */}
+        {toasts.length > 0 && (
+          <div className="fixed bottom-4 right-16 z-50 flex flex-col gap-1.5 pointer-events-none">
+            {toasts.map((t) => (
+              <button
+                key={t.id}
+                onClick={() => dismissToast(t.id)}
+                className={`pointer-events-auto px-3 py-1.5 rounded text-xs font-medium shadow-xl border text-left ${
+                  t.tone === 'success'
+                    ? 'bg-carbon-800 border-emerald-500/50 text-emerald-300'
+                    : t.tone === 'error'
+                      ? 'bg-carbon-800 border-rose-500/50 text-rose-300'
+                      : 'bg-carbon-800 border-[var(--hairline-strong)] text-[#F1F3F5]'
+                }`}
+              >
+                {t.message}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </IconContext.Provider>
   );
 }

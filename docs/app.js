@@ -1,37 +1,108 @@
 (() => {
   const REPO = 'theshubzworld/ShutDaCut';
-  const FALLBACK_VERSION = 'v0.5.1';
+  const FALLBACK_VERSION = 'v0.6.2';
 
-  // 1. 4-Theme Studio Switcher (Warm Paper, Matcha Cream, Carbon Dark, Midnight Espresso)
+  // 1. 8 Full-Transformation Design Systems with Instant Hover-to-Preview
   const THEMES = [
-    { id: 'paper', name: 'Warm Paper', swatch: 'linear-gradient(135deg, #fbf8f3 50%, #f97316 50%)' },
-    { id: 'matcha', name: 'Matcha Cream', swatch: 'linear-gradient(135deg, #f5f9f3 50%, #10b981 50%)' },
-    { id: 'dark', name: 'Carbon Dark', swatch: 'linear-gradient(135deg, #0c0d12 50%, #f97316 50%)' },
-    { id: 'espresso', name: 'Midnight Espresso', swatch: 'linear-gradient(135deg, #1c1612 50%, #fb923c 50%)' },
+    { id: 'nixtio', name: 'Nixtio Bento', sub: 'Floating · Duotone', defaultLayout: 'Floating', defaultIcons: 'Duotone', swatch: 'linear-gradient(135deg, #171920 50%, #ffffff 50%)' },
+    { id: 'liquid', name: 'Liquid Glass', sub: 'iOS Glass · Soft Fill', defaultLayout: 'Floating', defaultIcons: 'Soft Fill', swatch: 'linear-gradient(135deg, #122646 50%, #38bdf8 50%)' },
+    { id: 'alabaster', name: 'Alabaster Ink', sub: 'Daylight · Black CTA', defaultLayout: 'Floating', defaultIcons: 'Soft Fill', swatch: 'linear-gradient(135deg, #ffffff 50%, #0f172a 50%)' },
+    { id: 'obsidian', name: 'Obsidian Dot', sub: 'Dot-Matrix · Hairline', defaultLayout: 'Floating', defaultIcons: 'Hairline', swatch: 'linear-gradient(135deg, #0a0b0f 50%, #f28c28 50%)' },
+    { id: 'dark', name: 'Carbon Pro', sub: 'Docked NLE · Amber', defaultLayout: 'Docked', defaultIcons: 'Duotone', swatch: 'linear-gradient(135deg, #0c0d12 50%, #f97316 50%)' },
+    { id: 'espresso', name: 'Tactile Espresso', sub: 'Warm Deck · Bold', defaultLayout: 'Floating', defaultIcons: 'Bold', swatch: 'linear-gradient(135deg, #1c1612 50%, #fb923c 50%)' },
+    { id: 'paper', name: 'Warm Paper', sub: 'Editorial · Ivory', defaultLayout: 'Floating', defaultIcons: 'Duotone', swatch: 'linear-gradient(135deg, #fbf8f3 50%, #c85a17 50%)' },
+    { id: 'matcha', name: 'Matcha Zen', sub: 'Botanical · Soft Fill', defaultLayout: 'Floating', defaultIcons: 'Soft Fill', swatch: 'linear-gradient(135deg, #f5f9f3 50%, #2e7d4f 50%)' },
+  ];
+
+  const LAYOUTS = [
+    { id: 'auto', name: 'Auto' },
+    { id: 'floating', name: 'Floating Bento' },
+    { id: 'docked', name: 'Docked NLE' },
+  ];
+
+  const ICON_PACKS = [
+    { id: 'auto', name: 'Auto' },
+    { id: 'Soft Fill', name: 'Soft Fill' },
+    { id: 'Duotone', name: 'Duotone' },
+    { id: 'Hairline', name: 'Hairline' },
+    { id: 'Bold', name: 'Bold' },
   ];
 
   const root = document.documentElement;
   const themeBadge = document.getElementById('grade-theme-badge');
+  const livePill = document.getElementById('grade-live-pill');
+  const dsShell = document.getElementById('ds-live-shell');
+  const dsMetaBadge = document.getElementById('ds-meta-badge');
+
+  let savedTheme = localStorage.getItem('shutdacut-site-theme') || 'paper';
+  let savedLayout = 'auto';
+  let savedIcons = 'auto';
+  let hoverTheme = null;
+  let hoverLayout = null;
+  let hoverIcons = null;
+
+  function renderDesignState() {
+    const effThemeId = hoverTheme || savedTheme;
+    const effLayout = hoverLayout || savedLayout;
+    const effIcons = hoverIcons || savedIcons;
+    const skin = THEMES.find((t) => t.id === effThemeId) || THEMES[0];
+    const isPreview = Boolean(
+      (hoverTheme && hoverTheme !== savedTheme) ||
+        (hoverLayout && hoverLayout !== savedLayout) ||
+        (hoverIcons && hoverIcons !== savedIcons)
+    );
+
+    root.dataset.theme = skin.id;
+    if (dsShell) {
+      dsShell.dataset.ds = skin.id;
+      dsShell.dataset.dsLayout = effLayout;
+      dsShell.dataset.dsIcons = effIcons;
+    }
+
+    document.querySelectorAll('.theme-dot').forEach((dot) => {
+      dot.classList.toggle('active', dot.dataset.setTheme === savedTheme);
+    });
+    document.querySelectorAll('#theme-grid .swatch-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.setTheme === savedTheme);
+      btn.classList.toggle('previewing', Boolean(hoverTheme && btn.dataset.setTheme === hoverTheme));
+    });
+    document.querySelectorAll('#layout-pills .cap-pill-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.layout === effLayout);
+    });
+    document.querySelectorAll('#icon-pills .cap-pill-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.icons === effIcons);
+    });
+
+    if (themeBadge) themeBadge.textContent = skin.name;
+    if (livePill) livePill.textContent = isPreview ? `Hover Preview · ${skin.name}` : `Active · ${skin.name}`;
+    if (dsMetaBadge) {
+      const lText = effLayout === 'auto' ? skin.defaultLayout : effLayout === 'floating' ? 'Floating' : 'Docked';
+      const iText = effIcons === 'auto' ? skin.defaultIcons : effIcons;
+      dsMetaBadge.textContent = `${lText} · ${iText}`;
+    }
+  }
 
   function applyTheme(id) {
     const valid = THEMES.find((t) => t.id === id) || THEMES[0];
-    root.dataset.theme = valid.id;
+    savedTheme = valid.id;
+    hoverTheme = null;
     localStorage.setItem('shutdacut-site-theme', valid.id);
-
-    document.querySelectorAll('.theme-dot').forEach((dot) => {
-      dot.classList.toggle('active', dot.dataset.setTheme === valid.id);
-    });
-    document.querySelectorAll('#theme-grid .swatch-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.setTheme === valid.id);
-    });
-    if (themeBadge) themeBadge.textContent = `Theme · ${valid.name}`;
+    renderDesignState();
   }
 
   document.querySelectorAll('.theme-dot').forEach((dot) => {
+    dot.addEventListener('mouseenter', () => {
+      hoverTheme = dot.dataset.setTheme;
+      renderDesignState();
+    });
+    dot.addEventListener('mouseleave', () => {
+      hoverTheme = null;
+      renderDesignState();
+    });
     dot.addEventListener('click', () => applyTheme(dot.dataset.setTheme));
   });
 
-  // Build Theme Swatch Grid inside Showcase
+  // Build 8 Design System Cards with Live Hover-to-Preview
   const themeGrid = document.getElementById('theme-grid');
   if (themeGrid) {
     THEMES.forEach((t) => {
@@ -39,13 +110,72 @@
       btn.type = 'button';
       btn.className = 'swatch-btn';
       btn.dataset.setTheme = t.id;
-      btn.innerHTML = `<span class="swatch-dot" style="background:${t.swatch}"></span><span>${t.name}</span>`;
+      btn.innerHTML = `<span class="swatch-dot" style="background:${t.swatch}"></span><span><span>${t.name}</span><span class="swatch-sub">${t.sub}</span></span>`;
+      btn.addEventListener('mouseenter', () => {
+        hoverTheme = t.id;
+        renderDesignState();
+      });
+      btn.addEventListener('mouseleave', () => {
+        hoverTheme = null;
+        renderDesignState();
+      });
       btn.addEventListener('click', () => applyTheme(t.id));
       themeGrid.appendChild(btn);
     });
   }
 
-  applyTheme(localStorage.getItem('shutdacut-site-theme') || 'paper');
+  // Build Layout & Icon Pack Mix-and-Match Pills (also hover-previewable!)
+  const layoutPills = document.getElementById('layout-pills');
+  if (layoutPills) {
+    LAYOUTS.forEach((l) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cap-pill-btn';
+      btn.dataset.layout = l.id;
+      btn.textContent = l.name;
+      btn.addEventListener('mouseenter', () => {
+        hoverLayout = l.id;
+        renderDesignState();
+      });
+      btn.addEventListener('mouseleave', () => {
+        hoverLayout = null;
+        renderDesignState();
+      });
+      btn.addEventListener('click', () => {
+        savedLayout = l.id;
+        hoverLayout = null;
+        renderDesignState();
+      });
+      layoutPills.appendChild(btn);
+    });
+  }
+
+  const iconPills = document.getElementById('icon-pills');
+  if (iconPills) {
+    ICON_PACKS.forEach((ic) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cap-pill-btn';
+      btn.dataset.icons = ic.id;
+      btn.textContent = ic.name;
+      btn.addEventListener('mouseenter', () => {
+        hoverIcons = ic.id;
+        renderDesignState();
+      });
+      btn.addEventListener('mouseleave', () => {
+        hoverIcons = null;
+        renderDesignState();
+      });
+      btn.addEventListener('click', () => {
+        savedIcons = ic.id;
+        hoverIcons = null;
+        renderDesignState();
+      });
+      iconPills.appendChild(btn);
+    });
+  }
+
+  renderDesignState();
 
   // 2. Populate Mini Waveform Bars inside Hero Monitor
   const waveformEl = document.getElementById('mini-waveform');

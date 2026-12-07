@@ -15,6 +15,7 @@ import {
 import type { MediaKind } from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
+import { DuotoneEffects, DuotoneMedia, DuotoneTitles } from './StudioIcons';
 import { TitlesLibrary } from './TitlesLibrary';
 
 function formatDur(ms: number): string {
@@ -130,7 +131,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
       }}
       onDragLeave={() => setDragOver(false)}
       onDrop={handleDrop}
-      className={`h-full shrink-0 bg-carbon-850 flex flex-col overflow-hidden transition-colors ${
+      className={`h-full shrink-0 studio-panel flex flex-col transition-colors ${
         dragOver ? 'ring-1 ring-inset ring-signal-500 bg-signal-500/5' : ''
       }`}
     >
@@ -140,12 +141,13 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           <button
             type="button"
             onClick={() => setPoolTab('media')}
-            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'media'
-                ? 'bg-carbon-750 text-[#F1F3F5] shadow-sm'
-                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                ? 'bg-carbon-750 text-ink shadow-sm'
+                : 'text-ink-2 hover:text-ink'
             }`}
           >
+            <DuotoneMedia className="w-3.5 h-3.5 shrink-0" />
             <span>Media</span>
             {assets.length > 0 && (
               <span className="text-[9px] font-mono opacity-65 tabular-nums">{assets.length}</span>
@@ -154,25 +156,25 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           <button
             type="button"
             onClick={() => setPoolTab('titles')}
-            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'titles'
-                ? 'bg-signal-500/20 text-signal-500 border border-signal-500/40'
-                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
+                : 'text-ink-2 hover:text-ink'
             }`}
           >
-            <Type className="w-3 h-3 shrink-0" />
+            <DuotoneTitles className="w-3.5 h-3.5 shrink-0" />
             <span>Titles</span>
           </button>
           <button
             type="button"
             onClick={() => setPoolTab('effects')}
-            className={`h-6 rounded text-[10.5px] font-semibold flex items-center justify-center gap-1 transition-colors ${
+            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
               poolTab === 'effects'
-                ? 'bg-signal-500/20 text-signal-500 border border-signal-500/40'
-                : 'text-[#9AA0AC] hover:text-[#F1F3F5]'
+                ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
+                : 'text-ink-2 hover:text-ink'
             }`}
           >
-            <Sparkles className="w-3 h-3 shrink-0" />
+            <DuotoneEffects className="w-3.5 h-3.5 shrink-0" />
             <span>Effects</span>
           </button>
         </div>

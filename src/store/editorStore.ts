@@ -50,8 +50,36 @@ import {
 
 export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
 export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
-export type StudioThemeId = 'dark' | 'espresso' | 'paper' | 'matcha';
+export type StudioThemeId =
+  | 'nixtio'
+  | 'liquid'
+  | 'alabaster'
+  | 'obsidian'
+  | 'dark'
+  | 'espresso'
+  | 'paper'
+  | 'matcha';
+export type IconPackMode = 'auto' | 'fill' | 'duotone' | 'regular' | 'bold';
+export type LayoutFeelMode = 'auto' | 'floating' | 'docked';
+export type CornerStyleMode = 'auto' | 'sharp' | 'modern' | 'pill';
 export type AppViewId = 'hub' | 'editor';
+
+function applyAppearanceDom(
+  theme: StudioThemeId,
+  layoutMode: LayoutFeelMode,
+  cornerStyle: CornerStyleMode
+) {
+  try {
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-theme', theme);
+    if (layoutMode === 'auto') document.documentElement.removeAttribute('data-layout');
+    else document.documentElement.setAttribute('data-layout', layoutMode);
+    if (cornerStyle === 'auto') document.documentElement.removeAttribute('data-corners');
+    else document.documentElement.setAttribute('data-corners', cornerStyle);
+  } catch {
+    // ignore
+  }
+}
 
 function hasOverlapOnTrack(
   clips: TimelineClip[],
@@ -115,15 +143,36 @@ function createNextTrackOfType(tracks: Track[], type: TrackType): { track: Track
   return { track, tracks: nextTracks };
 }
 
+const VALID_THEMES: ReadonlySet<string> = new Set([
+  'nixtio',
+  'liquid',
+  'alabaster',
+  'obsidian',
+  'dark',
+  'espresso',
+  'paper',
+  'matcha',
+]);
+
 function loadSavedTheme(): StudioThemeId {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('shutdacut-theme') : null;
-    if (raw === 'dark' || raw === 'espresso' || raw === 'paper' || raw === 'matcha') return raw;
-    if (raw === 'light') return 'paper';
+    if (raw && VALID_THEMES.has(raw)) return raw as StudioThemeId;
+    if (raw === 'light') return 'alabaster';
   } catch {
     // ignore
   }
   return 'dark';
+}
+
+function loadSavedPref<T extends string>(key: string, allowed: readonly T[], fallback: T): T {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+    if (raw && (allowed as readonly string[]).includes(raw)) return raw as T;
+  } catch {
+    // ignore
+  }
+  return fallback;
 }
 
 export interface ToastItem {
@@ -265,6 +314,14 @@ interface EditorState {
   // Workspace layout state
   appView: AppViewId;
   theme: StudioThemeId;
+  iconPack: IconPackMode;
+  layoutMode: LayoutFeelMode;
+  cornerStyle: CornerStyleMode;
+  previewTheme: StudioThemeId | null;
+  previewIconPack: IconPackMode | null;
+  previewLayoutMode: LayoutFeelMode | null;
+  previewCornerStyle: CornerStyleMode | null;
+  appearanceModalOpen: boolean;
   helpModalOpen: boolean;
   workspaceMode: WorkspaceMode;
   showMediaPool: boolean;
@@ -319,6 +376,19 @@ interface EditorState {
   setAppView: (view: AppViewId) => void;
   startNewProject: (name: string, aspectRatio: AspectRatioId, fps: number) => void;
   setTheme: (theme: StudioThemeId) => void;
+  setIconPack: (pack: IconPackMode) => void;
+  setLayoutMode: (mode: LayoutFeelMode) => void;
+  setCornerStyle: (style: CornerStyleMode) => void;
+  setAppearancePreview: (
+    patch: {
+      theme?: StudioThemeId | null;
+      iconPack?: IconPackMode | null;
+      layoutMode?: LayoutFeelMode | null;
+      cornerStyle?: CornerStyleMode | null;
+    } | null
+  ) => void;
+  setAppearanceModalOpen: (v: boolean) => void;
+  resetAppearanceDefaults: () => void;
   toggleTheme: () => void;
   setHelpModalOpen: (v: boolean) => void;
   setWorkspaceMode: (mode: WorkspaceMode) => void;
@@ -608,6 +678,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   appView: 'hub',
   theme: loadSavedTheme(),
+  iconPack: loadSavedPref<IconPackMode>('shutdacut-icon-pack', ['auto', 'fill', 'duotone', 'regular', 'bold'], 'auto'),
+  layoutMode: loadSavedPref<LayoutFeelMode>('shutdacut-layout-mode', ['auto', 'floating', 'docked'], 'auto'),
+  cornerStyle: loadSavedPref<CornerStyleMode>('shutdacut-corner-style', ['auto', 'sharp', 'modern', 'pill'], 'auto'),
+  previewTheme: null,
+  previewIconPack: null,
+  previewLayoutMode: null,
+  previewCornerStyle: null,
+  appearanceModalOpen: false,
   helpModalOpen: false,
   workspaceMode: 'edit',
   showMediaPool: true,
@@ -696,16 +774,95 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
   setTheme: (theme) => {
+    const s = get();
     try {
-      if (typeof document !== 'undefined') document.documentElement.setAttribute('data-theme', theme);
       if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-theme', theme);
     } catch {
       // ignore
     }
-    set({ theme });
+    applyAppearanceDom(theme, s.previewLayoutMode ?? s.layoutMode, s.previewCornerStyle ?? s.cornerStyle);
+    set({ theme, previewTheme: null });
+  },
+  setIconPack: (iconPack) => {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-icon-pack', iconPack);
+    } catch {
+      // ignore
+    }
+    set({ iconPack, previewIconPack: null });
+  },
+  setLayoutMode: (layoutMode) => {
+    const s = get();
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-layout-mode', layoutMode);
+    } catch {
+      // ignore
+    }
+    applyAppearanceDom(s.previewTheme ?? s.theme, layoutMode, s.previewCornerStyle ?? s.cornerStyle);
+    set({ layoutMode, previewLayoutMode: null });
+  },
+  setCornerStyle: (cornerStyle) => {
+    const s = get();
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem('shutdacut-corner-style', cornerStyle);
+    } catch {
+      // ignore
+    }
+    applyAppearanceDom(s.previewTheme ?? s.theme, s.previewLayoutMode ?? s.layoutMode, cornerStyle);
+    set({ cornerStyle, previewCornerStyle: null });
+  },
+  setAppearancePreview: (patch) => {
+    const s = get();
+    if (!patch) {
+      applyAppearanceDom(s.theme, s.layoutMode, s.cornerStyle);
+      set({
+        previewTheme: null,
+        previewIconPack: null,
+        previewLayoutMode: null,
+        previewCornerStyle: null,
+      });
+      return;
+    }
+    const nextPreviewTheme = patch.theme !== undefined ? patch.theme : s.previewTheme;
+    const nextPreviewIcon = patch.iconPack !== undefined ? patch.iconPack : s.previewIconPack;
+    const nextPreviewLayout = patch.layoutMode !== undefined ? patch.layoutMode : s.previewLayoutMode;
+    const nextPreviewCorner = patch.cornerStyle !== undefined ? patch.cornerStyle : s.previewCornerStyle;
+    applyAppearanceDom(
+      nextPreviewTheme ?? s.theme,
+      nextPreviewLayout ?? s.layoutMode,
+      nextPreviewCorner ?? s.cornerStyle
+    );
+    set({
+      previewTheme: nextPreviewTheme,
+      previewIconPack: nextPreviewIcon,
+      previewLayoutMode: nextPreviewLayout,
+      previewCornerStyle: nextPreviewCorner,
+    });
+  },
+  setAppearanceModalOpen: (appearanceModalOpen) => {
+    if (!appearanceModalOpen) {
+      const s = get();
+      applyAppearanceDom(s.theme, s.layoutMode, s.cornerStyle);
+      set({
+        appearanceModalOpen: false,
+        previewTheme: null,
+        previewIconPack: null,
+        previewLayoutMode: null,
+        previewCornerStyle: null,
+      });
+    } else {
+      set({ appearanceModalOpen: true });
+    }
+  },
+  resetAppearanceDefaults: () => {
+    get().setAppearancePreview(null);
+    get().setTheme('nixtio');
+    get().setIconPack('auto');
+    get().setLayoutMode('auto');
+    get().setCornerStyle('auto');
   },
   toggleTheme: () => {
-    const order: StudioThemeId[] = ['dark', 'paper', 'matcha', 'espresso'];
+    const order: StudioThemeId[] = ['nixtio', 'liquid', 'alabaster', 'obsidian', 'dark', 'espresso', 'paper', 'matcha'];
     const cur = get().theme;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     get().setTheme(next);

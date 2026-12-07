@@ -197,7 +197,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
   return (
     <aside
       style={{ width }}
-      className="h-full shrink-0 bg-carbon-850 flex flex-col overflow-hidden"
+      className="h-full shrink-0 studio-panel flex flex-col"
     >
       {/* Tabs Header */}
       <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center justify-between shrink-0">

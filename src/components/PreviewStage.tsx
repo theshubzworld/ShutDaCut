@@ -1334,7 +1334,7 @@ export const PreviewStage: React.FC = () => {
   return (
     <section
       ref={stageRef}
-      className="flex-1 min-w-0 h-full bg-carbon-950 flex flex-col overflow-hidden relative"
+      className="flex-1 min-w-0 h-full studio-panel studio-panel-glow flex flex-col"
     >
       {/* Slim Top Monitor Bezel — exact h-9 (36px) aligned with Media, Script & Inspector headers */}
       <div className="h-9 px-2.5 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2 shrink-0 overflow-hidden">

@@ -6,7 +6,7 @@
     <title>ShutDaCut — Free Local-First AI Video Editor for Windows</title>
     <meta
       name="description"
-      content="Cut. Caption. Grade. Upscale. Free, open-source Windows 10/11 video editor with 60fps multi-track timeline, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, 4 Studio Themes, and NVIDIA NVENC + NGX 4K upscaling."
+      content="Cut. Caption. Grade. Upscale. Free, open-source Windows 10/11 video editor with 60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, and NVIDIA NVENC + NGX 4K upscaling."
     />
     <meta name="author" content="Shubz World (@theshubzworld)" />
     <link rel="icon" type="image/svg+xml" href="./assets/mark.svg" />
@@ -18,7 +18,7 @@
     <meta property="og:title" content="ShutDaCut — Free Local-First AI Video Editor for Windows" />
     <meta
       property="og:description"
-      content="60fps multi-track timeline, Groq Whisper word-synced karaoke, Premiere-style Color & WebAudio EQ, 4 Studio Themes, and optional NVIDIA NGX 4K upscaling. Apache 2.0."
+      content="60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced karaoke, Premiere-style Color & WebAudio EQ, and optional NVIDIA NGX 4K upscaling. Apache 2.0."
     />
     <meta property="og:image" content="https://theshubzworld.github.io/ShutDaCut/assets/og-banner.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -31,7 +31,7 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=2" />
+    <link rel="stylesheet" href="./styles.css?v=3" />
   </head>
   <body>
     <div class="clapper-ribbon" aria-hidden="true"></div>
@@ -45,7 +45,7 @@
 
         <nav class="nav-links" aria-label="Primary">
           <a href="#features">Features</a>
-          <a href="#studio-look">Themes</a>
+          <a href="#studio-look">Design Systems</a>
           <a href="#shortcuts">Shortcuts</a>
           <a href="#compare">Compare</a>
           <a href="#releases">Build</a>
@@ -53,11 +53,15 @@
         </nav>
 
         <div class="nav-actions">
-          <div class="theme-switcher" role="group" aria-label="Studio Theme Switcher">
-            <button type="button" class="theme-dot active" data-set-theme="paper" title="Warm Paper theme"></button>
-            <button type="button" class="theme-dot" data-set-theme="matcha" title="Matcha Cream theme"></button>
-            <button type="button" class="theme-dot" data-set-theme="dark" title="Carbon Dark theme"></button>
-            <button type="button" class="theme-dot" data-set-theme="espresso" title="Midnight Espresso theme"></button>
+          <div class="theme-switcher" role="group" aria-label="Design System Quick Switcher">
+            <button type="button" class="theme-dot" data-set-theme="nixtio" title="Nixtio Bento"></button>
+            <button type="button" class="theme-dot" data-set-theme="liquid" title="Apple Liquid Glass"></button>
+            <button type="button" class="theme-dot" data-set-theme="alabaster" title="Alabaster Ink"></button>
+            <button type="button" class="theme-dot" data-set-theme="obsidian" title="Obsidian Dot"></button>
+            <button type="button" class="theme-dot active" data-set-theme="paper" title="Warm Paper"></button>
+            <button type="button" class="theme-dot" data-set-theme="matcha" title="Matcha Zen"></button>
+            <button type="button" class="theme-dot" data-set-theme="dark" title="Carbon Pro"></button>
+            <button type="button" class="theme-dot" data-set-theme="espresso" title="Tactile Espresso"></button>
           </div>
           <a
             href="https://github.com/theshubzworld/ShutDaCut"
@@ -77,7 +81,7 @@
             href="https://github.com/theshubzworld/ShutDaCut/releases"
             class="btn btn-primary btn-sm"
           >
-            Get App <span class="btn-text-hide" data-latest-version>v0.6.1</span>
+            Get App <span class="btn-text-hide" data-latest-version>v0.6.2</span>
           </a>
         </div>
       </div>
@@ -127,7 +131,7 @@
             </div>
 
             <div class="release-meta">
-              <span class="meta-pill">Version: <strong data-latest-version>v0.6.1</strong></span>
+              <span class="meta-pill">Version: <strong data-latest-version>v0.6.2</strong></span>
               <span class="meta-pill">Export: <strong>NVENC + x264</strong></span>
               <span class="meta-pill">License: <strong>Apache 2.0</strong></span>
               <span class="meta-pill">Account: <strong>None required</strong></span>
@@ -357,51 +361,114 @@
               <ul class="feature-bullets">
                 <li>Instant in-place <code>Ctrl+S</code>, Recent Projects &amp; 45s Auto-Recovery</li>
                 <li>1-click <code>9:16</code> Reels/Shorts, <code>16:9</code> YouTube, <code>1:1</code> &amp; <code>4:5</code> canvas</li>
-                <li>4 cozy Studio Themes + toggleable Safe Zone guides</li>
+                <li>8 Full-Transformation Design Systems with Live Hover Preview</li>
               </ul>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- INTERACTIVE THEMES, COLOR WASHES & CAPTION STYLES -->
+      <!-- INTERACTIVE 8 DESIGN SYSTEMS, LIVE HOVER PREVIEW, COLOR WASHES & CAPTION STYLES -->
       <section class="section" id="studio-look">
         <div class="container">
-          <div class="showcase-panel">
+          <div class="showcase-panel showcase-panel-ds">
             <div>
-              <div class="section-kicker">Cozy Themes · Color Washes · Captions</div>
+              <div class="section-kicker">Appearance Studio · 8 Design Systems · Live Hover Preview</div>
               <h2 style="margin: 0 0 10px; font-size: clamp(1.55rem, 2.6vw, 2.08rem); font-weight: 800; letter-spacing: -0.03em;">
-                Make your studio feel yours — keep your monitor color-true.
+                Hover any Design System to transform the studio live.
               </h2>
               <p style="margin: 0; color: var(--ink-muted); font-size: 0.94rem;">
-                Try ShutDaCut's 4 live studio themes right on this page, mix cinematic gradient washes, and preview all
-                5 animated caption presets:
+                Just like ShutDaCut’s non-blocking right-side Appearance Drawer — <strong>hover</strong> any skin,
+                layout, or icon pack below to preview it live on both the mini editor and this page. <strong>Click</strong> to lock it in:
               </p>
 
-              <div class="control-group-label">1. Studio Theme (switches this page live)</div>
-              <div class="swatch-grid" id="theme-grid"></div>
+              <div class="control-group-label">1. Flagship 2026 &amp; Classic Design Systems (Hover to preview · Click to apply)</div>
+              <div class="swatch-grid ds-grid" id="theme-grid"></div>
 
-              <div class="control-group-label">2. Cinematic Color Wash</div>
-              <div class="caption-pills" id="wash-pills"></div>
+              <div class="ds-mix-row">
+                <div>
+                  <div class="control-group-label">2. Panel Geometry</div>
+                  <div class="caption-pills" id="layout-pills"></div>
+                </div>
+                <div>
+                  <div class="control-group-label">3. Icon Pack Weight</div>
+                  <div class="caption-pills" id="icon-pills"></div>
+                </div>
+              </div>
 
-              <div class="control-group-label">3. Word-Synced Caption Preset</div>
+              <div class="control-group-label">4. Cinematic Color Wash &amp; Caption Preset</div>
+              <div class="caption-pills" id="wash-pills" style="margin-bottom: 8px;"></div>
               <div class="caption-pills" id="caption-pills"></div>
             </div>
 
-            <div class="grade-canvas">
-              <div class="grade-wash-overlay" id="grade-wash-overlay"></div>
-              <div class="grade-hud-top">
-                <span class="grade-pill" id="grade-theme-badge">Theme · Warm Paper</span>
-                <span class="grade-pill" id="grade-wash-badge">Wash · Cinema</span>
-              </div>
-              <div class="grade-caption-stage">
-                <div class="grade-caption-preview style-karaoke" id="grade-caption-preview">
-                  Cut faster. <span>Keep every frame.</span>
+            <!-- Live Full-Transformation Mini ShutDaCut Studio Preview -->
+            <div class="ds-live-shell" id="ds-live-shell" data-ds="nixtio" data-ds-layout="auto" data-ds-icons="auto">
+              <!-- Mini TopBar -->
+              <div class="ds-mini-panel ds-mini-topbar">
+                <div class="ds-mini-brand">
+                  <span class="ds-mini-dot"></span>
+                  <strong>ShutDaCut</strong>
+                  <span class="ds-mini-chip" id="grade-theme-badge">Nixtio Bento</span>
+                </div>
+                <div class="ds-mini-top-right">
+                  <span class="ds-mini-meta" id="ds-meta-badge">Floating · Duotone</span>
+                  <span class="ds-mini-cta">Export MP4</span>
                 </div>
               </div>
-              <div class="grade-hud-bottom">
-                <span>Cinema Monitor · Neutral #08090B</span>
-                <span style="color: #34d399; font-weight: 700;">1:1 FFmpeg Parity ✓</span>
+
+              <!-- Mini Upper Workspace (Media + Color-True Cinema Monitor + Inspector) -->
+              <div class="ds-mini-middle">
+                <div class="ds-mini-panel ds-mini-media" aria-hidden="true">
+                  <div class="ds-mini-pane-head">Media</div>
+                  <div class="ds-mini-thumb-row">
+                    <span class="ds-mini-thumb"></span>
+                    <span class="ds-mini-thumb"></span>
+                  </div>
+                  <div class="ds-mini-thumb-row">
+                    <span class="ds-mini-thumb"></span>
+                    <span class="ds-mini-thumb"></span>
+                  </div>
+                </div>
+
+                <div class="ds-mini-panel ds-mini-monitor-wrap">
+                  <div class="grade-canvas ds-grade-canvas">
+                    <div class="grade-wash-overlay" id="grade-wash-overlay"></div>
+                    <div class="grade-hud-top">
+                      <span class="grade-pill" id="grade-live-pill">Live Studio</span>
+                      <span class="grade-pill" id="grade-wash-badge">Wash · Cinema</span>
+                    </div>
+                    <div class="grade-caption-stage">
+                      <div class="grade-caption-preview style-karaoke" id="grade-caption-preview">
+                        Cut faster. <span>Keep every frame.</span>
+                      </div>
+                    </div>
+                    <div class="grade-hud-bottom">
+                      <span>Monitor · Neutral #08090B</span>
+                      <span style="color: #34d399; font-weight: 700;">1:1 FFmpeg Parity ✓</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="ds-mini-panel ds-mini-inspector" aria-hidden="true">
+                  <div class="ds-mini-pane-head">Clip · FX</div>
+                  <div class="ds-mini-slider"><span></span></div>
+                  <div class="ds-mini-slider short"><span></span></div>
+                  <div class="ds-mini-slider mid"><span></span></div>
+                </div>
+              </div>
+
+              <!-- Mini Timeline with Tactile Selected Clip Handles -->
+              <div class="ds-mini-panel ds-mini-timeline" aria-hidden="true">
+                <div class="ds-mini-playhead"></div>
+                <div class="ds-mini-track">
+                  <span class="ds-mini-clip muted" style="width: 24%;"></span>
+                  <span class="ds-mini-clip selected" style="width: 44%;">
+                    <i class="ds-trim-bar"></i>
+                    <b>Hook_Main.mp4</b>
+                    <i class="ds-trim-bar"></i>
+                  </span>
+                  <span class="ds-mini-clip muted" style="width: 26%;"></span>
+                </div>
               </div>
             </div>
           </div>
@@ -490,8 +557,8 @@
                   <td><span class="check-no">✕</span></td>
                 </tr>
                 <tr>
-                  <td>Cozy Studio Themes (Paper, Matcha, Dark, Espresso)</td>
-                  <td class="col-shutdacut"><span class="check-yes">✓</span> 4 built-in themes</td>
+                  <td>Appearance Studio &amp; Full-Transformation Design Systems</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> 8 Design Systems + Live Hover Preview + 4 Icon Packs</td>
                   <td><span class="check-no">✕</span></td>
                   <td><span class="check-no">✕</span></td>
                 </tr>
@@ -507,13 +574,13 @@
           <div class="trust-card">
             <div>
               <div class="section-kicker">Latest Release · <span id="latest-date">Open Source on GitHub</span></div>
-              <h3>ShutDaCut Studio <span data-latest-version>v0.6.1</span></h3>
+              <h3>ShutDaCut Studio <span data-latest-version>v0.6.2</span></h3>
             </div>
             <ul class="release-notes-list" id="latest-notes-list">
-              <li><strong>Live Hover Preview &amp; Full-Res WebGL2 3D LUTs:</strong> Hover any <code>.CUBE</code> LUT, FX Overlay, Sticker, Transition, Animation or Video FX to preview live at full HD sharpness (zero Undo clutter) + auto-generated LUT thumbnails.</li>
-              <li><strong>Adjustment Layers &amp; 5 Built-In Video FX Shaders:</strong> Drop an Adjustment Layer over multiple cuts to grade all clips underneath at once, plus Dream Glow, 35mm Film Grain, RGB Split, VHS Retro &amp; Cinema 2.39:1 Bars (1:1 FFmpeg parity).</li>
-              <li><strong>1-Click Beat Detection (Auto Markers):</strong> Local audio onset detection estimates BPM and places compact emerald snap-to-beat markers along the timeline ruler.</li>
-              <li><strong>Smart Asset Pack Organization:</strong> Automatic subfolder <code>Pack</code> filters, <code>★</code> Favorites, <code>▶</code> 1-click Audio Audition, and standalone transparent <code>.PNG</code> frame/letterbox overlay support.</li>
+              <li><strong>8 Full-Transformation Design Systems:</strong> Switch between <strong>Nixtio Bento</strong>, <strong>Apple Liquid Glass</strong>, <strong>Alabaster Ink</strong>, <strong>Obsidian Dot</strong>, <strong>Carbon Pro</strong>, <strong>Tactile Espresso</strong>, <strong>Warm Paper</strong> &amp; <strong>Matcha Zen</strong> — transforming panel geometry, glass blur, dot-matrix surfaces, CTA pills &amp; tactile clip trim handles.</li>
+              <li><strong>Live Hover-Preview Appearance Drawer:</strong> Non-blocking right-side Appearance Studio with instant LUT-style hover preview, Hold-to-<code>Peek</code> eye button &amp; live mix-and-match for <strong>4 Global Icon Packs</strong>, <strong>Floating Bento vs Docked NLE</strong> layout, and <strong>Control Corners</strong>.</li>
+              <li><strong>Studio Project Hub + Cinema Intro + Offline Fonts:</strong> Instant maximized launch, Pure D1 × T1-A startup animation, visual project grid with duplicate/delete, and locally bundled <code>Space Grotesk</code>, <code>Plus Jakarta Sans</code> &amp; <code>JetBrains Mono</code> fonts.</li>
+              <li><strong>Chunked NVENC GPU ×2 Export + 100 Native Motion Titles:</strong> Faster hardware H.264 export, 100 native animated title templates &amp; interactive tabbed studio guide.</li>
             </ul>
             <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
               <a
@@ -521,7 +588,7 @@
                 href="https://github.com/theshubzworld/ShutDaCut/releases/latest"
                 class="btn btn-primary btn-sm"
               >
-                Download (<span data-latest-version>v0.6.1</span>)
+                Download (<span data-latest-version>v0.6.2</span>)
               </a>
               <a
                 href="https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip"
@@ -847,7 +914,7 @@ npm run package:win  # builds Windows NSIS installer</code></pre>
                 href="https://github.com/theshubzworld/ShutDaCut/releases"
                 class="btn btn-primary btn-lg"
               >
-                Get ShutDaCut <span data-latest-version>v0.6.1</span>
+                Get ShutDaCut <span data-latest-version>v0.6.2</span>
               </a>
               <a
                 href="https://buymeacoffee.com/shubzworld"
@@ -954,6 +1021,6 @@ npm run package:win  # builds Windows NSIS installer</code></pre>
       </div>
     </footer>
 
-    <script src="./app.js?v=1"></script>
+    <script src="./app.js?v=3"></script>
   </body>
 </html>

@@ -353,6 +353,14 @@ export const CommandPalette: React.FC = () => {
         },
       },
       {
+        id: 'appearance-studio',
+        label: 'Open Appearance Studio (8 Design Systems & Icon Packs)',
+        hint: 'Nixtio Bento, Liquid Glass, Alabaster, Obsidian & more',
+        keywords: 'theme appearance skin design system icons layout glass bento light dark',
+        icon: Palette,
+        run: () => useEditorStore.getState().setAppearanceModalOpen(true),
+      },
+      {
         id: 'export',
         label: 'Export MP4 Video',
         hint: 'Shortcut: Ctrl+E',
