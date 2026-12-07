@@ -6,7 +6,7 @@
     <title>ShutDaCut — Free Local-First AI Video Editor for Windows</title>
     <meta
       name="description"
-      content="Cut. Caption. Grade. Upscale. Free, open-source Windows 10/11 video editor with 60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, and NVIDIA NVENC + NGX 4K upscaling."
+      content="Cut. Caption. Grade. Upscale. Free, open-source Windows 10/11 video editor with 60fps multi-track timeline, native C++ Direct3D 11 Hardware GPU export (150–170 fps at 4K60), 8 Design Systems with Live Hover Preview, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, and optional NVIDIA NGX 4K upscaling."
     />
     <meta name="author" content="Shubz World (@theshubzworld)" />
     <link rel="icon" type="image/svg+xml" href="./assets/mark.svg" />
@@ -18,7 +18,7 @@
     <meta property="og:title" content="ShutDaCut — Free Local-First AI Video Editor for Windows" />
     <meta
       property="og:description"
-      content="60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced karaoke, Premiere-style Color & WebAudio EQ, and optional NVIDIA NGX 4K upscaling. Apache 2.0."
+      content="60fps multi-track timeline, native C++ Hardware GPU 4K60 export (150–170 fps), 8 Design Systems with Live Hover Preview, Groq Whisper word-synced karaoke, Premiere-style Color & WebAudio EQ, and optional NVIDIA NGX 4K upscaling. Apache 2.0."
     />
     <meta property="og:image" content="https://theshubzworld.github.io/ShutDaCut/assets/og-banner.png" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -138,7 +138,7 @@
             </div>
 
             <p class="smartscreen-note">
-              100% local media &amp; FFmpeg export. Run straight from source in 30 seconds with
+              100% local media &amp; Hardware GPU export. Run straight from source in 30 seconds with
               <code>npm install &amp;&amp; npm start</code> or package a Windows installer via <code>npm run package:win</code>.
             </p>
           </div>
@@ -150,7 +150,7 @@
                 <div class="traffic-lights" aria-hidden="true">
                   <span></span><span></span><span></span>
                 </div>
-                <div class="monitor-title" id="monitor-title">ShutDaCut · 4K · up to 240 FPS · NVENC + NGX</div>
+                <div class="monitor-title" id="monitor-title">ShutDaCut · 4K60 · Hardware GPU + NGX</div>
               </div>
 
               <div class="cinema-viewport" id="cinema-viewport" style="--wipe: 52%;">
@@ -168,7 +168,7 @@
                   <div class="cinema-scene-art"></div>
                   <div class="cinema-subject">
                     <div class="cinema-subject-title" id="after-headline">RTX VSR 2× + Cinema Grade</div>
-                    <div class="cinema-subject-sub" id="after-sub">Crisp neural detail, warm amber highlights &amp; 1:1 FFmpeg parity.</div>
+                    <div class="cinema-subject-sub" id="after-sub">Crisp neural detail, warm amber highlights &amp; 1:1 Hardware GPU parity.</div>
                   </div>
                 </div>
 
@@ -204,7 +204,7 @@
                   <span class="tl-tag">T1</span>
                   <div class="tl-lane">
                     <div class="tl-clip tl-t1" style="flex: 1;">T Every frame feels</div>
-                    <div class="tl-clip tl-t1" style="flex: 1.05;">T sharper with NVENC</div>
+                    <div class="tl-clip tl-t1" style="flex: 1.05;">T faster on Hardware GPU</div>
                     <div class="tl-clip tl-t1" style="flex: 0.72;">T zero watermark</div>
                   </div>
                 </div>
@@ -243,7 +243,7 @@
           </div>
           <div class="metric-card">
             <div class="metric-val">1:1 <span class="accent">WYSIWYG</span></div>
-            <div class="metric-label">Exact monitor-to-FFmpeg parity</div>
+            <div class="metric-label">Exact monitor-to-GPU export parity</div>
           </div>
           <div class="metric-card">
             <div class="metric-val">4× <span class="accent">RTX</span></div>
@@ -264,7 +264,7 @@
             <h2>CapCut speed meets Premiere precision — 100% local on Windows.</h2>
             <p>
               Edit multi-track timelines, clean dead air, burn word-synced karaoke, color grade with live split-wipe
-              compare, and render with NVIDIA NVENC without uploading a single frame.
+              compare, and render at 150–170 fps in 4K60 on your Hardware GPU without uploading a single frame.
             </p>
           </div>
 
@@ -295,7 +295,7 @@
               <h3>Live Hover Preview, Adjustment Layers &amp; Video FX</h3>
               <p>Hover any <code>.CUBE</code> LUT, FX Overlay, Sticker, Transition or Shader to preview live at full HD WebGL2 sharpness with zero Undo clutter.</p>
               <ul class="feature-bullets">
-                <li><strong>Adjustment Layers:</strong> grade 10+ cut clips at once (1:1 FFmpeg parity)</li>
+                <li><strong>Adjustment Layers:</strong> grade 10+ cut clips at once (1:1 Hardware GPU parity)</li>
                 <li>5 built-in FX: Dream Glow, 35mm Grain, RGB Split, VHS Retro &amp; Cinema Bars</li>
                 <li>Auto LUT thumbnails, Folder <code>Pack</code> filters, ★ Favorites &amp; ▶ Audio Audition</li>
               </ul>
@@ -313,7 +313,7 @@
               <ul class="feature-bullets">
                 <li>5 viral styles: Hormozi, Karaoke, Minimal, Neon, Cinema</li>
                 <li>1-click AI translation preserving timestamps &amp; karaoke word sync</li>
-                <li>Custom <code>.TTF</code>/<code>.OTF</code> fonts rendered live &amp; via ASS <code>fontsdir</code></li>
+                <li>Custom <code>.TTF</code>/<code>.OTF</code> fonts rendered live &amp; directly on your GPU</li>
               </ul>
             </article>
 
@@ -354,10 +354,10 @@
                 <span class="feature-icon" aria-hidden="true">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                 </span>
-                <span class="feature-tag">NVENC + Workspace</span>
+                <span class="feature-tag">Hardware GPU + Workspace</span>
               </div>
-              <h3>Universal Workspace &amp; Hardware Export</h3>
-              <p>One customizable <code>ShutDaCut\</code> folder holds Projects, Exports, Upscaled &amp; Snapshots, with auto-detected <strong>NVIDIA NVENC</strong> export.</p>
+              <h3>Hardware GPU Export &amp; Universal Workspace</h3>
+              <p>Native C++ Direct3D 11 Hardware GPU export (<strong>150–170 fps at 4K60</strong>, <code>~2.1 GB</code> VRAM) with 8 delivery presets, Rec.709 color tags, and one customizable <code>ShutDaCut\</code> workspace folder.</p>
               <ul class="feature-bullets">
                 <li>Instant in-place <code>Ctrl+S</code>, Recent Projects &amp; 45s Auto-Recovery</li>
                 <li>1-click <code>9:16</code> Reels/Shorts, <code>16:9</code> YouTube, <code>1:1</code> &amp; <code>4:5</code> canvas</li>
@@ -445,7 +445,7 @@
                     </div>
                     <div class="grade-hud-bottom">
                       <span>Monitor · Neutral #08090B</span>
-                      <span style="color: #34d399; font-weight: 700;">1:1 FFmpeg Parity ✓</span>
+                      <span style="color: #34d399; font-weight: 700;">1:1 Hardware GPU Parity ✓</span>
                     </div>
                   </div>
                 </div>
@@ -528,9 +528,15 @@
                   <td><span class="check-no">✕</span> Creative Cloud required</td>
                 </tr>
                 <tr>
-                  <td>60fps Multi-Track Timeline, Keyframing + NVENC</td>
-                  <td class="col-shutdacut"><span class="check-yes">✓</span> Local FFmpeg + NVENC</td>
+                  <td>Hardware GPU Export (4K60)</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Native C++ D3D11 (150–170 fps)</td>
                   <td><span class="check-yes">✓</span></td>
+                  <td><span class="check-yes">✓</span> Mercury GPU</td>
+                </tr>
+                <tr>
+                  <td>60fps Multi-Track Timeline, Keyframing &amp; Speed Curves</td>
+                  <td class="col-shutdacut"><span class="check-yes">✓</span> Hardware GPU + FFmpeg fallback</td>
+                  <td><span class="check-no">✕</span> Pro curves</td>
                   <td><span class="check-yes">✓</span></td>
                 </tr>
                 <tr>
@@ -584,7 +590,7 @@
               <h3>ShutDaCut Studio <span data-latest-version>v0.7.4</span></h3>
             </div>
             <ul class="release-notes-list" id="latest-notes-list">
-              <li><strong>Native C++ D3D11 + Media Foundation Hardware GPU Engine:</strong> Single-process zero-copy VRAM rendering (<code>NVDEC</code> → <code>HLSL</code> 16-bit 3D LUT/FX/Masks/Chroma/Blend Modes → <code>Direct2D 1.1 / DirectWrite 3</code> custom <code>.ttf</code> fonts &amp; Hormozi karaoke → <code>NVENC</code>) — exports a full <strong>5-minute 4K 60fps</strong> film in <strong>2m 20s (150–170 fps, ~2.1 GB VRAM)</strong>, <strong>12.4× faster</strong> than before.</li>
+              <li><strong>Native C++ D3D11 + Media Foundation Hardware GPU Engine:</strong> Full GPU rendering pipeline (hardware decode → HLSL 16-bit 3D LUT/FX/Masks/Chroma/Blend Modes → DirectWrite custom <code>.ttf</code> fonts &amp; Hormozi karaoke → hardware H.264/HEVC encode) — exports a full <strong>5-minute 4K 60fps</strong> film in <strong>2m 20s (150–170 fps, ~2.1 GB VRAM)</strong>, <strong>12.4× faster</strong> than before.</li>
               <li><strong>Redesigned Export Studio + Live Render Telemetry:</strong> 8 calibrated delivery presets (YouTube 4K/1080p, Reels/Shorts, Instagram, X, Vimeo Master), H.264/HEVC, Auto Quality &amp; Custom VBR Mbps, GOP selector, Rec.709 color tagging (<code>+faststart</code>), live poster preview, and real-time speed/ETA/disk-bytes HUD.</li>
               <li><strong>Full Motion Title &amp; Custom Font Parity:</strong> Lazy GPU streaming for all 25+ Canvas2D motion title templates, exact embedded OpenType metadata loading for local <code>.ttf</code>/<code>.otf</code> fonts, true CSS <code>rgba()</code> caption transparency, and automatic FFmpeg safety fallback.</li>
               <li><strong>Butter-Smooth Playback + Preview VRAM Flush:</strong> Warm timeline video pool with stall-proof master clock &amp; PLL lock during editing, plus automatic preview VRAM flush during export.</li>
@@ -913,7 +919,7 @@ npm run package:win  # builds Windows NSIS installer</code></pre>
           <div class="cta-banner">
             <div>
               <h2>Ready to cut faster without paywalls?</h2>
-              <p>Open ShutDaCut locally on Windows. Drop in your clips, transcribe in 460 ms, and export crisp NVENC MP4s.</p>
+              <p>Open ShutDaCut locally on Windows. Drop in your clips, transcribe in 460 ms, and export 4K60 Hardware GPU MP4s.</p>
             </div>
             <div style="display:flex; gap:12px; flex-wrap:wrap;">
               <a

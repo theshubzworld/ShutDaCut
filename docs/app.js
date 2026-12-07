@@ -222,13 +222,13 @@
   // 4. Interactive Hero Studio Modes (exact aligned text on Before/After so dragging wipe sharpens & grades in place!)
   const HERO_MODES = {
     ngx: {
-      title: 'ShutDaCut · 4K · up to 240 FPS · NVENC + NGX',
+      title: 'ShutDaCut · 4K60 · Hardware GPU + NGX',
       afterBg:
         'radial-gradient(circle at 70% 42%, rgba(249, 115, 22, 0.56), transparent 52%), radial-gradient(circle at 26% 74%, rgba(56, 189, 248, 0.25), transparent 50%), linear-gradient(135deg, #0d1626 0%, #1d2b44 45%, #4a2312 100%)',
       leftBadge: 'Before · Original 720p',
       rightBadge: 'After · VSR 2× + Cinema',
       headline: 'RTX VSR 4K + Cinema Grade',
-      sub: 'Drag the split-wipe to inspect raw 720p source vs neural detail & 1:1 FFmpeg color.',
+      sub: 'Drag the split-wipe to inspect raw 720p source vs neural detail & 1:1 Hardware GPU color.',
       karaoke: 'Every frame feels <span class="kw-hi">sharper.</span>',
       tlBadge: 'AI 2×',
       status: 'RTX VSR · Compare Live',
@@ -252,9 +252,9 @@
       leftBadge: 'No Subtitles',
       rightBadge: 'Groq · 462 ms Synced',
       headline: 'Word-Synced Hinglish & EN Lyrics',
-      sub: 'Sub-second Whisper v3 Turbo timestamps, 5 viral styles, .SRT & ASS \\k burn-in.',
+      sub: 'Sub-second Whisper v3 Turbo timestamps, 5 viral styles, .SRT & GPU karaoke burn-in.',
       karaoke: 'Exact word timing in <span class="kw-hi">462 ms.</span>',
-      tlBadge: 'ASS \\k',
+      tlBadge: 'GPU KARAOKE',
       status: 'Whisper v3 Turbo · Ready',
     },
     color: {
@@ -264,7 +264,7 @@
       leftBadge: 'Ungraded + Raw Mic',
       rightBadge: 'Graded + 3-Band EQ',
       headline: 'Premiere Grade + Live 3-Band EQ',
-      sub: 'Real-time WebAudio EQ, Pan, Compressor & cinema color washes with 1:1 NVENC export.',
+      sub: 'Real-time WebAudio EQ, Pan, Compressor & cinema color washes with 1:1 Hardware GPU export.',
       karaoke: 'Studio sound & <span class="kw-hi">cinema grade.</span>',
       tlBadge: 'EQ + FX',
       status: 'WebAudio DSP · 1:1 Parity',
@@ -309,7 +309,7 @@
     { id: 'karaoke', name: 'Karaoke', html: 'Cut faster. <span>Keep every frame.</span>' },
     { id: 'hormozi', name: 'Hormozi', html: 'ZERO WATERMARKS. <span>100% LOCAL.</span>' },
     { id: 'minimal', name: 'Minimal', html: 'Clean captions with <span>exact timing.</span>' },
-    { id: 'neon', name: 'Neon', html: 'Glow lyrics on <span>NVENC 60fps.</span>' },
+    { id: 'neon', name: 'Neon', html: 'Glow lyrics on <span>4K60 GPU.</span>' },
     { id: 'cinema', name: 'Cinema', html: 'Every frame feels <span>sharper.</span>' },
   ];
 
@@ -377,7 +377,7 @@
       { action: 'FFmpeg Freeze Frame (2s)', sub: 'Right-click any video clip to insert a crisp hold frame', keys: ['Right-Click'] },
       { action: 'Monitor Snapshot PNG', sub: 'Save full-resolution graded frame directly from preview', keys: ['Snapshot'] },
       { action: 'Groq Whisper Word-Synced Lyrics', sub: 'Transcribe EN / HI / Hinglish with 5 karaoke presets', keys: ['Script'] },
-      { action: 'Hardware NVENC / NGX Export', sub: 'Export MP4 in 9:16, 16:9, 1:1 or 4:5 with optional 4K pass', keys: ['Export'] },
+      { action: 'Hardware GPU / NGX Export', sub: 'Export 4K60 MP4 at 150–170 fps in 9:16, 16:9, 1:1 or 4:5 with optional NGX pass', keys: ['Export'] },
     ],
   };
 

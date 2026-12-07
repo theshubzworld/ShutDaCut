@@ -60,7 +60,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
 | 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export Hardware GPU MP4s. |
 | 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
-| 🚀 Export 4K60 faster than real-time | **Export Studio (`Hardware GPU`)** | Native C++ D3D11 + Direct2D 1.1 + Media Foundation NVDEC/NVENC engine (`2.5×–2.8×` / `150–170 fps` at 4K60, `~2.1 GB` VRAM) with Rec.709 color tags & automatic FFmpeg fallback. |
+| 🚀 Export 4K60 faster than real-time | **Export Studio (`Hardware GPU`)** | Native C++ Direct3D 11 Hardware GPU engine (`2.5×–2.8×` / `150–170 fps` at 4K60, `~2.1 GB` VRAM) with Rec.709 color tags & automatic FFmpeg fallback. |
 
 ### ShutDaCut at a glance
 
@@ -68,8 +68,8 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | :-- | :-: | :-: | :-: |
 | Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
 | Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
-| Native Zero-Copy Hardware GPU Export (`4K60`) | ✅ **C++ D3D11 + NVDEC/NVENC (`150–170 fps`)** | ✅ | ✅ Mercury GPU |
-| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Native GPU + FFmpeg fallback | 🔒 Pro curves | ✅ |
+| Hardware GPU Export (`4K60`) | ✅ **Native C++ D3D11 (`150–170 fps`)** | ✅ | ✅ Mercury GPU |
+| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Hardware GPU + FFmpeg fallback | 🔒 Pro curves | ✅ |
 | 1-Click Audio Waveform Sync & 2-Pass Video Stabilize | ✅ Built-in (`vidstab`) | 🔒 Pro | ✅ |
 | 3D `.CUBE` LUTs, Blend Modes & Local Asset Packs | ✅ + Custom `.TTF`/`.OTF` Fonts | 🔒 Pro | ✅ |
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
@@ -119,12 +119,12 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 ### 💬 Groq Whisper Captions, Karaoke & AI Translation
 - **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
 - **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
-- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, custom `.TTF`/`.OTF` fonts, and DirectWrite word-level karaoke rendered cleanly on the GPU.
+- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and custom `.TTF`/`.OTF` fonts with word-level karaoke rendered cleanly on the GPU.
 
 ### ⚡ Native C++ Hardware GPU Render Engine, Export Studio & Universal Workspace
-- **Premiere-Class Native C++ GPU Engine (`shutdacut-gpu-render.exe`, `0.40 MB`, zero extra DLLs):** Single-process zero-copy VRAM pipeline (`MFSourceReader NVDEC` + `WIC` GPU images → `HLSL ps_5_0` transforms, transitions, 16-bit 3D `.CUBE` LUTs, 3-way color wheels, chroma key, feathered masks, blend modes, `blurBg`, creative FX & speed curves → `Direct2D 1.1` / `DirectWrite 3` custom `.ttf`/`.otf` fonts & Hormozi karaoke → lazy `OVERLAY_RGBA` motion titles → `ID3D11VideoProcessor` Rec.709 → `IMFSinkWriter` hardware NVENC H.264/HEVC).
+- **Premiere-Class Native C++ GPU Engine (`shutdacut-gpu-render.exe`, `0.40 MB`, zero extra DLLs):** Full Direct3D 11 + Media Foundation Hardware GPU pipeline handling hardware decode, transforms, transitions, 16-bit 3D `.CUBE` LUTs, 3-way color wheels, chroma/luma key, feathered masks, blend modes, blurred backgrounds, creative FX, speed curves, custom `.TTF`/`.OTF` karaoke & motion title overlays, and hardware H.264/HEVC encoding directly on your GPU.
 - **Verified 4K60 Benchmark (RTX 4050 Laptop 6 GB VRAM):** Renders a full **4m 58s 4K 60fps 55 Mbps** multi-clip film with 3D LUT, vignette, zoom keyframes, dissolves, motion titles, captions & 48 kHz AAC audio in **2m 20.8s** (`2.54×–2.85×` / `152–171 fps` GPU video, **only `2.1 GB` VRAM**, `~16%` CPU — **12.4× faster** than CPU-LUT FFmpeg).
-- **Redesigned Export Studio:** 8 delivery presets (`Match Source`, `YouTube 4K UHD`, `YouTube 1080p HD`, `Reels / Shorts / TikTok`, `Instagram Feed 4:5`, `X / Twitter 1080p`, `Vimeo / Master 4K`, `Compact 720p`), live poster frame, `H.264`/`HEVC`, `Auto Quality` & `Custom Bitrate (VBR)`, Keyframe Interval (`GOP`), Rec.709 VUI color tagging (`+faststart`), live telemetry HUD (elapsed clock, ETA, real fps, real written bytes), and seamless automatic FFmpeg fallback for exotic codecs (`ProRes`, `VP9`, `AV1`, `GIF`) or optical-flow `Smooth Slow-Mo`.
+- **Redesigned Export Studio:** 8 delivery presets (`Match Source`, `YouTube 4K UHD`, `YouTube 1080p HD`, `Reels / Shorts / TikTok`, `Instagram Feed 4:5`, `X / Twitter 1080p`, `Vimeo / Master 4K`, `Compact 720p`), live poster frame, `H.264`/`HEVC`, `Auto Quality` & `Custom Bitrate (VBR)`, Keyframe Interval (`GOP`), Rec.709 VUI color tagging (`+faststart`), live telemetry HUD (elapsed clock, ETA, real fps, real written bytes), and seamless automatic FFmpeg fallback for unsupported source codecs (`ProRes`, `VP9`, `AV1`) or optical-flow `Smooth Slow-Mo`.
 - **Universal `ShutDaCut` Workspace:** One customizable workspace folder (defaults to `Videos\ShutDaCut\`, or pick any custom drive/folder — automatically creates a `ShutDaCut\` folder inside) neatly holding `Projects\`, `Exports\`, `Upscaled\`, and `Snapshots\`. Includes instant in-place `Ctrl+S`, `Ctrl+Shift+S` Save As, **Recent Projects**, and **45s rolling Auto-Recovery**.
 - 1-click `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait canvas modes with toggleable Safe Zone guides.
 
@@ -270,6 +270,7 @@ npm run package:win
 
 # Regenerate multi-size Windows .ico & PNGs from public/icons/shutdacut-mark.svg
 npm run icons
+
 # Optional: recompile native C++ D3D11 GPU render engine (requires Visual Studio Build Tools x64)
 cd native/gpu-render
 cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cl /nologo /O2 /EHsc /std:c++20 /W3 shutdacut_gpu_render.cpp /Fe:shutdacut-gpu-render.exe'
@@ -298,6 +299,17 @@ Found a bug or have an idea? [Open an issue](https://github.com/theshubzworld/Sh
 ## 🧩 More apps by Shubz World
 
 <table>
+  <tr>
+    <td align="center" width="52">
+      <a href="https://theshubzworld.github.io/WinMaid/">
+        <img src="docs/assets/winmaid-icon-128.png" width="36" height="36" alt="WinMaid" />
+      </a>
+    </td>
+    <td>
+      <strong><a href="https://theshubzworld.github.io/WinMaid/">WinMaid</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/WinMaid/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/WinMaid">GitHub</a><br />
+      <sub>Daily Windows storage caretaker — AppData X-Ray, 32× parallel safe cache sweep, C: → D: AI model offloader via NTFS junctions &amp; exact BLAKE2b duplicate hunter.</sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="52">
       <a href="https://theshubzworld.github.io/SliceRing/">
@@ -329,6 +341,17 @@ Found a bug or have an idea? [Open an issue](https://github.com/theshubzworld/Sh
     <td>
       <strong><a href="https://theshubzworld.github.io/OwliO/">Owlio</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/OwliO/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/OwliO">GitHub</a><br />
       <sub>Free, 100% offline Windows voice typing across 100+ languages, 27 Indian languages &amp; Hinglish powered by local Whisper, Bodhan Flex &amp; Parakeet TDT.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="52">
+      <a href="https://theshubzworld.github.io/LiftDaFrame/">
+        <img src="docs/assets/liftdaframe-icon-128.png" width="36" height="36" alt="LiftDaFrame" />
+      </a>
+    </td>
+    <td>
+      <strong><a href="https://theshubzworld.github.io/LiftDaFrame/">LiftDaFrame</a></strong> &nbsp;·&nbsp; <a href="https://theshubzworld.github.io/LiftDaFrame/">Website</a> &nbsp;·&nbsp; <a href="https://github.com/theshubzworld/LiftDaFrame">GitHub</a><br />
+      <sub>Free local-first Windows 120 FPS &amp; 4K Video AI studio powered by RIFE optical flow, NVIDIA RTX VSR 4K &amp; DLSS 5 — auto-shares the RTX NGX Pack with ShutDaCut.</sub>
     </td>
   </tr>
 </table>
