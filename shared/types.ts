@@ -614,6 +614,42 @@ export const DEFAULT_CHROMA_KEY: ClipChromaKey = {
   spillSuppress: 0.55,
 };
 
+export interface McpBridgeActivity {
+  id: string;
+  method: string;
+  ok: boolean;
+  elapsedMs: number;
+  at: number;
+  summary?: string;
+}
+
+export interface McpBridgeStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  host: string;
+  bridgeFilePath: string;
+  mcpScriptPath: string;
+  nodeCommand: string;
+  electronCommand: string;
+  requestCount: number;
+  recentActivity: McpBridgeActivity[];
+}
+
+export interface McpRpcRequest {
+  reqId: string;
+  method: string;
+  params: Record<string, unknown>;
+}
+
+export interface McpRpcResponse {
+  reqId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+  summary?: string;
+}
+
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
@@ -683,6 +719,12 @@ export interface ShutDaCutBridge {
   writeAutosave: (json: string) => Promise<string>;
   readAutosave: () => Promise<{ filePath: string; json: string; updatedAt: number } | null>;
   clearAutosave: () => Promise<void>;
+  saveSnapshotDirect: (dataUrl: string, fileName?: string) => Promise<string>;
+  saveProjectDirect: (json: string, projectName: string, explicitPath?: string) => Promise<string>;
+  getMcpStatus: () => Promise<McpBridgeStatus>;
+  setMcpEnabled: (enabled: boolean) => Promise<McpBridgeStatus>;
+  onMcpRequest: (cb: (req: McpRpcRequest) => void) => () => void;
+  sendMcpResponse: (res: McpRpcResponse) => void;
   windowControl: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
   getPathForFile: (file: File) => string;
 }

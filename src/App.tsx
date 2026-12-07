@@ -5,6 +5,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ExportModal } from './components/ExportModal';
 import { HelpModal } from './components/HelpModal';
 import { InspectorPanel } from './components/InspectorPanel';
+import { McpModal } from './components/McpModal';
 import { MediaPool } from './components/MediaPool';
 import { PasteAttributesModal } from './components/PasteAttributesModal';
 import { PreviewStage } from './components/PreviewStage';
@@ -14,6 +15,7 @@ import { StartupSplash } from './components/StartupSplash';
 import { resolveIconWeight } from './components/StudioIcons';
 import { TimelineDock } from './components/TimelineDock';
 import { TopBar } from './components/TopBar';
+import { installMcpRendererBridge } from './engine/mcpHandler';
 import { getPlayheadMs } from './engine/playheadClock';
 import { useEditorStore } from './store/editorStore';
 
@@ -64,6 +66,10 @@ export default function App() {
         encoderLabel: 'Browser Preview',
       });
     }
+    const disposeMcp = installMcpRendererBridge();
+    return () => {
+      disposeMcp();
+    };
   }, [setCapabilities]);
 
   // Global pro NLE keyboard shortcuts
@@ -78,7 +84,9 @@ export default function App() {
         const inHubInput =
           targetHub &&
           (targetHub.tagName === 'INPUT' || targetHub.tagName === 'TEXTAREA' || targetHub.isContentEditable);
-        if (e.key === 'Escape' && s.appearanceModalOpen) {
+        if (e.key === 'Escape' && s.mcpModalOpen) {
+          s.setMcpModalOpen(false);
+        } else if (e.key === 'Escape' && s.appearanceModalOpen) {
           s.setAppearanceModalOpen(false);
         } else if (e.key === 'Escape' && s.helpModalOpen) {
           s.setHelpModalOpen(false);
@@ -184,7 +192,9 @@ export default function App() {
         e.preventDefault();
         s.pasteClipsAtPlayhead();
       } else if (e.key === 'Escape') {
-        if (s.appearanceModalOpen) {
+        if (s.mcpModalOpen) {
+          s.setMcpModalOpen(false);
+        } else if (s.appearanceModalOpen) {
           s.setAppearanceModalOpen(false);
         } else if (s.pasteAttributesModalOpen) {
           s.setPasteAttributesModalOpen(false);
@@ -415,6 +425,7 @@ export default function App() {
         )}
 
         <AppearanceModal />
+        <McpModal />
         <HelpModal />
 
         {splashVisible && (

@@ -1,8 +1,8 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.6.2",
-  "description": "Free, local-first AI video editor for Windows — 60fps multi-track timeline, 8 Full-Transformation Design Systems with Live Hover Preview, Groq Whisper word-synced lyrics, Premiere-style Color & EQ, and NVIDIA NVENC + NGX 4K upscaling.",
+  "version": "0.6.3",
+  "description": "Free, local-first AI video editor for Windows — built-in 25-tool MCP Server with Vision Frame Inspection, 8 Full-Transformation Design Systems with Live Hover Preview, 60fps multi-track timeline, Groq Whisper lyrics, and NVIDIA NVENC + NGX 4K upscaling.",
   "license": "Apache-2.0",
   "author": {
     "name": "theshubzworld",
@@ -21,7 +21,8 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5178 && npm run build:electron && electron . --dev\"",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --outfile=dist-electron/main.cjs --external:electron --external:ffmpeg-static --external:ffprobe-static && esbuild electron/preload.ts --bundle --platform=node --format=cjs --outfile=dist-electron/preload.cjs --external:electron",
+    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --outfile=dist-electron/main.cjs --external:electron --external:ffmpeg-static --external:ffprobe-static && esbuild electron/preload.ts --bundle --platform=node --format=cjs --outfile=dist-electron/preload.cjs --external:electron && esbuild mcp/server.ts --bundle --platform=node --format=cjs --outfile=dist-electron/shutdacut-mcp.cjs",
+    "mcp": "node dist-electron/shutdacut-mcp.cjs",
     "build": "tsc --noEmit && vite build && npm run build:electron",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/generate-icons.mjs",
@@ -32,12 +33,14 @@
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@fontsource/space-grotesk": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@phosphor-icons/react": "^2.1.10",
     "clsx": "^2.1.1",
     "ffmpeg-static": "^5.2.0",
     "ffprobe-static": "^3.1.0",
     "lucide-react": "^0.469.0",
     "tailwind-merge": "^2.6.0",
+    "zod": "^4.6.7",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
@@ -71,7 +74,8 @@
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
       "node_modules/ffprobe-static/**/*",
-      "dist/icons/**/*"
+      "dist/icons/**/*",
+      "dist-electron/shutdacut-mcp.cjs"
     ],
     "win": {
       "icon": "public/icons/shutdacut.ico",

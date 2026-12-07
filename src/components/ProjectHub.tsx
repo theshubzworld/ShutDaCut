@@ -78,6 +78,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
     capabilities,
     appearanceModalOpen,
     setAppearanceModalOpen,
+    mcpModalOpen,
+    setMcpModalOpen,
     setHelpModalOpen,
     setAppView,
     startNewProject,
@@ -291,6 +293,21 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
             <DuotoneSwatches className="w-3.5 h-3.5" />
             <span>Appearance</span>
           </button>
+
+          {window.shutdacut && (
+            <button
+              onClick={() => setMcpModalOpen(!mcpModalOpen)}
+              className={`h-7 px-2.5 rounded border transition-colors flex items-center gap-1.5 text-[11px] font-mono font-semibold ${
+                mcpModalOpen
+                  ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-400'
+                  : 'bg-carbon-850 hover:bg-carbon-800 border-[var(--hairline)] text-ink-2 hover:text-emerald-400'
+              }`}
+              title="ShutDaCut MCP Server — Connect AI Agents (Antigravity / Claude / Cursor)"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span>MCP</span>
+            </button>
+          )}
 
           {window.shutdacut && (
             <div className="flex items-center ml-1 pl-2 border-l border-[var(--hairline)]">

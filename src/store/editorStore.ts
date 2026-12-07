@@ -322,6 +322,7 @@ interface EditorState {
   previewLayoutMode: LayoutFeelMode | null;
   previewCornerStyle: CornerStyleMode | null;
   appearanceModalOpen: boolean;
+  mcpModalOpen: boolean;
   helpModalOpen: boolean;
   workspaceMode: WorkspaceMode;
   showMediaPool: boolean;
@@ -388,6 +389,7 @@ interface EditorState {
     } | null
   ) => void;
   setAppearanceModalOpen: (v: boolean) => void;
+  setMcpModalOpen: (v: boolean) => void;
   resetAppearanceDefaults: () => void;
   toggleTheme: () => void;
   setHelpModalOpen: (v: boolean) => void;
@@ -686,6 +688,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   previewLayoutMode: null,
   previewCornerStyle: null,
   appearanceModalOpen: false,
+  mcpModalOpen: false,
   helpModalOpen: false,
   workspaceMode: 'edit',
   showMediaPool: true,
@@ -854,6 +857,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ appearanceModalOpen: true });
     }
   },
+  setMcpModalOpen: (mcpModalOpen) => set({ mcpModalOpen }),
   resetAppearanceDefaults: () => {
     get().setAppearancePreview(null);
     get().setTheme('nixtio');

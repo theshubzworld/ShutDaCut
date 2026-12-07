@@ -1255,6 +1255,31 @@ export const PreviewStage: React.FC = () => {
     }
   };
 
+  // Allow ShutDaCut MCP vision tool (`capture_monitor_frame`) to grab the live Cinema Monitor frame
+  useEffect(() => {
+    const onCapture = (ev: Event) => {
+      const custom = ev as CustomEvent<{
+        resolve: (val: { dataUrl: string; width: number; height: number } | null) => void;
+      }>;
+      const canvas = canvasRef.current;
+      if (!canvas) {
+        custom.detail?.resolve(null);
+        return;
+      }
+      try {
+        custom.detail?.resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: canvas.width,
+          height: canvas.height,
+        });
+      } catch {
+        custom.detail?.resolve(null);
+      }
+    };
+    window.addEventListener('shutdacut:mcp-capture-frame', onCapture);
+    return () => window.removeEventListener('shutdacut:mcp-capture-frame', onCapture);
+  }, []);
+
   const handleSaveSnapshot = async () => {
     const canvas = canvasRef.current;
     if (!canvas || clips.length === 0) {

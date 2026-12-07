@@ -353,6 +353,14 @@ export const CommandPalette: React.FC = () => {
         },
       },
       {
+        id: 'mcp-server-connect',
+        label: 'Connect AI Agent (ShutDaCut MCP Server)',
+        hint: 'Live localhost bridge · 22 editing, vision & NVENC tools',
+        keywords: 'mcp ai agent claude antigravity cursor bridge connect automation',
+        icon: Sparkles,
+        run: () => useEditorStore.getState().setMcpModalOpen(true),
+      },
+      {
         id: 'appearance-studio',
         label: 'Open Appearance Studio (8 Design Systems & Icon Packs)',
         hint: 'Nixtio Bento, Liquid Glass, Alabaster, Obsidian & more',

@@ -55,6 +55,7 @@ import {
   linkNgxEngineFolder,
   runAiUpscale,
 } from './upscaler';
+import { initMcpBridge, stopMcpBridge } from './mcpBridge';
 import {
   createPreviewProxy,
   detectCapabilities,
@@ -591,6 +592,33 @@ function registerIpc(): void {
   ipcMain.handle('sdc:autosave-read', () => readProjectAutosave());
   ipcMain.handle('sdc:autosave-clear', () => clearProjectAutosave());
 
+  ipcMain.handle('sdc:save-snapshot-direct', (_ev, dataUrl: string, fileName?: string) => {
+    const ws = getWorkspaceInfo();
+    fs.mkdirSync(ws.snapshotsDir, { recursive: true });
+    const base = (fileName || `mcp_frame_${Date.now()}`).replace(/[^a-zA-Z0-9-_]/g, '_');
+    const finalName = base.endsWith('.png') ? base : `${base}.png`;
+    const outPath = path.join(ws.snapshotsDir, finalName);
+    const b64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
+    fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+    return outPath;
+  });
+
+  ipcMain.handle(
+    'sdc:save-project-direct',
+    (_ev, json: string, projectName: string, explicitPath?: string) => {
+      const ws = getWorkspaceInfo();
+      fs.mkdirSync(ws.projectsDir, { recursive: true });
+      const safeName = (projectName || 'ShutDaCut-Project').replace(/[<>:"/\\|?*]/g, '').trim() || 'ShutDaCut-Project';
+      const targetPath = explicitPath
+        ? path.resolve(explicitPath)
+        : path.join(ws.projectsDir, `${safeName}.sdcproj`);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, json, 'utf8');
+      recordRecentProject(targetPath, projectName);
+      return targetPath;
+    }
+  );
+
   ipcMain.handle('sdc:window-control', (_ev, action: 'minimize' | 'maximize' | 'close') => {
     if (!mainWindow) return;
     if (action === 'minimize') mainWindow.minimize();
@@ -607,13 +635,19 @@ app.whenReady().then(() => {
   registerMediaProtocol();
   registerIpc();
   createWindow();
+  void initMcpBridge(() => mainWindow);
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
+app.on('before-quit', () => {
+  stopMcpBridge();
+});
+
 app.on('window-all-closed', () => {
   cancelActiveExport();
+  stopMcpBridge();
   if (process.platform !== 'darwin') app.quit();
 });

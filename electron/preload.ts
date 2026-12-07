@@ -4,6 +4,8 @@ import type {
   AiUpscaleRequest,
   ExportConfig,
   ExportProgressEvent,
+  McpRpcRequest,
+  McpRpcResponse,
   NgxInstallProgressEvent,
   ProjectPayload,
   ShutDaCutBridge,
@@ -84,6 +86,20 @@ const api: ShutDaCutBridge = {
   writeAutosave: (json: string) => ipcRenderer.invoke('sdc:autosave-write', json),
   readAutosave: () => ipcRenderer.invoke('sdc:autosave-read'),
   clearAutosave: () => ipcRenderer.invoke('sdc:autosave-clear'),
+  saveSnapshotDirect: (dataUrl: string, fileName?: string) =>
+    ipcRenderer.invoke('sdc:save-snapshot-direct', dataUrl, fileName),
+  saveProjectDirect: (json: string, projectName: string, explicitPath?: string) =>
+    ipcRenderer.invoke('sdc:save-project-direct', json, projectName, explicitPath),
+  getMcpStatus: () => ipcRenderer.invoke('sdc:mcp-status'),
+  setMcpEnabled: (enabled: boolean) => ipcRenderer.invoke('sdc:mcp-set-enabled', enabled),
+  onMcpRequest: (cb: (req: McpRpcRequest) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, payload: McpRpcRequest) => cb(payload);
+    ipcRenderer.on('sdc:mcp-request', handler);
+    return () => ipcRenderer.removeListener('sdc:mcp-request', handler);
+  },
+  sendMcpResponse: (res: McpRpcResponse) => {
+    ipcRenderer.send('sdc:mcp-response', res);
+  },
   windowControl: (action) => ipcRenderer.invoke('sdc:window-control', action),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
 };

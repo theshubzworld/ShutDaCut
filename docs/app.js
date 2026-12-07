@@ -1,6 +1,6 @@
 (() => {
   const REPO = 'theshubzworld/ShutDaCut';
-  const FALLBACK_VERSION = 'v0.6.2';
+  const FALLBACK_VERSION = 'v0.6.3';
 
   // 1. 8 Full-Transformation Design Systems with Instant Hover-to-Preview
   const THEMES = [

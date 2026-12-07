@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["node"]
   },
-  "include": ["src", "shared", "electron"]
+  "include": ["src", "shared", "electron", "mcp"]
 }

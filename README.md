@@ -28,6 +28,7 @@
 [**Quick start**](#-quick-start) ·
 [**Features**](#-features) ·
 [**Design Systems**](#-appearance-studio--8-design-systems) ·
+[**MCP Server**](#-shutdacut-mcp-server-ai-agent-editing) ·
 [**Shortcuts**](#-keyboard-shortcuts) ·
 [**Groq Whisper**](#-groq-whisper-subtitles--lyrics) ·
 [**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
@@ -57,6 +58,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
 | 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
+| 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export NVENC MP4s. |
 | 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
 | 🚀 Export crisp MP4s fast | **Export (NVENC)** | Hardware `h264_nvenc` (auto `libx264` fallback) with 1:1 preview parity and zero watermarks. |
 
@@ -72,6 +74,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
 | Live WebAudio 3-Band EQ, Voice Changer & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
 | Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
+| Built-in MCP Server (AI Agent Video Editing + Vision Loop) | ✅ **25 tools** + live `127.0.0.1` bridge + 1-click config | ❌ | ❌ |
 | Appearance Studio & Design Systems | ✅ **8 Design Systems** + Live Hover Preview + 4 Icon Packs | ❌ | ❌ |
 
 ---
@@ -153,6 +156,26 @@ Click **Appearance** in the Top Bar or Project Hub (or run `Ctrl+K` → *Appeara
 | **Matcha Zen** | Floating | Soft Fill | Calm botanical sage surface with deep forest green pill controls |
 
 > Try all **8 Design Systems live with Hover Preview** right on the [ShutDaCut Website](https://theshubzworld.github.io/ShutDaCut/#studio-look)!
+
+---
+
+## 🔌 ShutDaCut MCP Server (AI Agent Editing)
+
+ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`25` live editing tools) so **Antigravity, Claude Desktop, Cursor, or any MCP-compatible AI agent** can control your open ShutDaCut timeline in real time — with full `Ctrl+Z` Undo and live **Vision Frame Inspection**.
+
+### 1-Click Connect
+1. Open ShutDaCut and click the green **`MCP`** status pill in the Top Bar or Project Hub (or `Ctrl+K` → *Connect AI Agent*).
+2. Click **`Copy JSON`** — choose **Node.js** (for source/dev) or **Zero-Node (Built-in)** (uses ShutDaCut's bundled Electron runtime, zero Node.js install needed!).
+3. Paste into your MCP client config (`~/.gemini/config/mcp_config.json`, Claude Desktop `claude_desktop_config.json`, or Cursor MCP settings).
+
+### 25 Built-In MCP Tools
+- **Inspect & Project:** `get_studio_status`, `list_projects`, `get_timeline_state`, `create_project`, `open_project`, `save_project`, `undo`, `redo`
+- **Media & Timeline Assembly:** `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe`
+- **AI & Audio Automation:** `remove_silence`, `transcribe_and_caption`, `detect_beats`
+- **Titles, Grading & Appearance:** `list_title_templates` *(100 native motion titles)*, `add_title`, `apply_color_and_fx` *(including Adjustment Layers)*, `apply_transition`, `set_appearance`
+- **Vision Loop & Hardware Render:** **`capture_monitor_frame`** *(seeks playhead and returns a live `image/png` frame so the AI can visually verify framing, titles & color before exporting!)* and **`export_video`** *(NVENC / x264 MP4 with 1:1 motion titles)*
+
+> **Security & Privacy:** The local bridge binds strictly to `127.0.0.1` with an ephemeral 32-byte Bearer token stored only in your Windows user profile (`%APPDATA%\ShutDaCut\mcp-bridge.json`) and can be paused in 1 click anytime.
 
 ---
 
