@@ -274,6 +274,18 @@ function createWindow(): void {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('render-process-gone', (_ev, details) => {
+    console.error('[ShutDaCut] Renderer process gone:', details.reason, details.exitCode);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (details.reason === 'crashed' || details.reason === 'oom') {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.reload();
+        }
+      }, 450);
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -303,7 +315,9 @@ function registerIpc(): void {
     return res.canceled ? [] : res.filePaths;
   });
 
-  ipcMain.handle('sdc:probe-media', (_ev, filePath: string) => probeMediaFile(filePath));
+  ipcMain.handle('sdc:probe-media', (_ev, filePath: string, options?: { lightweight?: boolean }) =>
+    probeMediaFile(filePath, options)
+  );
 
   ipcMain.handle('sdc:create-proxy', (_ev, filePath: string) => createPreviewProxy(filePath));
 

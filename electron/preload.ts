@@ -14,7 +14,8 @@ import type {
 const api: ShutDaCutBridge = {
   getCapabilities: () => ipcRenderer.invoke('sdc:capabilities'),
   pickMediaFiles: () => ipcRenderer.invoke('sdc:pick-media'),
-  probeMediaFile: (filePath: string) => ipcRenderer.invoke('sdc:probe-media', filePath),
+  probeMediaFile: (filePath: string, options?: { lightweight?: boolean }) =>
+    ipcRenderer.invoke('sdc:probe-media', filePath, options),
   createPreviewProxy: (filePath: string) => ipcRenderer.invoke('sdc:create-proxy', filePath),
   detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
   syncAudioClips: (req) => ipcRenderer.invoke('sdc:sync-audio-clips', req),

@@ -220,8 +220,9 @@ async function executeMcpMethod(
       if (s.appView === 'hub') s.setAppView('editor');
 
       const probed = [];
+      const lightweight = paths.length > 12;
       for (const fp of paths) {
-        const asset = await window.shutdacut.probeMediaFile(fp);
+        const asset = await window.shutdacut.probeMediaFile(fp, { lightweight });
         probed.push(asset);
       }
       useEditorStore.getState().addAssets(probed);

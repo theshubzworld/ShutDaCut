@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Film,
   Folder,
@@ -11,8 +11,10 @@ import {
   Trash2,
   Type,
   Upload,
+  X,
 } from 'lucide-react';
 import type { MediaKind } from '../../shared/types';
+import { importMediaPathsBatched, type BatchImportProgress } from '../engine/batchImport';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
 import { DuotoneEffects, DuotoneMedia, DuotoneTitles } from './StudioIcons';
@@ -37,6 +39,8 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
   const [filter, setFilter] = useState<'all' | MediaKind>('all');
   const [search, setSearch] = useState('');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<BatchImportProgress | null>(null);
+  const importAbortRef = useRef<AbortController | null>(null);
   const [generating, setGenerating] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -61,24 +65,50 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
 
   const importPaths = async (paths: string[]) => {
     if (!window.shutdacut || paths.length === 0) return;
+    importAbortRef.current?.abort();
+    const ac = new AbortController();
+    importAbortRef.current = ac;
     setImporting(true);
+    let addedFirstToTimeline = false;
     try {
-      const probed = await Promise.all(paths.map((p) => window.shutdacut!.probeMediaFile(p)));
-      addAssets(probed);
-      if (useEditorStore.getState().clips.length === 0 && probed[0]) {
-        addAssetToTimeline(probed[0].id);
+      const res = await importMediaPathsBatched(paths, {
+        concurrency: 3,
+        signal: ac.signal,
+        onProgress: setImportProgress,
+        onBatchImported: (batch) => {
+          if (!addedFirstToTimeline && useEditorStore.getState().clips.length === 0 && batch[0]) {
+            addedFirstToTimeline = true;
+            addAssetToTimeline(batch[0].id);
+          }
+        },
+      });
+      if (res.imported.length === 0 && res.skippedDuplicates > 0) {
+        pushToast(`Already in Media Pool (${res.skippedDuplicates} skipped)`, 'info');
+      } else if (res.cancelled) {
+        pushToast(`Import stopped — kept ${res.imported.length} imported file${res.imported.length === 1 ? '' : 's'}`, 'info');
+      } else {
+        const proxied = res.imported.filter((p) => p.isProxied).length;
+        const suffix =
+          res.failed > 0
+            ? ` (${res.failed} unreadable skipped)`
+            : res.lightweight
+              ? ' · Fast bulk mode (proxies build on timeline)'
+              : proxied > 0
+                ? ` (${proxied} auto-proxied)`
+                : '';
+        pushToast(
+          `Imported ${res.imported.length} file${res.imported.length === 1 ? '' : 's'}${suffix}`,
+          'success'
+        );
       }
-      const proxied = probed.filter((p) => p.isProxied).length;
-      pushToast(
-        proxied > 0
-          ? `Imported ${probed.length} (${proxied} auto-proxied for smooth playback)`
-          : `Imported ${probed.length} file${probed.length > 1 ? 's' : ''}`,
-        'success'
-      );
     } catch (err) {
       pushToast(`Import failed: ${String(err)}`, 'error');
     } finally {
+      if (importAbortRef.current === ac) {
+        importAbortRef.current = null;
+      }
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -201,23 +231,56 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
             ) : (
               <Upload className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span className="truncate">Import Media</span>
+            <span className="truncate">
+              {importing && importProgress
+                ? `Importing ${importProgress.done}/${importProgress.total}…`
+                : 'Import Media'}
+            </span>
           </button>
-          <button
-            type="button"
-            onClick={handleSampleKit}
-            disabled={generating}
-            className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors shrink-0"
-            title="Generate test footage + beat via FFmpeg"
-          >
-            {generating ? (
-              <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
-            ) : (
-              <Sparkles className="w-3 h-3 text-signal-500" />
-            )}
-            <span>Demo</span>
-          </button>
+          {importing ? (
+            <button
+              type="button"
+              onClick={() => importAbortRef.current?.abort()}
+              className="h-7 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-[10px] font-semibold text-rose-300 flex items-center gap-1 transition-colors shrink-0"
+              title="Stop importing remaining files"
+            >
+              <X className="w-3 h-3" />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleSampleKit}
+              disabled={generating}
+              className="h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center gap-1 transition-colors shrink-0"
+              title="Generate test footage + beat via FFmpeg"
+            >
+              {generating ? (
+                <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
+              ) : (
+                <Sparkles className="w-3 h-3 text-signal-500" />
+              )}
+              <span>Demo</span>
+            </button>
+          )}
         </div>
+
+        {importing && importProgress && importProgress.total > 1 && (
+          <div className="space-y-1">
+            <div className="h-1.5 w-full rounded-full bg-carbon-900 overflow-hidden border border-[var(--hairline)]">
+              <div
+                className="h-full bg-signal-500 transition-[width] duration-150"
+                style={{ width: `${Math.round((importProgress.done / importProgress.total) * 100)}%` }}
+              />
+            </div>
+            <p className="text-[9.5px] font-mono text-[#8A919E] flex justify-between">
+              <span>{importProgress.lightweight ? 'Fast bulk import (3× safe)' : 'Analyzing media…'}</span>
+              <span>
+                {importProgress.done}/{importProgress.total}
+              </span>
+            </p>
+          </div>
+        )}
 
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2" />
@@ -295,6 +358,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                 draggable
                 onDragStart={(e) => e.dataTransfer.setData('application/x-shutdacut-asset', asset.id)}
                 onDoubleClick={() => addAssetToTimeline(asset.id)}
+                style={{ contentVisibility: 'auto', containIntrinsicSize: '116px 104px' }}
                 className="group rounded bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden transition-colors cursor-grab active:cursor-grabbing"
               >
                 <div className="relative aspect-[16/10] bg-carbon-950 flex items-center justify-center overflow-hidden">

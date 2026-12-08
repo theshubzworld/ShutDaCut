@@ -254,6 +254,28 @@ function needsPreviewProxy(
 
 const activeProxyPromises = new Map<string, Promise<{ previewUrl: string; proxyPath: string }>>();
 
+/** Process-wide async semaphore so bulk imports (e.g. 400+ wedding clips) never flood FFmpeg/RAM/NVENC. */
+function createSemaphore(maxConcurrent: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => queue.push(resolve));
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
+}
+
+const probeSemaphore = createSemaphore(3);
+const proxySemaphore = createSemaphore(1);
+
 export async function createPreviewProxy(
   filePath: string
 ): Promise<{ previewUrl: string; proxyPath: string }> {
@@ -265,7 +287,7 @@ export async function createPreviewProxy(
   const existing = activeProxyPromises.get(resolved);
   if (existing) return existing;
 
-  const task = (async () => {
+  const task = proxySemaphore(async () => {
     const stat = fs.statSync(resolved);
     const hash = crypto
       .createHash('sha1')
@@ -362,7 +384,7 @@ export async function createPreviewProxy(
     } finally {
       activeProxyPromises.delete(resolved);
     }
-  })();
+  });
 
   activeProxyPromises.set(resolved, task);
   return task;
@@ -573,83 +595,91 @@ export async function detectSilenceWithFfmpeg(
   });
 }
 
-export async function probeMediaFile(filePath: string): Promise<MediaAsset> {
-  const resolved = path.resolve(filePath);
-  const stat = fs.statSync(resolved);
-  const ffprobe = resolveFfprobePath();
+export async function probeMediaFile(
+  filePath: string,
+  options?: { lightweight?: boolean }
+): Promise<MediaAsset> {
+  return probeSemaphore(async () => {
+    const resolved = path.resolve(filePath);
+    const stat = fs.statSync(resolved);
+    const ffprobe = resolveFfprobePath();
+    const lightweight = Boolean(options?.lightweight);
 
-  let parsed: {
-    streams?: Array<{
-      codec_type?: string;
-      codec_name?: string;
-      pix_fmt?: string;
-      width?: number;
-      height?: number;
-      avg_frame_rate?: string;
-      r_frame_rate?: string;
-      duration?: string;
-    }>;
-    format?: { duration?: string };
-  } = {};
+    let parsed: {
+      streams?: Array<{
+        codec_type?: string;
+        codec_name?: string;
+        pix_fmt?: string;
+        width?: number;
+        height?: number;
+        avg_frame_rate?: string;
+        r_frame_rate?: string;
+        duration?: string;
+      }>;
+      format?: { duration?: string };
+    } = {};
 
-  try {
-    const { stdout } = await execFileAsync(
-      ffprobe,
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', resolved],
-      { timeout: 10000 }
-    );
-    parsed = JSON.parse(stdout);
-  } catch {
-    parsed = {};
-  }
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobe,
+        ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', resolved],
+        { timeout: 10000 }
+      );
+      parsed = JSON.parse(stdout);
+    } catch {
+      parsed = {};
+    }
 
-  const streams = parsed.streams ?? [];
-  const vStream = streams.find((s) => s.codec_type === 'video');
-  const aStream = streams.find((s) => s.codec_type === 'audio');
-  const kind = inferKind(resolved, Boolean(vStream), Boolean(aStream));
+    const streams = parsed.streams ?? [];
+    const vStream = streams.find((s) => s.codec_type === 'video');
+    const aStream = streams.find((s) => s.codec_type === 'audio');
+    const kind = inferKind(resolved, Boolean(vStream), Boolean(aStream));
 
-  const rawDur =
-    Number(parsed.format?.duration) ||
-    Number(vStream?.duration) ||
-    Number(aStream?.duration) ||
-    (kind === 'image' ? 4 : 5);
-  const durationMs = kind === 'image' ? 4000 : Math.max(500, Math.round(rawDur * 1000));
-  const width = vStream?.width ?? (kind === 'image' ? 1080 : 0);
-  const height = vStream?.height ?? (kind === 'image' ? 1920 : 0);
-  const codec = vStream?.codec_name || aStream?.codec_name || path.extname(resolved).replace('.', '');
-  const pixFmt = vStream?.pix_fmt || '';
+    const rawDur =
+      Number(parsed.format?.duration) ||
+      Number(vStream?.duration) ||
+      Number(aStream?.duration) ||
+      (kind === 'image' ? 4 : 5);
+    const durationMs = kind === 'image' ? 4000 : Math.max(500, Math.round(rawDur * 1000));
+    const width = vStream?.width ?? (kind === 'image' ? 1080 : 0);
+    const height = vStream?.height ?? (kind === 'image' ? 1920 : 0);
+    const codec = vStream?.codec_name || aStream?.codec_name || path.extname(resolved).replace('.', '');
+    const pixFmt = vStream?.pix_fmt || '';
 
-  const shouldProxy = kind === 'video' && needsPreviewProxy(resolved, codec, pixFmt, width, height);
+    // In lightweight bulk-import mode (>12 files), extract only 1 fast thumbnail and defer
+    // filmstrips, waveforms & preview proxies until a clip is actually placed on the timeline.
+    const shouldProxy = !lightweight && kind === 'video' && needsPreviewProxy(resolved, codec, pixFmt, width, height);
 
-  const [thumbnailDataUrl, filmstripDataUrls, waveformPeaks, proxyResult] = await Promise.all([
-    extractThumbnailDataUrl(resolved, kind, durationMs / 1000),
-    extractFilmstripDataUrls(resolved, kind, durationMs / 1000, 6),
-    aStream ? extractWaveformPeaks(resolved, 160) : Promise.resolve([]),
-    shouldProxy ? createPreviewProxy(resolved).catch(() => null) : Promise.resolve(null),
-  ]);
+    const [thumbnailDataUrl, filmstripDataUrls, waveformPeaks, proxyResult] = await Promise.all([
+      extractThumbnailDataUrl(resolved, kind, durationMs / 1000),
+      lightweight ? Promise.resolve([]) : extractFilmstripDataUrls(resolved, kind, durationMs / 1000, 6),
+      lightweight || !aStream ? Promise.resolve([]) : extractWaveformPeaks(resolved, 160),
+      shouldProxy ? createPreviewProxy(resolved).catch(() => null) : Promise.resolve(null),
+    ]);
 
-  const mediaUrl = buildMediaUrl(resolved);
+    const mediaUrl = buildMediaUrl(resolved);
 
-  return {
-    id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    name: path.basename(resolved),
-    filePath: resolved,
-    mediaUrl,
-    previewUrl: proxyResult?.previewUrl || mediaUrl,
-    isProxied: Boolean(proxyResult),
-    kind,
-    durationMs,
-    width,
-    height,
-    fps: parseFrameRate(vStream?.avg_frame_rate || vStream?.r_frame_rate),
-    hasAudio: Boolean(aStream),
-    codec,
-    pixFmt,
-    sizeBytes: stat.size,
-    thumbnailDataUrl: thumbnailDataUrl || filmstripDataUrls[0] || null,
-    filmstripDataUrls: filmstripDataUrls.length > 0 ? filmstripDataUrls : thumbnailDataUrl ? [thumbnailDataUrl] : [],
-    waveformPeaks,
-  };
+    return {
+      id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: path.basename(resolved),
+      filePath: resolved,
+      mediaUrl,
+      previewUrl: proxyResult?.previewUrl || mediaUrl,
+      isProxied: Boolean(proxyResult),
+      kind,
+      durationMs,
+      width,
+      height,
+      fps: parseFrameRate(vStream?.avg_frame_rate || vStream?.r_frame_rate),
+      hasAudio: Boolean(aStream),
+      codec,
+      pixFmt,
+      sizeBytes: stat.size,
+      thumbnailDataUrl: thumbnailDataUrl || filmstripDataUrls[0] || null,
+      filmstripDataUrls: filmstripDataUrls.length > 0 ? filmstripDataUrls : thumbnailDataUrl ? [thumbnailDataUrl] : [],
+      waveformPeaks,
+    };
+  });
 }
 
 export async function generateSampleMediaFiles(): Promise<MediaAsset[]> {

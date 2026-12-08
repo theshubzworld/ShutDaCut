@@ -683,7 +683,7 @@ export interface McpRpcResponse {
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
-  probeMediaFile: (filePath: string) => Promise<MediaAsset>;
+  probeMediaFile: (filePath: string, options?: { lightweight?: boolean }) => Promise<MediaAsset>;
   createPreviewProxy: (filePath: string) => Promise<{ previewUrl: string; proxyPath: string }>;
   detectSilence: (
     filePath: string,

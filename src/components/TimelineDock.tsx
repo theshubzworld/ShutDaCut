@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { importMediaPathsBatched } from '../engine/batchImport';
 import {
   Activity,
   AudioWaveform,
@@ -992,12 +993,23 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         .map((f) => window.shutdacut!.getPathForFile(f))
         .filter(Boolean);
       if (paths.length > 0) {
-        const probed = await Promise.all(paths.map((p) => window.shutdacut!.probeMediaFile(p)));
-        useEditorStore.getState().addAssets(probed);
-        probed.forEach((a) => {
-          const targetTrackId = resolveCompatibleTrackId(a.kind);
-          addAssetToTimeline(a.id, targetTrackId, resolveDropStartMs(targetTrackId));
+        if (paths.length > 12) {
+          useEditorStore.getState().pushToast(`Importing ${paths.length} dropped files safely in batches…`, 'info');
+        }
+        const res = await importMediaPathsBatched(paths, {
+          concurrency: 3,
+          onBatchImported: (batch) => {
+            batch.forEach((a) => {
+              const targetTrackId = resolveCompatibleTrackId(a.kind);
+              addAssetToTimeline(a.id, targetTrackId, resolveDropStartMs(targetTrackId));
+            });
+          },
         });
+        if (res.imported.length > 1) {
+          useEditorStore
+            .getState()
+            .pushToast(`Added ${res.imported.length} files to timeline`, 'success');
+        }
       }
     }
   };

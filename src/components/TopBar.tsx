@@ -25,6 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { WorkspaceInfo, WorkspaceMode } from '../../shared/types';
+import { importMediaPathsBatched } from '../engine/batchImport';
 import { useEditorStore } from '../store/editorStore';
 import { BrandMark } from './BrandMark';
 import {
@@ -190,12 +191,23 @@ export const TopBar: React.FC = () => {
     if (!window.shutdacut) return;
     const paths = await window.shutdacut.pickMediaFiles();
     if (paths.length === 0) return;
-    const probed = await Promise.all(paths.map((p) => window.shutdacut!.probeMediaFile(p)));
-    addAssets(probed);
-    if (useEditorStore.getState().clips.length === 0 && probed[0]) {
-      addAssetToTimeline(probed[0].id);
+    if (paths.length > 12) {
+      pushToast(`Importing ${paths.length} files safely in batches…`, 'info');
     }
-    pushToast(`Imported ${probed.length} file${probed.length > 1 ? 's' : ''}`, 'success');
+    let addedFirst = false;
+    const res = await importMediaPathsBatched(paths, {
+      concurrency: 3,
+      onBatchImported: (batch) => {
+        if (!addedFirst && useEditorStore.getState().clips.length === 0 && batch[0]) {
+          addedFirst = true;
+          addAssetToTimeline(batch[0].id);
+        }
+      },
+    });
+    pushToast(
+      `Imported ${res.imported.length} file${res.imported.length === 1 ? '' : 's'}${res.failed > 0 ? ` (${res.failed} skipped)` : ''}`,
+      'success'
+    );
   };
 
   const handleSampleKit = async () => {

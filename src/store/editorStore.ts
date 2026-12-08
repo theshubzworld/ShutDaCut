@@ -1096,6 +1096,31 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (isFirstVisual) {
       get().pushToast(`Canvas matched to ${detectedAspect} (${asset.width}×${asset.height})`, 'info');
     }
+
+    // Lazy preview proxy: if a lightweight bulk-imported 4K / .MOV / 10-bit / HEVC clip is placed
+    // on the timeline without a proxy yet, generate its 720p proxy cleanly in the background (1 at a time).
+    if (asset.kind === 'video' && !asset.isProxied && window.shutdacut) {
+      const ext = (asset.filePath.split('.').pop() || '').toLowerCase();
+      const codec = (asset.codec || '').toLowerCase();
+      const pf = (asset.pixFmt || '').toLowerCase();
+      const isWebm = ext === 'webm' && ['vp8', 'vp9'].includes(codec);
+      const needsLazyProxy =
+        !isWebm &&
+        (!['mp4', 'webm', 'm4v'].includes(ext) ||
+          !['h264', 'vp8', 'vp9', 'av1'].includes(codec) ||
+          (pf && !['yuv420p', 'yuvj420p', 'nv12', 'yuva420p'].includes(pf)) ||
+          Math.max(asset.width, asset.height) > 2560);
+      if (needsLazyProxy) {
+        window.shutdacut
+          .createPreviewProxy(asset.filePath)
+          .then((res) => {
+            if (res?.previewUrl) {
+              get().updateAssetPreviewUrl(asset.id, res.previewUrl);
+            }
+          })
+          .catch(() => {});
+      }
+    }
   },
 
   addAdjustmentLayer: (atMs, durationMs) => {
