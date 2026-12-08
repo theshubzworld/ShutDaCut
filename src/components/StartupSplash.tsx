@@ -1,21 +1,23 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 
 const STUDIO_WHISPERS = [
-  'Take a breath. Let’s make cinema.',
+  'One cut. Pure precision.',
   'Cut the noise. Keep the magic.',
+  'Take a breath. Let’s make cinema.',
   'Warm frames. Sharp cuts. Good vibes.',
   'No watermarks. No rush. Just flow.',
-  'Chill pace. Cinema grade.',
   'Every great story starts with one cut.',
-  'Drop the footage. Find the rhythm.',
   'Your timeline. Your rules.',
   'Slow down. Trust the cut.',
-  'Make something worth rewatching.',
 ];
 
 interface StartupSplashProps {
   onComplete: () => void;
   playSound?: boolean;
+  /** True once startup background probes (GPU/FFmpeg capabilities) have finished */
+  ready?: boolean;
+  /** Short hardware/studio status readout shown in the cinema HUD */
+  statusLabel?: string;
 }
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -26,6 +28,10 @@ const easeInOutCubic = (t: number) => {
   return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
 };
 const easeOutQuint = (t: number) => 1 - Math.pow(1 - clamp(t), 5);
+const easeInOutQuint = (t: number) => {
+  const c = clamp(t);
+  return c < 0.5 ? 16 * c * c * c * c * c : 1 - Math.pow(-2 * c + 2, 5) / 2;
+};
 const easeOutBack = (t: number) => {
   const c = clamp(t);
   const c1 = 1.70158;
@@ -44,70 +50,43 @@ function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number,
   c.closePath();
 }
 
-function playCinemaSwell() {
-  try {
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return;
-    const ac = new AC();
-    if (ac.state === 'suspended') void ac.resume();
-    const now = ac.currentTime;
-
-    const osc1 = ac.createOscillator();
-    const osc2 = ac.createOscillator();
-    const filter = ac.createBiquadFilter();
-    const gain = ac.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(52, now);
-    osc1.frequency.exponentialRampToValueAtTime(65, now + 1.3);
-    osc2.type = 'triangle';
-    osc2.frequency.setValueAtTime(104, now);
-    osc2.frequency.exponentialRampToValueAtTime(130, now + 1.3);
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(135, now);
-    filter.frequency.exponentialRampToValueAtTime(420, now + 1.0);
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.55);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 2.0);
-    osc1.connect(filter);
-    osc2.connect(filter);
-    filter.connect(gain);
-    gain.connect(ac.destination);
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + 2.05);
-    osc2.stop(now + 2.05);
-
-    const ping = ac.createOscillator();
-    const pGain = ac.createGain();
-    ping.type = 'sine';
-    ping.frequency.setValueAtTime(523.25, now + 0.45);
-    pGain.gain.setValueAtTime(0.0001, now + 0.45);
-    pGain.gain.linearRampToValueAtTime(0.03, now + 0.52);
-    pGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.45);
-    ping.connect(pGain);
-    pGain.connect(ac.destination);
-    ping.start(now + 0.45);
-    ping.stop(now + 1.5);
-    window.setTimeout(() => {
-      ac.close().catch(() => {});
-    }, 2300);
-  } catch {
-    // Ignore autoplay blocks gracefully
-  }
+function formatSmpte(sec: number): string {
+  const clamped = Math.max(0, sec);
+  const totalFrames = Math.floor(clamped * 24);
+  const ff = totalFrames % 24;
+  const totalSec = Math.floor(clamped);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `00:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
 }
 
-export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSound = false }) => {
+export const StartupSplash: React.FC<StartupSplashProps> = ({
+  onComplete,
+  playSound = false,
+  ready = true,
+  statusLabel = 'STUDIO READY',
+}) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const doneRef = useRef(false);
   const skipAtRef = useRef<number | null>(null);
+
+  // Keep reactive props in refs so store updates NEVER restart the intro
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const readyRef = useRef(ready);
+  readyRef.current = ready;
+  const statusLabelRef = useRef(statusLabel);
+  statusLabelRef.current = statusLabel;
+  const playSoundRef = useRef(playSound);
+  playSoundRef.current = playSound;
+
   const whisper = useMemo(
     () => STUDIO_WHISPERS[Math.floor(Math.random() * STUDIO_WHISPERS.length)],
     []
   );
-
-  useEffect(() => {
-    if (playSound) playCinemaSwell();
-  }, [playSound]);
+  const whisperRef = useRef(whisper);
+  whisperRef.current = whisper;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -115,9 +94,60 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    // Hardware-decoded cinema video (no crossOrigin on local file:// to avoid Electron CORS blocks)
+    const video = document.createElement('video');
+    video.src = './intro/shutdacut-intro.mp4';
+    video.playsInline = true;
+    video.preload = 'auto';
+    video.muted = false;
+    video.volume = playSoundRef.current ? 0.9 : 0.62;
+
+    let videoReady = false;
+    let videoEnded = false;
+    let videoEndedAtMs: number | null = null;
+    let videoFailed = false;
+
+    const tryPlay = () => {
+      const p = video.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          video.muted = true;
+          video.play().catch(() => {
+            videoFailed = true;
+          });
+        });
+      }
+    };
+
+    const onCanPlay = () => {
+      videoReady = true;
+      if (video.paused && !videoEnded && skipAtRef.current === null) {
+        tryPlay();
+      }
+    };
+    const onEnded = () => {
+      videoEnded = true;
+      videoEndedAtMs = performance.now();
+    };
+    const onError = () => {
+      videoFailed = true;
+    };
+
+    video.addEventListener('loadeddata', onCanPlay);
+    video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('ended', onEnded);
+    video.addEventListener('error', onError);
+    video.load();
+    tryPlay();
+
     const triggerSkip = () => {
       if (skipAtRef.current === null) {
         skipAtRef.current = performance.now();
+        try {
+          video.pause();
+        } catch {
+          // ignore
+        }
       }
     };
 
@@ -129,37 +159,35 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
     };
     window.addEventListener('keydown', onKeyDown);
 
-    // Procedural subtle 35mm grain tile
-    const grainCanvas = document.createElement('canvas');
-    grainCanvas.width = 96;
-    grainCanvas.height = 96;
-    const gctx = grainCanvas.getContext('2d');
-    if (gctx) {
-      const gimg = gctx.createImageData(96, 96);
-      for (let i = 0; i < gimg.data.length; i += 4) {
-        const v = (Math.sin(i * 12.9898) * 43758.5453) % 1;
-        const n = Math.floor(Math.abs(v) * 255);
-        gimg.data[i] = n;
-        gimg.data[i + 1] = n;
-        gimg.data[i + 2] = n;
-        gimg.data[i + 3] = 15;
-      }
-      gctx.putImageData(gimg, 0, 0);
-    }
-
-    // Offscreen text buffer for crisp metallic glint compositing
+    // Offscreen text buffer for crisp metallic specular glint compositing
     const textBuf = document.createElement('canvas');
     const tbCtx = textBuf.getContext('2d');
 
-    const motes = Array.from({ length: 36 }, (_, i) => ({
-      x: ((i * 59 + 17) % 100) / 100,
-      y: ((i * 37 + 11) % 100) / 100,
-      r: 1.4 + (i % 5) * 1.5,
-      vx: (((i * 31) % 100) / 100 - 0.5) * 22,
-      vy: -8 - (i % 5) * 6,
-      a: 0.12 + (i % 4) * 0.09,
-      cool: i % 4 === 0,
+    // 60fps foreground rain streaks for parallax cinema depth over the 24fps footage
+    const fgRain = Array.from({ length: 72 }, (_, i) => ({
+      x: ((i * 73 + 17) % 1000) / 1000,
+      y: ((i * 197 + 43) % 1000) / 1000,
+      len: 22 + (i % 5) * 10,
+      spd: 760 + (i % 6) * 140,
+      a: 0.06 + (i % 4) * 0.04,
     }));
+
+    // 68 glowing steel-amber sparks & ember trails erupting right off the real golden katana!
+    const embers = Array.from({ length: 68 }, (_, i) => {
+      const seed = (i * 9301 + 49297) % 233280;
+      const rnd = seed / 233280;
+      const ang = rnd * Math.PI * 2;
+      const speed = 110 + (i % 9) * 58;
+      return {
+        u: ((i * 37 + 11) % 100) / 100,
+        tOff: (i % 8) * 0.028,
+        vx: Math.cos(ang) * speed,
+        vy: Math.sin(ang) * speed - 65,
+        r: 1.4 + (i % 4) * 1.05,
+        warm: i % 4 !== 0,
+        streak: i % 3 === 0,
+      };
+    });
 
     let W = window.innerWidth;
     let H = window.innerHeight;
@@ -174,6 +202,25 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
     };
     window.addEventListener('resize', resize);
     resize();
+
+    const drawVideoCover = () => {
+      if (videoReady && !videoFailed && video.videoWidth > 0 && video.videoHeight > 0) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const scale = Math.max(W / vw, H / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        const dx = (W - dw) * 0.5;
+        const dy = (H - dh) * 0.5;
+        ctx.drawImage(video, dx, dy, dw, dh);
+      } else {
+        const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 20, W * 0.5, H * 0.5, W * 0.65);
+        bg.addColorStop(0, '#0d1624');
+        bg.addColorStop(1, '#040509');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, W, H);
+      }
+    };
 
     const drawBrandMark = (
       cx: number,
@@ -192,8 +239,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
 
       // Left ivory film half
       ctx.save();
-      ctx.translate(44 + lerp(0, -4, splitAmt), 64 + lerp(0, -3, splitAmt));
-      ctx.rotate(lerp(0, (-4 * Math.PI) / 180, splitAmt));
+      ctx.translate(44 + lerp(0, -4.5, splitAmt), 64 + lerp(0, -3.2, splitAmt));
+      ctx.rotate(lerp(0, (-4.2 * Math.PI) / 180, splitAmt));
       ctx.translate(-44, -64);
       ctx.beginPath();
       ctx.moveTo(22, 34);
@@ -224,8 +271,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
 
       // Right charcoal film half
       ctx.save();
-      ctx.translate(84 + lerp(0, 5, splitAmt), 64 + lerp(0, 4, splitAmt));
-      ctx.rotate(lerp(0, (4 * Math.PI) / 180, splitAmt));
+      ctx.translate(84 + lerp(0, 5.2, splitAmt), 64 + lerp(0, 4.0, splitAmt));
+      ctx.rotate(lerp(0, (4.2 * Math.PI) / 180, splitAmt));
       ctx.translate(-84, -64);
       ctx.beginPath();
       ctx.moveTo(76, 34);
@@ -258,10 +305,9 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       ctx.stroke();
       ctx.restore();
 
-      // Playhead blade + amber cap
       if (bladeDrop > 0.01) {
         ctx.save();
-        ctx.translate(0, lerp(-56, 0, easeOutCubic(bladeDrop)));
+        ctx.translate(0, lerp(-58, 0, easeOutCubic(bladeDrop)));
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(71, 22);
@@ -293,10 +339,10 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       ctx.restore();
     };
 
-    const drawT1AWordmark = (t: number, rev: number, cy: number) => {
-      if (!tbCtx) return;
-      const fs = Math.max(38, Math.min(62, Math.round(W * 0.046)));
-      const bw = Math.min(740, W - 48);
+    const drawT1AWordmark = (t: number, rev: number, cy: number, alpha: number) => {
+      if (!tbCtx || rev <= 0.005) return;
+      const fs = Math.max(42, Math.min(70, Math.round(W * 0.052)));
+      const bw = Math.min(820, W - 48);
       const bh = Math.round(fs * 2.2);
       const pw = Math.round(bw * DPR);
       const ph = Math.round(bh * DPR);
@@ -307,8 +353,8 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       tbCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
       tbCtx.clearRect(0, 0, bw, bh);
 
-      const bladeDrop = easeOutBack(clamp((t - 0.46) / 0.42));
-      const recoil = easeOutCubic(clamp((t - 0.56) / 0.36));
+      const bladeDrop = easeOutBack(clamp((t - 3.46) / 0.42));
+      const recoil = easeOutCubic(clamp((t - 3.56) / 0.36));
 
       const fShut = `900 ${fs}px "Segoe UI", system-ui, sans-serif`;
       const fDa = `300 ${fs}px "Segoe UI", system-ui, sans-serif`;
@@ -330,39 +376,36 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       tbCtx.textAlign = 'left';
       tbCtx.textBaseline = 'middle';
 
-      // SHUT (sculpted platinum-ivory)
       tbCtx.font = fShut;
       let g = tbCtx.createLinearGradient(0, midY - fs / 2, 0, midY + fs / 2);
       g.addColorStop(0, '#FFFFFF');
       g.addColorStop(0.55, '#FAF5EA');
-      g.addColorStop(1, '#AEB5C4');
+      g.addColorStop(1, '#B8C0CF');
       tbCtx.fillStyle = g;
       tbCtx.fillText('SHUT', sx - recoil * 2.5, midY - recoil * 1.6);
 
-      // DA (sleek light warm champagne)
       tbCtx.font = fDa;
-      tbCtx.fillStyle = '#C4A88B';
+      tbCtx.fillStyle = '#DCBE9F';
       tbCtx.fillText('DA', sx + wShut + gap1 - recoil * 2.5, midY - recoil * 1.6);
 
-      // CUT (molten amber-coral recoiling down-right)
       const cutX = sx + wShut + gap1 + wDa + bladeGap;
       tbCtx.font = fCut;
       g = tbCtx.createLinearGradient(cutX, midY - fs / 2, cutX + wCut, midY + fs / 2);
-      g.addColorStop(0, '#FFE09E');
+      g.addColorStop(0, '#FFE8B0');
       g.addColorStop(0.45, '#F28C28');
       g.addColorStop(1, '#FF5428');
       tbCtx.fillStyle = g;
       tbCtx.fillText('CUT', cutX, midY + recoil * 3);
 
-      // Sweeping metallic specular glint
-      const glintT = clamp((t - 0.65) / 1.05);
+      // Sweeping metallic specular glint right across the wordmark
+      const glintT = clamp((t - 3.74) / 0.8);
       if (glintT > 0 && glintT < 1) {
         tbCtx.save();
         tbCtx.globalCompositeOperation = 'source-atop';
-        const gx = lerp(-90, bw + 90, easeInOutCubic(glintT));
-        const sg = tbCtx.createLinearGradient(gx - 65, 0, gx + 65, bh);
+        const gx = lerp(-95, bw + 95, easeInOutCubic(glintT));
+        const sg = tbCtx.createLinearGradient(gx - 78, 0, gx + 78, bh);
         sg.addColorStop(0, 'transparent');
-        sg.addColorStop(0.5, 'rgba(255,255,255,0.88)');
+        sg.addColorStop(0.5, 'rgba(255,255,255,0.95)');
         sg.addColorStop(1, 'transparent');
         tbCtx.fillStyle = sg;
         tbCtx.fillRect(0, 0, bw, bh);
@@ -370,12 +413,11 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       }
 
       ctx.save();
-      ctx.globalAlpha = rev;
-      ctx.shadowColor = 'rgba(255,95,40,0.52)';
-      ctx.shadowBlur = 24;
+      ctx.globalAlpha = rev * alpha;
+      ctx.shadowColor = 'rgba(255, 110, 40, 0.62)';
+      ctx.shadowBlur = 28;
       ctx.drawImage(textBuf, W / 2 - bw / 2, cy - bh / 2, bw, bh);
 
-      // Signature angled playhead blade + Signal Amber cap in the DA / CUT seam
       if (bladeDrop > 0.02) {
         const seamX = W / 2 - bw / 2 + sx + wShut + gap1 + wDa + bladeGap * 0.5;
         const sc = fs / 44;
@@ -384,16 +426,16 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
         ctx.translate(seamX, cy + 4 + dy);
         ctx.scale(sc, sc);
         ctx.shadowColor = '#FF6B35';
-        ctx.shadowBlur = 16;
+        ctx.shadowBlur = 18;
         ctx.strokeStyle = '#FF6B35';
-        ctx.lineWidth = 3.2;
+        ctx.lineWidth = 3.4;
         ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(5.5, -24);
         ctx.lineTo(-5.5, 25);
         ctx.stroke();
         ctx.strokeStyle = '#FFE3B0';
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         ctx.moveTo(5.5, -24);
         ctx.lineTo(-5.5, 25);
@@ -412,185 +454,427 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       ctx.restore();
     };
 
+    // Exact diagonal angle of the real golden katana in shutdacut-intro.mp4
+    const SLASH_AT = 3.12;
+    const getKatanaAngle = () => Math.atan2(0.87 * H, -0.67 * W);
+
+    const drawCameraHud = (t: number, alpha: number, barH: number) => {
+      if (alpha <= 0.01) return;
+      const padX = Math.max(32, Math.round(W * 0.036));
+      const padY = barH + 18;
+      const arm = 18;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+
+      // Crisp cinema camera viewfinder registration corners (Arri / RED monitor aesthetic)
+      ctx.strokeStyle = 'rgba(235, 224, 210, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(padX, padY + arm); ctx.lineTo(padX, padY); ctx.lineTo(padX + arm, padY);
+      ctx.moveTo(W - padX - arm, padY); ctx.lineTo(W - padX, padY); ctx.lineTo(W - padX, padY + arm);
+      ctx.moveTo(padX, H - padY - arm); ctx.lineTo(padX, H - padY); ctx.lineTo(padX + arm, H - padY);
+      ctx.moveTo(W - padX - arm, H - padY); ctx.lineTo(W - padX, H - padY); ctx.lineTo(W - padX, H - padY - arm);
+      ctx.stroke();
+
+      // Top-left pulsing REC + 4K60 D3D11 badge
+      const recPulse = 0.55 + 0.45 * Math.sin(t * 7);
+      ctx.fillStyle = `rgba(255, 82, 56, ${recPulse})`;
+      ctx.beginPath();
+      ctx.arc(padX + 14, padY + 14, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = '700 11px "JetBrains Mono", Consolas, monospace';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(245, 238, 228, 0.82)';
+      ctx.fillText('REC  ·  4K60  HARDWARE GPU', padX + 25, padY + 14.5);
+
+      // Top-right camera lens telemetry
+      ctx.textAlign = 'right';
+      ctx.fillStyle = 'rgba(205, 218, 238, 0.68)';
+      ctx.fillText('35MM ANAMORPHIC  ·  f/1.4  ·  24FPS', W - padX - 10, padY + 14.5);
+
+      // Live glowing mini-timeline scrubber racing along bottom inside the frame!
+      const tlW = Math.min(460, W * 0.42);
+      const tlX = W * 0.5 - tlW * 0.5;
+      const tlY = H - padY - 14;
+      const prog = clamp(t / 4.67);
+
+      // Track rail
+      roundRect(ctx, tlX, tlY - 2, tlW, 4, 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.fill();
+      // Filled Signal Amber progress playhead bar
+      roundRect(ctx, tlX, tlY - 2, tlW * prog, 4, 2);
+      const tg = ctx.createLinearGradient(tlX, 0, tlX + tlW, 0);
+      tg.addColorStop(0, '#F28C28');
+      tg.addColorStop(1, '#FFE4A8');
+      ctx.fillStyle = tg;
+      ctx.fill();
+      // Cut seam diamond marker right at the katana slash timestamp (3.12 / 4.67 = 0.668)!
+      const cutX = tlX + tlW * (SLASH_AT / 4.67);
+      ctx.fillStyle = t >= SLASH_AT ? '#FFE4A8' : 'rgba(255, 107, 53, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(cutX, tlY - 7); ctx.lineTo(cutX + 4.5, tlY); ctx.lineTo(cutX, tlY + 7); ctx.lineTo(cutX - 4.5, tlY);
+      ctx.closePath();
+      ctx.fill();
+      // Live playhead needle
+      const phX = tlX + tlW * prog;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(phX, tlY - 9); ctx.lineTo(phX, tlY + 9);
+      ctx.stroke();
+
+      ctx.restore();
+    };
+
+    const renderSceneHalf = (t: number, exitT: number, isUpperLeft: boolean) => {
+      const katanaAng = getKatanaAngle(); // top-right -> bottom-left (~143 deg)
+      const nx = -Math.sin(katanaAng);
+      const ny = Math.cos(katanaAng);
+
+      // REAL PHYSICAL ANIME/CINEMA SCREEN SHEAR right on katana impact (3.12s -> 3.65s) + full diagonal exit!
+      const impactShear =
+        t >= SLASH_AT
+          ? easeOutQuint(clamp((t - SLASH_AT) / 0.22)) * (1 - easeInOutCubic(clamp((t - 3.62) / 0.6)) * 0.45) * 16
+          : 0;
+      const exitSlide = easeInOutQuint(exitT) * Math.hypot(W, H) * 0.6;
+      const totalSplit = impactShear + exitSlide;
+
+      // Damped kinetic camera recoil right on the katana slash!
+      const shakeP = t >= SLASH_AT ? clamp((t - SLASH_AT) / 0.28) : 1;
+      const shakeX = t >= SLASH_AT && shakeP < 1 ? Math.sin(shakeP * 38) * (1 - shakeP) * 9 : 0;
+      const shakeY = t >= SLASH_AT && shakeP < 1 ? Math.cos(shakeP * 31) * (1 - shakeP) * 6 : 0;
+
+      const isSplitActive = totalSplit > 0.25;
+      const dir = isUpperLeft ? -1 : 1;
+
+      ctx.save();
+      if (isSplitActive) {
+        ctx.translate(nx * totalSplit * dir, ny * totalSplit * dir);
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.rotate(katanaAng);
+        const big = Math.hypot(W, H) * 1.4;
+        ctx.beginPath();
+        if (isUpperLeft) ctx.rect(-big, 0, big * 2, big);
+        else ctx.rect(-big, -big, big * 2, big);
+        ctx.restore();
+        ctx.clip();
+      } else if (!isUpperLeft) {
+        ctx.restore();
+        return;
+      }
+
+      ctx.translate(shakeX, shakeY);
+
+      // 1. Hardware-decoded cinema footage
+      drawVideoCover();
+
+      // Subtle opening fade-in from pure black (0.0 -> 0.24s)
+      if (t < 0.24) {
+        ctx.fillStyle = `rgba(4, 5, 9, ${1 - easeOutCubic(t / 0.24)})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 2. 60fps Foreground Wind-Swept Rain Streaks for silky depth over the 24fps film
+      const rainFade = t >= SLASH_AT ? lerp(1, 0.35, clamp((t - SLASH_AT) / 0.9)) : 1;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(215, 232, 255, 1)';
+      ctx.lineWidth = 1.1;
+      fgRain.forEach((r) => {
+        const rx = ((r.x * W - t * r.spd * 0.24) % (W + 100) + (W + 100)) % (W + 100) - 50;
+        const ry = (r.y * H + t * r.spd) % (H + 80);
+        ctx.globalAlpha = r.a * rainFade;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - r.len * 0.24, ry + r.len);
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      // Gentle atmospheric vignette
+      const vig = ctx.createRadialGradient(W * 0.5, H * 0.48, H * 0.22, W * 0.5, H * 0.5, W * 0.72);
+      vig.addColorStop(0, 'transparent');
+      vig.addColorStop(1, 'rgba(2, 4, 9, 0.56)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, W, H);
+
+      // Post-slash dramatic contrast veil so the forged logo pops like a movie title card
+      if (t >= SLASH_AT) {
+        const dim = easeOutCubic(clamp((t - SLASH_AT) / 0.55)) * 0.36;
+        ctx.fillStyle = `rgba(3, 5, 10, ${dim})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 3. 2.39:1 Cinema Letterbox Bars (tucked neatly at top & bottom, gliding off on exit)
+      const restBar = Math.max(28, Math.round(H * 0.062));
+      const barH = exitT > 0 ? lerp(restBar, 0, easeInOutCubic(exitT)) : restBar;
+      if (barH > 0.5) {
+        ctx.fillStyle = '#020204';
+        ctx.fillRect(-16, -16, W + 32, barH + 16);
+        ctx.fillRect(-16, H - barH, W + 32, barH + 16);
+      }
+
+      // 4. Glowing molten katana edge along the sheared/splitting cut seam!
+      if (isSplitActive && exitT < 0.94) {
+        const edgeA = exitT > 0 ? (1 - exitT) * 0.95 : clamp(1 - (t - SLASH_AT) / 1.45, 0.25, 0.95);
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.rotate(katanaAng);
+        const big = Math.hypot(W, H);
+        ctx.strokeStyle = `rgba(255, 160, 56, ${edgeA})`;
+        ctx.lineWidth = exitT > 0 ? 3.2 : 4.5;
+        ctx.shadowColor = '#FF6B28';
+        ctx.shadowBlur = 18;
+        ctx.beginPath();
+        ctx.moveTo(-big, 0);
+        ctx.lineTo(big, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    };
+
+    // Unclipped top-layer VFX (Camera Monitor HUD, Molten Katana Plasma Tear, Sparks, Impact Flash, and Hero Forged Logo!)
+    const renderTopVfxAndLogo = (t: number, exitT: number) => {
+      const katanaAng = getKatanaAngle();
+      const logoFade = exitT > 0 ? 1 - easeInOutCubic(clamp(exitT * 1.45)) : 1;
+      const restBar = Math.max(28, Math.round(H * 0.062));
+      const barH = exitT > 0 ? lerp(restBar, 0, easeInOutCubic(exitT)) : restBar;
+
+      // Crisp unclipped Cinema Monitor HUD (fades cleanly out on katana impact so it never shears or crowds the logo)
+      const hudAlpha =
+        easeOutCubic(clamp((t - 0.25) / 0.45)) *
+        (t >= SLASH_AT - 0.12 ? 1 - easeOutCubic(clamp((t - (SLASH_AT - 0.12)) / 0.28)) : 1) *
+        logoFade;
+      drawCameraHud(t, hudAlpha, barH);
+
+      // Quiet bottom-bar SMPTE timecode + real Hardware GPU readiness
+      const barHudA = easeOutCubic(clamp((t - 0.25) / 0.45)) * 0.72 * logoFade;
+      if (barHudA > 0.01 && barH > 14) {
+        const padX = Math.max(32, Math.round(W * 0.036));
+        const hudY = H - restBar * 0.5;
+        ctx.save();
+        ctx.globalAlpha = barHudA;
+        ctx.font = '600 11px "JetBrains Mono", Consolas, monospace';
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#D2C4B2';
+        ctx.fillText(`TC  ${formatSmpte(t)}`, padX, hudY);
+
+        const isReady = readyRef.current;
+        const label = (isReady ? statusLabelRef.current : 'INITIALIZING STUDIO...').toUpperCase();
+        ctx.textAlign = 'right';
+        ctx.fillStyle = isReady ? '#A7F3D0' : '#FCD34D';
+        ctx.fillText(label, W - padX, hudY);
+        const tw = ctx.measureText(label).width;
+        ctx.beginPath();
+        ctx.arc(W - padX - tw - 10, hudY, 3, 0, Math.PI * 2);
+        ctx.fillStyle = isReady ? '#34D399' : '#F59E0B';
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 1. Crisp 2-frame molten impact flash right at t = SLASH_AT (3.12s)
+      const flashP = clamp((t - SLASH_AT) / 0.22);
+      if (t >= SLASH_AT && flashP < 1) {
+        const fa = Math.sin(flashP * Math.PI) * (1 - flashP * 0.5);
+        ctx.fillStyle = `rgba(255, 200, 118, ${0.28 * fa})`;
+        ctx.fillRect(0, 0, W, H);
+      }
+
+      // 2. Blazing Molten Katana Energy Tear slicing straight across the real golden blade!
+      const tearP = clamp((t - (SLASH_AT - 0.04)) / 0.78);
+      if (tearP > 0 && tearP < 1) {
+        const drawL = easeOutQuint(clamp(tearP / 0.22));
+        const fade = 1 - easeInOutCubic(clamp((tearP - 0.22) / 0.78));
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.rotate(katanaAng);
+        const span = Math.hypot(W, H) * 0.62 * drawL;
+        // Outer amber plasma glow
+        ctx.shadowColor = '#FF6B28';
+        ctx.shadowBlur = 34;
+        ctx.strokeStyle = `rgba(255, 130, 38, ${0.95 * fade})`;
+        ctx.lineWidth = lerp(22, 3, tearP);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-span, 0);
+        ctx.lineTo(span, 0);
+        ctx.stroke();
+        // Razor white-hot steel core
+        ctx.strokeStyle = `rgba(255, 250, 232, ${fade})`;
+        ctx.lineWidth = lerp(7.5, 1.2, tearP);
+        ctx.beginPath();
+        ctx.moveTo(-span, 0);
+        ctx.lineTo(span, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 3. 68 Glowing Steel-Amber Sparks & Ember Streaks erupting off the blade!
+      if (t >= SLASH_AT && t < 4.95 && logoFade > 0.01) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        embers.forEach((e) => {
+          const ep = clamp((t - SLASH_AT - e.tOff) / 1.35);
+          if (ep > 0 && ep < 1) {
+            const bx = lerp(W * 0.80, W * 0.14, e.u);
+            const by = lerp(H * 0.06, H * 0.92, e.u);
+            const easeP = easeOutQuint(ep);
+            const ex = bx + e.vx * easeP;
+            const ey = by + e.vy * easeP + ep * ep * 68;
+            const a = (1 - ep) * logoFade;
+            if (e.streak) {
+              const px = bx + e.vx * easeOutQuint(Math.max(0, ep - 0.04));
+              const py = by + e.vy * easeOutQuint(Math.max(0, ep - 0.04)) + Math.max(0, ep - 0.04) ** 2 * 68;
+              ctx.strokeStyle = e.warm ? `rgba(255, 170, 68, ${a * 0.95})` : `rgba(255, 245, 215, ${a * 0.9})`;
+              ctx.lineWidth = e.r * 0.85;
+              ctx.lineCap = 'round';
+              ctx.beginPath();
+              ctx.moveTo(px, py);
+              ctx.lineTo(ex, ey);
+              ctx.stroke();
+            } else {
+              ctx.fillStyle = e.warm ? `rgba(255, 178, 78, ${a})` : `rgba(255, 246, 222, ${a})`;
+              ctx.beginPath();
+              ctx.arc(ex, ey, e.r * (1 - ep * 0.45), 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+        });
+        ctx.restore();
+      }
+
+      // 4. FORGED SHUTDACUT HERO LOCKUP emerging cleanly out of the katana slash! (t = 3.26s+)
+      const logoRev = easeOutQuint(clamp((t - 3.26) / 0.62));
+      const markSplit = easeOutBack(clamp((t - 3.38) / 0.52));
+      const wordRev = easeOutQuint(clamp((t - 3.40) / 0.58));
+
+      if (logoRev > 0.005 && logoFade > 0.005) {
+        const push = exitT > 0 ? lerp(1, 1.08, easeInOutCubic(exitT)) : 1;
+        ctx.save();
+        ctx.translate(W * 0.5, H * 0.5);
+        ctx.scale(push, push);
+        ctx.translate(-W * 0.5, -H * 0.5);
+
+        // Volumetric warm amber studio backlight behind the forged mark
+        const breath = 1 + Math.sin(t * 2.5) * 0.06;
+        const halo = ctx.createRadialGradient(W * 0.5, H * 0.48, 12, W * 0.5, H * 0.48, W * 0.36);
+        halo.addColorStop(0, `rgba(255, 146, 42, ${0.32 * logoRev * breath * logoFade})`);
+        halo.addColorStop(0.55, `rgba(20, 50, 82, ${0.14 * logoRev * logoFade})`);
+        halo.addColorStop(1, 'transparent');
+        ctx.fillStyle = halo;
+        ctx.fillRect(0, 0, W, H);
+
+        const markSize = Math.max(96, Math.min(134, Math.round(H * 0.155)));
+        const blurPx = Math.max(0, (1 - logoRev) * 7);
+        ctx.save();
+        if (blurPx > 0.3) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+        drawBrandMark(
+          W * 0.5,
+          H * 0.5 - markSize * 0.56,
+          lerp(markSize * 0.82, markSize, logoRev),
+          clamp(markSplit, 0, 1.14),
+          logoRev,
+          logoRev * logoFade
+        );
+        ctx.restore();
+
+        drawT1AWordmark(t, wordRev, H * 0.5 + markSize * 0.42, logoFade);
+
+        // Razor-thin molten amber horizon line
+        const lineY = H * 0.5 + markSize * 0.92;
+        const lp = easeInOutCubic(clamp((t - 3.68) / 0.62));
+        if (lp > 0.01) {
+          const half = lerp(0, Math.min(200, W * 0.25), lp);
+          const lg = ctx.createLinearGradient(W * 0.5 - half, 0, W * 0.5 + half, 0);
+          lg.addColorStop(0, 'transparent');
+          lg.addColorStop(0.25, 'rgba(242, 140, 40, 0.82)');
+          lg.addColorStop(0.5, '#FFE8BA');
+          lg.addColorStop(0.75, 'rgba(242, 140, 40, 0.82)');
+          lg.addColorStop(1, 'transparent');
+          ctx.fillStyle = lg;
+          ctx.fillRect(W * 0.5 - half, lineY, half * 2, 1.8);
+        }
+
+        // Studio Whisper
+        const qP = easeOutCubic(clamp((t - 3.88) / 0.48));
+        if (qP > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = qP * 0.88 * logoFade;
+          ctx.fillStyle = '#EFE3D2';
+          ctx.font = `italic 400 ${Math.max(14, Math.min(17, Math.round(W * 0.0125)))}px Georgia, "Times New Roman", serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(whisperRef.current, W * 0.5, lineY + 30 + (1 - qP) * 6);
+          ctx.restore();
+        }
+
+        ctx.restore();
+      }
+    };
+
     const startTs = performance.now();
-    const HOLD_END_SEC = 2.15;
-    const EXIT_DUR_SEC = 0.65;
+    const MIN_HOLD_SEC = 5.05;
+    const MAX_WAIT_SEC = 6.5;
+    const EXIT_DUR_SEC = 0.72;
+    let exitStartTs: number | null = null;
     let rafId = 0;
 
     const frame = (now: number) => {
-      const elapsed = (now - startTs) / 1000;
-      let exitT = 0;
+      let t: number;
+      if (videoReady && !videoFailed) {
+        if (videoEnded && videoEndedAtMs !== null) {
+          const baseDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 4.667;
+          t = baseDur + (now - videoEndedAtMs) / 1000;
+        } else {
+          t = video.currentTime;
+        }
+      } else {
+        t = (now - startTs) / 1000;
+      }
 
+      let exitT = 0;
       if (skipAtRef.current !== null) {
-        exitT = clamp((now - skipAtRef.current) / 320);
-      } else if (elapsed > HOLD_END_SEC) {
-        exitT = clamp((elapsed - HOLD_END_SEC) / EXIT_DUR_SEC);
+        exitT = clamp((now - skipAtRef.current) / 280);
+      } else {
+        const wallElapsed = (now - startTs) / 1000;
+        if (
+          exitStartTs === null &&
+          (t >= MIN_HOLD_SEC || wallElapsed >= MAX_WAIT_SEC) &&
+          (readyRef.current || wallElapsed >= MAX_WAIT_SEC)
+        ) {
+          exitStartTs = now;
+        }
+        if (exitStartTs !== null) {
+          exitT = clamp((now - exitStartTs) / (EXIT_DUR_SEC * 1000));
+        }
       }
 
       if (exitT >= 1) {
         if (!doneRef.current) {
           doneRef.current = true;
-          onComplete();
+          try {
+            video.pause();
+          } catch {
+            // ignore
+          }
+          onCompleteRef.current();
         }
         return;
       }
-
-      const masterAlpha = 1 - easeInOutCubic(exitT);
-      const t = elapsed;
 
       ctx.save();
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
       ctx.clearRect(0, 0, W, H);
 
-      // Background + pure cinema layers fade out cleanly so real Project Hub appears underneath!
-      ctx.save();
-      ctx.globalAlpha = masterAlpha;
-
-      ctx.fillStyle = '#040407';
-      ctx.fillRect(0, 0, W, H);
-
-      // Deep ambient cinema glow
-      const glowA = easeOutCubic(t / 0.8);
-      const bg = ctx.createRadialGradient(W / 2, H / 2, 12, W / 2, H / 2, W * 0.54);
-      bg.addColorStop(0, `rgba(245,128,38,${0.21 * glowA})`);
-      bg.addColorStop(0.5, `rgba(28,70,115,${0.08 * glowA})`);
-      bg.addColorStop(1, 'transparent');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
-
-      // Subtle 70mm sprockets drifting quietly at the far outer edges
-      const sprA = easeOutCubic(t / 0.55) * 0.12;
-      ctx.save();
-      ctx.globalAlpha = sprA * masterAlpha;
-      ctx.fillStyle = '#F6D8B0';
-      const off = (t * 42) % 44;
-      for (let y = -44 + off; y < H + 44; y += 44) {
-        roundRect(ctx, 18, y, 12, 18, 3);
-        ctx.fill();
-        roundRect(ctx, W - 30, y, 12, 18, 3);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // Organic warm Kodak film burn igniting razor anamorphic lens flare
-      const burnT = clamp((t - 0.08) / 1.2);
-      if (burnT > 0 && burnT < 1) {
-        const ba = Math.sin(burnT * Math.PI);
-        const bx = lerp(W * 0.06, W * 0.94, easeInOutCubic(burnT));
-        const g1 = ctx.createRadialGradient(bx, H * 0.5, 8, bx, H * 0.5, W * 0.36);
-        g1.addColorStop(0, `rgba(255,225,155,${0.56 * ba})`);
-        g1.addColorStop(0.38, `rgba(242,108,35,${0.36 * ba})`);
-        g1.addColorStop(0.75, `rgba(195,38,28,${0.18 * ba})`);
-        g1.addColorStop(1, 'transparent');
-        ctx.fillStyle = g1;
-        ctx.fillRect(0, 0, W, H);
-
-        const fg = ctx.createLinearGradient(bx - 360, 0, bx + 360, 0);
-        fg.addColorStop(0, 'transparent');
-        fg.addColorStop(0.5, `rgba(255,180,92,${0.92 * ba})`);
-        fg.addColorStop(1, 'transparent');
-        ctx.fillStyle = fg;
-        ctx.fillRect(bx - 360, H / 2 - 2, 720, 4);
-
-        const cx = lerp(W * 0.92, W * 0.08, easeInOutCubic(burnT));
-        const cg = ctx.createLinearGradient(cx - 240, 0, cx + 240, 0);
-        cg.addColorStop(0, 'transparent');
-        cg.addColorStop(0.5, `rgba(110,195,255,${0.26 * ba})`);
-        cg.addColorStop(1, 'transparent');
-        ctx.fillStyle = cg;
-        ctx.fillRect(cx - 240, H / 2 - 52, 480, 2);
-      }
-
-      // Floating warm bokeh motes
-      motes.forEach((m) => {
-        const mx = ((m.x * W + m.vx * t) % W + W) % W;
-        const my = ((m.y * H + m.vy * t) % H + H) % H;
-        const g = ctx.createRadialGradient(mx, my, 0.2, mx, my, m.r * 2.8);
-        g.addColorStop(
-          0,
-          m.cool
-            ? `rgba(125,205,255,${m.a * 0.6 * glowA})`
-            : `rgba(255,190,105,${m.a * glowA})`
-        );
-        g.addColorStop(1, 'transparent');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(mx, my, m.r * 2.8, 0, Math.PI * 2);
-        ctx.fill();
-      });
-
-      // Hero ShutDaCut Brand Mark + T1-A Playhead Cap Wordmark
-      const markSize = Math.max(92, Math.min(126, Math.round(H * 0.145)));
-      const rev = easeOutQuint((t - 0.26) / 0.78);
-      if (rev > 0) {
-        const blurPx = Math.max(0, (1 - rev) * 8);
-        ctx.save();
-        if (blurPx > 0.3) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
-        drawBrandMark(W / 2, H / 2 - markSize * 0.56, lerp(markSize * 0.84, markSize, rev), rev, rev, rev);
-        drawT1AWordmark(t, rev, H / 2 + markSize * 0.42);
-        ctx.restore();
-      }
-
-      // Thin pure amber light line
-      const lineY = H / 2 + markSize * 0.9;
-      const lp = easeInOutCubic(clamp((t - 0.55) / 1.1));
-      if (lp > 0.01) {
-        const half = lerp(0, Math.min(175, W * 0.22), lp);
-        const lg = ctx.createLinearGradient(W / 2 - half, 0, W / 2 + half, 0);
-        lg.addColorStop(0, 'transparent');
-        lg.addColorStop(0.25, 'rgba(242,140,40,0.75)');
-        lg.addColorStop(0.5, '#FFE4B5');
-        lg.addColorStop(0.75, 'rgba(242,140,40,0.75)');
-        lg.addColorStop(1, 'transparent');
-        ctx.fillStyle = lg;
-        ctx.fillRect(W / 2 - half, lineY, half * 2, 1.5);
-      }
-
-      // Rotating chill studio whisper beneath the amber light line
-      const qP = easeOutCubic(clamp((t - 0.82) / 0.55));
-      if (qP > 0.01) {
-        ctx.save();
-        ctx.globalAlpha = qP * 0.72 * masterAlpha;
-        ctx.fillStyle = '#D7C7B2';
-        ctx.font = `italic 400 ${Math.max(13, Math.min(16, Math.round(W * 0.011)))}px Georgia, "Times New Roman", serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(whisper, W / 2, lineY + 28 + (1 - qP) * 6);
-        ctx.restore();
-      }
-
-      // Subtle 35mm grain
-      ctx.save();
-      ctx.globalAlpha = 0.34 * masterAlpha;
-      const ox = Math.floor((t * 160) % 96);
-      const oy = Math.floor((t * 110) % 96);
-      for (let x = -ox; x < W; x += 96) {
-        for (let y = -oy; y < H; y += 96) {
-          ctx.drawImage(grainCanvas, x, y);
-        }
-      }
-      ctx.restore();
-
-      ctx.restore(); // end masterAlpha fade
-
-      // Subtle warm gate glint during exit handoff
-      if (exitT > 0) {
-        const glint = Math.sin(exitT * Math.PI) * 0.18;
-        if (glint > 0.01) {
-          ctx.fillStyle = `rgba(255,155,70,${glint})`;
-          ctx.fillRect(0, 0, W, H);
-        }
-      }
-
-      // 2.39:1 Cinema letterbox bars open cleanly on entry, then peel wide open on exit
-      const open1 = easeInOutCubic(t / 0.5);
-      const restBar = Math.max(36, Math.round(H * 0.075));
-      const barH = exitT > 0 ? lerp(restBar, 0, easeInOutCubic(exitT)) : lerp(H * 0.49, restBar, open1);
-      if (barH > 0.5) {
-        ctx.fillStyle = '#020204';
-        ctx.fillRect(0, 0, W, barH);
-        ctx.fillRect(0, H - barH, W, barH);
-      }
+      renderSceneHalf(t, exitT, true);
+      renderSceneHalf(t, exitT, false);
+      renderTopVfxAndLogo(t, exitT);
 
       ctx.restore();
       rafId = requestAnimationFrame(frame);
@@ -602,8 +886,19 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({ onComplete, playSo
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
       window.removeEventListener('keydown', onKeyDown);
+      video.removeEventListener('loadeddata', onCanPlay);
+      video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('ended', onEnded);
+      video.removeEventListener('error', onError);
+      try {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      } catch {
+        // ignore
+      }
     };
-  }, [onComplete, whisper]);
+  }, []);
 
   return (
     <div

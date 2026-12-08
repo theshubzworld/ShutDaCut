@@ -81,6 +81,7 @@ protocol.registerSchemesAsPrivileged([
 
 if (process.platform === 'win32') {
   app.commandLine.appendSwitch('log-level', '3');
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   app.setAppUserModelId('com.shutdacut.studio');
 }
 

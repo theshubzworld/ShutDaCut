@@ -140,7 +140,7 @@ function errorResult(err: unknown) {
 
 const server = new McpServer({
   name: 'shutdacut-studio',
-  version: '0.6.6',
+  version: '0.7.5',
 });
 
 // 1. Studio Status & Inspection

@@ -1,7 +1,7 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.7.4",
+  "version": "0.7.5",
   "description": "Free, local-first AI video editor for Windows — built-in 25-tool MCP Server with Vision Frame Inspection, 8 Full-Transformation Design Systems with Live Hover Preview, 60fps multi-track timeline, Groq Whisper lyrics, and NVIDIA NVENC + NGX 4K upscaling.",
   "license": "Apache-2.0",
   "author": {
@@ -75,6 +75,7 @@
       "node_modules/ffmpeg-static/**/*",
       "node_modules/ffprobe-static/**/*",
       "dist/icons/**/*",
+      "dist/intro/**/*",
       "dist-electron/shutdacut-mcp.cjs"
     ],
     "extraResources": [

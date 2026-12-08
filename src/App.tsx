@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { IconContext } from '@phosphor-icons/react';
 import { AppearanceModal } from './components/AppearanceModal';
 import { CommandPalette } from './components/CommandPalette';
@@ -29,15 +29,21 @@ export default function App() {
     showMediaPool,
     showScriptPanel,
     showInspector,
+    capabilities,
     setCapabilities,
     toasts,
     dismissToast,
   } = useEditorStore();
 
-  // Startup cinema intro overlay (Pure D1 + T1-A Playhead Cap)
+  // Startup cinema motion ident (Precision Cut · ~3.15s ready-aware)
   const [splashKey, setSplashKey] = useState(0);
   const [splashVisible, setSplashVisible] = useState(true);
   const [splashPlaySound, setSplashPlaySound] = useState(false);
+  const [capabilitiesReady, setCapabilitiesReady] = useState(false);
+
+  const handleSplashComplete = useCallback(() => {
+    setSplashVisible(false);
+  }, []);
 
   // Resizable panel dimensions
   const [mediaW, setMediaW] = useState(264);
@@ -56,8 +62,13 @@ export default function App() {
     if (window.shutdacut) {
       window.shutdacut
         .getCapabilities()
-        .then(setCapabilities)
-        .catch(() => {});
+        .then((caps) => {
+          setCapabilities(caps);
+        })
+        .catch(() => {})
+        .finally(() => {
+          setCapabilitiesReady(true);
+        });
     } else {
       setCapabilities({
         ffmpegAvailable: false,
@@ -65,6 +76,7 @@ export default function App() {
         nvencAvailable: false,
         encoderLabel: 'Browser Preview',
       });
+      setCapabilitiesReady(true);
     }
     const disposeMcp = installMcpRendererBridge();
     return () => {
@@ -432,7 +444,15 @@ export default function App() {
           <StartupSplash
             key={splashKey}
             playSound={splashPlaySound}
-            onComplete={() => setSplashVisible(false)}
+            ready={capabilitiesReady}
+            statusLabel={
+              capabilities.nvencAvailable
+                ? 'Hardware GPU Ready'
+                : capabilities.ffmpegAvailable
+                  ? 'Studio Engine Ready'
+                  : 'Studio Ready'
+            }
+            onComplete={handleSplashComplete}
           />
         )}
 
