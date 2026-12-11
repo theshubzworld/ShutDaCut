@@ -7,7 +7,7 @@ import {
   shiftAndClampKeyframes,
   splitKeyframesAt,
 } from '../../shared/keyframes';
-import { buildTitleTextStyle, getTitleTemplate } from '../../shared/titles';
+import { buildTitleTextStyle, getTitleTemplate, parseHeadlineAccents, supportsTitleWordAccent } from '../../shared/titles';
 import {
   DEFAULT_AUDIO_FX,
   DEFAULT_CHROMA_KEY,
@@ -1482,11 +1482,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ? target.textStyle.subtitle
         : spec.defaults.subtitle;
 
+    const { fontFamily, fontFilePath } = target.textStyle;
+    const previousDefaultFont = prevSpec ? buildTitleTextStyle(prevSpec.id).fontFamily : undefined;
+    const hasCustomFont = Boolean(fontFilePath || (fontFamily &&
+      fontFamily !== prevSpec?.defaults.fontFamily && fontFamily !== previousDefaultFont));
+    const accentSupported = supportsTitleWordAccent(spec.engine);
+    const usedAccent = prevSpec && supportsTitleWordAccent(prevSpec.engine) && target.textStyle.accentHeadline;
     const nextStyle = buildTitleTextStyle(templateId, {
-      text: keepText,
+      text: usedAccent && !accentSupported ? parseHeadlineAccents(keepText).text : keepText,
       subtitle: keepSubtitle,
-      fontFamily: target.textStyle.fontFamily || spec.defaults.fontFamily,
-      fontFilePath: target.textStyle.fontFilePath,
+      ...(accentSupported ? { accentHeadline: Boolean(usedAccent) } : {}),
+      ...(hasCustomFont ? { fontFamily, fontFilePath } : {}),
     });
 
     set({
@@ -1495,7 +1501,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         c.id === target.id
           ? {
               ...c,
-              name: keepText.slice(0, 28) || spec.name,
+              name: nextStyle.text.slice(0, 28) || spec.name,
               transform: { ...c.transform, x: spec.defaultX },
               textStyle: nextStyle,
             }

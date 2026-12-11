@@ -281,6 +281,41 @@ export function getTitleTemplate(id: TitleTemplateId): TitleTemplateSpec {
   return TEMPLATE_MAP.get(id) ?? TITLE_TEMPLATES[0];
 }
 
+export const BUNDLED_TITLE_FONTS = ['Space Grotesk', 'Plus Jakarta Sans', 'JetBrains Mono'] as const;
+
+const titleFontUpgrades = new Map<TitleTemplateId, string>([
+  ['marker_highlighter', 'Plus Jakarta Sans'],
+  ['lt_accent_bar', 'Plus Jakarta Sans'],
+  ['end_minimal_card', 'Space Grotesk'],
+  ['lt_corner_bracket', 'JetBrains Mono'],
+]);
+
+export function supportsTitleWrapping(engine: TitleEngineId): boolean {
+  return engine === 'bold_kinetic' || engine === 'marker_highlighter' || engine === 'big_stat_slam' ||
+    engine === 'lt_accent_bar' || engine === 'end_minimal_card';
+}
+
+export function supportsTitleWordAccent(engine: TitleEngineId): boolean {
+  return engine === 'bold_kinetic' || engine === 'big_stat_slam';
+}
+
+export function parseHeadlineAccents(raw: string) {
+  const ranges: Array<{ start: number; end: number }> = [];
+  let text = '';
+  let offset = 0;
+  for (const match of raw.matchAll(/\\\*|\*([^\s*](?:[^*\r\n]*[^\s*])?)\*/g)) {
+    text += raw.slice(offset, match.index);
+    if (match[1]) {
+      ranges.push({ start: text.length, end: text.length + match[1].length });
+      text += match[1];
+    } else {
+      text += '*';
+    }
+    offset = match.index + match[0].length;
+  }
+  return { text: text + raw.slice(offset), ranges };
+}
+
 export function buildTitleTextStyle(
   templateId: TitleTemplateId,
   overrides?: Partial<ClipTextStyle>
@@ -293,7 +328,9 @@ export function buildTitleTextStyle(
     letterSpacing: spec.defaults.letterSpacing,
     motionInMs: spec.defaults.motionInMs,
     motionOutMs: spec.defaults.motionOutMs,
-    fontFamily: spec.defaults.fontFamily,
+    fontFamily: titleFontUpgrades.get(spec.id) ?? spec.defaults.fontFamily,
+    wrapHeadline: supportsTitleWrapping(spec.engine) || undefined,
+    accentHeadline: supportsTitleWordAccent(spec.engine) || undefined,
     fontSize: spec.defaults.fontSize,
     color: spec.defaults.color,
     accentColor: spec.defaults.accentColor,

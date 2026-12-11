@@ -303,6 +303,8 @@ server.tool(
     disabled: z.boolean().optional().describe('Mute/hide clip without deleting'),
     text: z.string().optional().describe('Updated primary text (for text/title clips)'),
     subtitle: z.string().optional().describe('Updated subtitle line (for motion title clips)'),
+    wrapHeadline: z.boolean().optional().describe('Enable or disable headline wrapping on supported motion titles'),
+    accentHeadline: z.boolean().optional().describe('Render *selected words* in the accent color on Bold Kinetic and Big Stat titles'),
     transform: z
       .object({
         x: z.number().min(-1).max(1).optional(),
@@ -434,7 +436,7 @@ server.tool(
   'add_title',
   'Add a styled caption or any of the 100 native animated motion titles onto the timeline.',
   {
-    text: z.string().optional().describe('Headline text'),
+    text: z.string().optional().describe('Headline text. Bold Kinetic and Big Stat support *selected words* in the accent color.'),
     subtitle: z.string().optional().describe('Optional secondary subtitle (for motion templates)'),
     templateId: z.string().optional().describe('Optional native motion title templateId from list_title_templates'),
     preset: z.enum(['hormozi', 'karaoke', 'minimal', 'neon', 'cinema']).default('hormozi'),

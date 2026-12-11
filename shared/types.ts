@@ -374,6 +374,8 @@ export interface ClipTextStyle {
   text: string;
   subtitle?: string; // Secondary line / role / @handle for Title & Lower Third templates
   titleTemplate?: TitleTemplateId; // When set, renders via Native Motion Graphics Title Engine
+  wrapHeadline?: boolean; // Fit a short headline across up to two automatically wrapped lines
+  accentHeadline?: boolean; // Render *selected words* in the headline accent color
   letterSpacing?: number; // Extra tracking in em (0..0.6)
   motionInMs?: number; // Title entrance motion duration (ms)
   motionOutMs?: number; // Title exit motion duration (ms)

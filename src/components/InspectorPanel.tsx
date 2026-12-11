@@ -35,7 +35,7 @@ import {
   hasAnyKeyframes,
 } from '../../shared/keyframes';
 import { SPEED_CURVE_PRESETS } from '../../shared/speedCurves';
-import { getTitleTemplate, TITLE_TEMPLATES } from '../../shared/titles';
+import { BUNDLED_TITLE_FONTS, getTitleTemplate, supportsTitleWordAccent, supportsTitleWrapping, TITLE_TEMPLATES } from '../../shared/titles';
 import {
   DEFAULT_AUDIO_FX,
   DEFAULT_CHROMA_KEY,
@@ -334,6 +334,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const [detectingBeats, setDetectingBeats] = useState(false);
   const [savedLooks, setSavedLooks] = useState<SavedLookPreset[]>(() => loadSavedLookPresets());
   const colorMatchInputRef = useRef<HTMLInputElement | null>(null);
+  const headlineInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     return subscribeCustomPresets(() => {
@@ -437,6 +438,36 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     primaryClip && primaryClip.kind === 'text' && primaryClip.textStyle
       ? primaryClip
       : selectedClips.find((c) => c.kind === 'text' && c.textStyle) ?? null;
+  const titleId = textClip?.textStyle?.titleTemplate;
+  const titleEngine = titleId ? getTitleTemplate(titleId).engine : undefined;
+  const selectedPackFont = packFonts.find((font) => font.filePath === textClip?.textStyle?.fontFilePath);
+
+  const toggleHeadlineAccent = () => {
+    const input = headlineInputRef.current;
+    if (!input || !textClip) return;
+    const { value, selectionStart, selectionEnd } = input;
+    const selection = value.slice(selectionStart, selectionEnd);
+    const words = selection.trim();
+    if (!words || /[*\r\n]/.test(words)) {
+      input.focus();
+      return;
+    }
+    const start = selectionStart + selection.length - selection.trimStart().length;
+    const end = start + words.length;
+    const marked = textClip.textStyle?.accentHeadline && value[start - 1] === '*' && value[end] === '*';
+    const text = marked
+      ? value.slice(0, start - 1) + words + value.slice(end + 1)
+      : value.slice(0, start) + `*${words}*` + value.slice(end);
+
+    commitHistorySnapshot();
+    updateClipTextStyle(textClip.id, { text, accentHeadline: true });
+    requestAnimationFrame(() => {
+      if (headlineInputRef.current !== input) return;
+      const offset = marked ? -1 : 1;
+      input.focus();
+      input.setSelectionRange(start + offset, end + offset);
+    });
+  };
 
   const selectedVisualCount = selectedClips.filter(
     (c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment'
@@ -3394,10 +3425,24 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
               ) : (
                 <div className="space-y-1.5">
                   <div>
-                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976] mb-1">
-                      {textClip.textStyle.titleTemplate ? 'Headline Text' : 'Caption Text'}
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976]">
+                        {textClip.textStyle.titleTemplate ? 'Headline Text' : 'Caption Text'}
+                      </span>
+                      {titleEngine && supportsTitleWordAccent(titleEngine) && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={toggleHeadlineAccent}
+                          title="Select words to toggle their accent color. You can also type *words* in new titles."
+                          className="px-1.5 py-0.5 rounded border border-[var(--hairline-strong)] text-[10px] text-signal-400"
+                        >
+                          Accent selection
+                        </button>
+                      )}
                     </div>
                     <textarea
+                      ref={headlineInputRef}
                       rows={textClip.textStyle.titleTemplate === 'credits_roll' ? 5 : 2}
                       value={textClip.textStyle.text}
                       onChange={(e) => updateClipTextStyle(textClip.id, { text: e.target.value })}
@@ -3505,14 +3550,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
               <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                 <span className="text-[11px] text-[#9AA0AC] truncate">Font</span>
                 <select
-                  value={textClip.textStyle.fontFamily || ''}
+                  value={selectedPackFont ? `pack:${selectedPackFont.id}` : textClip.textStyle.fontFamily || ''}
                   onChange={(e) => {
                     const val = e.target.value;
-                    const custom = packFonts.find((f) => f.family === val);
+                    const custom = packFonts.find((font) => `pack:${font.id}` === val);
                     commitHistorySnapshot();
                     updateSelectedTextStyle({
-                      fontFamily: val || undefined,
-                      fontFilePath: custom?.filePath || undefined,
+                      fontFamily: custom?.family ?? (val || undefined),
+                      fontFilePath: custom?.filePath,
                     });
                   }}
                   className="w-full min-w-0 h-7 px-2 rounded bg-carbon-900 border border-[var(--hairline-strong)] text-[11px] text-[#F1F3F5] outline-none truncate"
@@ -3524,10 +3569,15 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     <option value="Georgia">Georgia</option>
                     <option value="Consolas">Consolas Mono</option>
                   </optgroup>
+                  {titleId && (
+                    <optgroup label="Bundled Fonts">
+                      {BUNDLED_TITLE_FONTS.map((family) => <option key={family} value={family}>{family}</option>)}
+                    </optgroup>
+                  )}
                   {packFonts.length > 0 && (
                     <optgroup label={`Local Pack Fonts (${packFonts.length})`}>
                       {packFonts.map((f) => (
-                        <option key={f.id} value={f.family}>
+                        <option key={f.id} value={`pack:${f.id}`}>
                           {f.name}
                         </option>
                       ))}
@@ -3635,7 +3685,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   onChange={(lineHeight) => updateSelectedTextStyle({ lineHeight })}
                 />
 
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                   <label className="flex items-center gap-1.5 cursor-pointer text-[10.5px] text-[#D5D9E2]">
                     <input
                       type="checkbox"
@@ -3645,6 +3695,20 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     />
                     <span>Auto-Fit Overflow</span>
                   </label>
+                  {titleEngine && supportsTitleWrapping(titleEngine) && (
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[10.5px] text-[#D5D9E2]">
+                      <input
+                        type="checkbox"
+                        checked={textClip.textStyle.wrapHeadline === true}
+                        onChange={(e) => {
+                          commitHistorySnapshot();
+                          updateSelectedTextStyle({ wrapHeadline: e.target.checked });
+                        }}
+                        className="accent-signal-500"
+                      />
+                      <span>Wrap headline</span>
+                    </label>
+                  )}
                   <label className="flex items-center gap-1.5 cursor-pointer text-[10.5px] text-[#D5D9E2]">
                     <input
                       type="checkbox"

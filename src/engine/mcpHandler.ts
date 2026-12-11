@@ -15,7 +15,7 @@ import {
   type TrackType,
   type TransitionTypeId,
 } from '../../shared/types';
-import { TITLE_TEMPLATES } from '../../shared/titles';
+import { getTitleTemplate, supportsTitleWordAccent, supportsTitleWrapping, TITLE_TEMPLATES } from '../../shared/titles';
 import {
   useEditorStore,
   type CornerStyleMode,
@@ -92,6 +92,8 @@ function summarizeTimeline() {
       text: c.textStyle?.text,
       subtitle: c.textStyle?.subtitle,
       titleTemplate: c.textStyle?.titleTemplate,
+      wrapHeadline: c.textStyle?.wrapHeadline,
+      accentHeadline: c.textStyle?.accentHeadline,
       captionPreset: c.textStyle?.preset,
       colorLook: c.color?.look,
       lutName: c.color?.lutName,
@@ -319,6 +321,15 @@ async function executeMcpMethod(
       const target = s.clips.find((c) => c.id === clipId);
       if (!target) throw new Error(`Clip not found: ${clipId || '(none selected)'}`);
 
+      const titleId = target.textStyle?.titleTemplate;
+      const engine = titleId ? getTitleTemplate(titleId).engine : undefined;
+      if (typeof p.wrapHeadline === 'boolean' && (!engine || !supportsTitleWrapping(engine))) {
+        throw new Error('Headline wrapping is unavailable for this clip.');
+      }
+      if (typeof p.accentHeadline === 'boolean' && (!engine || !supportsTitleWordAccent(engine))) {
+        throw new Error('Word accents are unavailable for this clip.');
+      }
+
       s.commitHistorySnapshot();
 
       if (typeof p.startMs === 'number' || typeof p.trackId === 'string') {
@@ -363,10 +374,13 @@ async function executeMcpMethod(
       if (p.transform && typeof p.transform === 'object') {
         s.updateClipTransform(target.id, p.transform as Partial<ClipTransform>);
       }
-      if (typeof p.text === 'string' || typeof p.subtitle === 'string') {
-        const textPatch: Record<string, unknown> = {};
-        if (typeof p.text === 'string') textPatch.text = p.text;
-        if (typeof p.subtitle === 'string') textPatch.subtitle = p.subtitle;
+      const textPatch = {
+        ...(typeof p.text === 'string' ? { text: p.text } : {}),
+        ...(typeof p.subtitle === 'string' ? { subtitle: p.subtitle } : {}),
+        ...(typeof p.wrapHeadline === 'boolean' ? { wrapHeadline: p.wrapHeadline } : {}),
+        ...(typeof p.accentHeadline === 'boolean' ? { accentHeadline: p.accentHeadline } : {}),
+      };
+      if (Object.keys(textPatch).length > 0) {
         s.updateClipTextStyle(target.id, textPatch);
       }
 

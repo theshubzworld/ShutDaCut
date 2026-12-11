@@ -1,5 +1,5 @@
 import { hasAnyKeyframes } from '../../shared/keyframes';
-import { getTitleTemplate } from '../../shared/titles';
+import { BUNDLED_TITLE_FONTS, getTitleTemplate } from '../../shared/titles';
 import type { ExportConfig, ProjectPayload, TimelineClip } from '../../shared/types';
 import { ensureCustomFontLoaded } from './fontLoader';
 import { drawTitleClip } from './titleRenderer';
@@ -47,6 +47,14 @@ export async function renderTitleOverlaysForExport(
     ensureCustomFontLoaded(clip.textStyle?.fontFamily, clip.textStyle?.fontFilePath);
   }
   if (typeof document !== 'undefined' && document.fonts?.ready) {
+    const bundledFontLoads = titleClips.flatMap((clip) => {
+      const style = clip.textStyle;
+      const family = BUNDLED_TITLE_FONTS.find((font) => font === style?.fontFamily);
+      if (!style || !family || style.fontFilePath) return [];
+      const sample = `${style.text} ${style.subtitle ?? ''}`;
+      return [document.fonts.load(`500 32px "${family}"`, sample), document.fonts.load(`700 32px "${family}"`, sample)];
+    });
+    await Promise.allSettled(bundledFontLoads);
     await document.fonts.ready;
   }
 
