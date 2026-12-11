@@ -103,22 +103,195 @@ interface GroqVerboseJson {
   error?: { message?: string };
 }
 
+interface LocalWhisperJson {
+  ok?: boolean;
+  language?: string;
+  text?: string;
+  words?: Array<{ word: string; startMs: number; endMs: number }>;
+  error?: string;
+}
+
+const LOCAL_WHISPER_PY = `
+import json, sys, os
+audio_path = sys.argv[1]
+lang = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] not in ("", "auto") else None
+prompt = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+
+def emit(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False))
+    sys.stdout.flush()
+
+try:
+    from faster_whisper import WhisperModel
+    device = "cpu"
+    compute = "int8"
+    try:
+        import torch
+        if torch.cuda.is_available():
+            device = "cuda"
+            compute = "float16"
+    except Exception:
+        pass
+    model_name = os.environ.get("SHUTDACUT_LOCAL_WHISPER_MODEL", "base")
+    try:
+        model = WhisperModel(model_name, device=device, compute_type=compute)
+    except Exception:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    segments, info = model.transcribe(
+        audio_path,
+        language=lang,
+        initial_prompt=prompt,
+        word_timestamps=True,
+        vad_filter=True,
+    )
+    words = []
+    texts = []
+    for seg in segments:
+        if seg.text:
+            texts.append(seg.text.strip())
+        if getattr(seg, "words", None):
+            for w in seg.words:
+                txt = (w.word or "").strip()
+                if not txt:
+                    continue
+                s = max(0, int(round(float(w.start or 0) * 1000)))
+                e = max(s + 80, int(round(float(w.end or 0) * 1000)))
+                words.append({"word": txt, "startMs": s, "endMs": e})
+        else:
+            parts = (seg.text or "").strip().split()
+            if parts:
+                s0 = max(0, int(round(float(seg.start or 0) * 1000)))
+                e0 = max(s0 + 300, int(round(float(seg.end or 0) * 1000)))
+                step = (e0 - s0) / len(parts)
+                for i, p in enumerate(parts):
+                    ws = int(round(s0 + i * step))
+                    we = max(ws + 80, int(round(s0 + (i + 1) * step)))
+                    words.append({"word": p, "startMs": ws, "endMs": we})
+    emit({
+        "ok": True,
+        "language": getattr(info, "language", lang or "en"),
+        "text": " ".join(texts),
+        "words": words,
+    })
+    sys.exit(0)
+except ImportError:
+    pass
+except Exception as e:
+    emit({"ok": False, "error": f"faster-whisper error: {e}"})
+    sys.exit(1)
+
+try:
+    import whisper
+    model_name = os.environ.get("SHUTDACUT_LOCAL_WHISPER_MODEL", "base")
+    model = whisper.load_model(model_name)
+    res = model.transcribe(
+        audio_path,
+        language=lang,
+        initial_prompt=prompt,
+        word_timestamps=True,
+        temperature=0.0,
+    )
+    words = []
+    for seg in res.get("segments") or []:
+        if seg.get("words"):
+            for w in seg["words"]:
+                txt = str(w.get("word") or "").strip()
+                if not txt:
+                    continue
+                s = max(0, int(round(float(w.get("start") or 0) * 1000)))
+                e = max(s + 80, int(round(float(w.get("end") or 0) * 1000)))
+                words.append({"word": txt, "startMs": s, "endMs": e})
+        else:
+            parts = str(seg.get("text") or "").strip().split()
+            if parts:
+                s0 = max(0, int(round(float(seg.get("start") or 0) * 1000)))
+                e0 = max(s0 + 300, int(round(float(seg.get("end") or 0) * 1000)))
+                step = (e0 - s0) / len(parts)
+                for i, p in enumerate(parts):
+                    ws = int(round(s0 + i * step))
+                    we = max(ws + 80, int(round(s0 + (i + 1) * step)))
+                    words.append({"word": p, "startMs": ws, "endMs": we})
+    emit({
+        "ok": True,
+        "language": res.get("language") or lang or "en",
+        "text": str(res.get("text") or "").strip(),
+        "words": words,
+    })
+    sys.exit(0)
+except ImportError:
+    emit({"ok": False, "error": "Neither faster-whisper nor openai-whisper is installed"})
+    sys.exit(2)
+except Exception as e:
+    emit({"ok": False, "error": f"openai-whisper error: {e}"})
+    sys.exit(1)
+`.trim();
+
+async function transcribeLocalWhisperFallback(
+  audioPath: string,
+  req: GroqTranscribeRequest,
+  t0: number
+): Promise<GroqTranscribeResult> {
+  const pythonCandidates = process.platform === 'win32' ? ['python', 'py'] : ['python3', 'python'];
+  const langArg = req.language && req.language !== 'auto' ? req.language : 'auto';
+  const promptArg = req.promptHint?.trim().slice(0, 600) || '';
+  let lastErr = 'Local Whisper not installed (install via: pip install faster-whisper)';
+
+  for (const pyBin of pythonCandidates) {
+    try {
+      const { stdout } = await execFileAsync(
+        pyBin,
+        ['-c', LOCAL_WHISPER_PY, audioPath, langArg, promptArg],
+        { timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
+      );
+      const trimmed = stdout.trim();
+      const jsonStart = trimmed.indexOf('{');
+      if (jsonStart >= 0) {
+        const parsed = JSON.parse(trimmed.slice(jsonStart)) as LocalWhisperJson;
+        if (parsed.ok && Array.isArray(parsed.words)) {
+          return {
+            ok: true,
+            words: parsed.words,
+            fullText: parsed.text || parsed.words.map((w) => w.word).join(' '),
+            language: parsed.language,
+            elapsedMs: Date.now() - t0,
+          };
+        }
+        if (parsed.error) lastErr = parsed.error;
+      }
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      if (e?.stdout && e.stdout.includes('{')) {
+        try {
+          const parsed = JSON.parse(e.stdout.slice(e.stdout.indexOf('{'))) as LocalWhisperJson;
+          if (parsed.error) lastErr = parsed.error;
+        } catch {
+          // ignore
+        }
+      } else if (e?.message) {
+        lastErr = e.message.slice(0, 220);
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    words: [],
+    elapsedMs: Date.now() - t0,
+    error: lastErr,
+  };
+}
+
 export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<GroqTranscribeResult> {
   const t0 = Date.now();
   const apiKey = (req.apiKey || '').trim() || loadSavedGroqKey();
-  if (!apiKey) {
-    return {
-      ok: false,
-      words: [],
-      elapsedMs: Date.now() - t0,
-      error: 'Add your free Groq API key (from console.groq.com/keys) in the Script panel first.',
-    };
-  }
   if (!req.filePath || !fs.existsSync(req.filePath)) {
     return { ok: false, words: [], elapsedMs: Date.now() - t0, error: 'Source media file not found.' };
   }
 
   let mp3Path = '';
+  let groqError = !apiKey
+    ? 'No Groq API key configured.'
+    : '';
   try {
     mp3Path = await extractCompactMp3(req.filePath, 64);
     if (!fs.existsSync(mp3Path) || fs.statSync(mp3Path).size < 256) {
@@ -129,114 +302,123 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
         error: 'No audio track found in the selected clip.',
       };
     }
-    if (fs.statSync(mp3Path).size > MAX_UPLOAD_BYTES) {
-      fs.rmSync(mp3Path, { force: true });
-      mp3Path = await extractCompactMp3(req.filePath, 32);
-    }
-    const audioBuf = fs.readFileSync(mp3Path);
-    if (audioBuf.length > MAX_UPLOAD_BYTES) {
-      return {
-        ok: false,
-        words: [],
-        elapsedMs: Date.now() - t0,
-        error: 'Extracted audio exceeds Groq 24 MB upload limit.',
-      };
-    }
 
-    const form = new FormData();
-    const blob = new Blob([audioBuf], { type: 'audio/mpeg' });
-    form.append('file', blob, 'audio.mp3');
-    form.append('model', req.model || 'whisper-large-v3-turbo');
-    form.append('response_format', 'verbose_json');
-    form.append('timestamp_granularities[]', 'word');
-    form.append('timestamp_granularities[]', 'segment');
-    // Deterministic temperature=0 prevents timestamp drift and lyric hallucinations (Recordme pattern)
-    form.append('temperature', '0');
+    if (apiKey) {
+      try {
+        if (fs.statSync(mp3Path).size > MAX_UPLOAD_BYTES) {
+          fs.rmSync(mp3Path, { force: true });
+          mp3Path = await extractCompactMp3(req.filePath, 32);
+        }
+        const audioBuf = fs.readFileSync(mp3Path);
+        if (audioBuf.length > MAX_UPLOAD_BYTES) {
+          groqError = 'Extracted audio exceeds Groq 24 MB upload limit.';
+        } else {
+          const form = new FormData();
+          const blob = new Blob([audioBuf], { type: 'audio/mpeg' });
+          form.append('file', blob, 'audio.mp3');
+          form.append('model', req.model || 'whisper-large-v3-turbo');
+          form.append('response_format', 'verbose_json');
+          form.append('timestamp_granularities[]', 'word');
+          form.append('timestamp_granularities[]', 'segment');
+          // Deterministic temperature=0 prevents timestamp drift and lyric hallucinations (Recordme pattern)
+          form.append('temperature', '0');
 
-    if (req.language && req.language !== 'auto') {
-      form.append('language', req.language);
-    }
-    // Only send prompt when user supplies a hint so auto-detect never biases toward English
-    if (req.promptHint?.trim()) {
-      form.append('prompt', req.promptHint.trim().slice(0, 800));
-    }
+          if (req.language && req.language !== 'auto') {
+            form.append('language', req.language);
+          }
+          // Only send prompt when user supplies a hint so auto-detect never biases toward English
+          if (req.promptHint?.trim()) {
+            form.append('prompt', req.promptHint.trim().slice(0, 800));
+          }
 
-    const resp = await fetch(GROQ_URL, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-    });
+          const resp = await fetch(GROQ_URL, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: form,
+          });
 
-    const rawText = await resp.text();
-    let data: GroqVerboseJson = {};
-    try {
-      data = JSON.parse(rawText) as GroqVerboseJson;
-    } catch {
-      // non-JSON response body
-    }
+          const rawText = await resp.text();
+          let data: GroqVerboseJson = {};
+          try {
+            data = JSON.parse(rawText) as GroqVerboseJson;
+          } catch {
+            // non-JSON response body
+          }
 
-    if (!resp.ok) {
-      const apiMsg = data?.error?.message || rawText.slice(0, 220) || `HTTP ${resp.status}`;
-      const friendly =
-        resp.status === 401
-          ? 'Invalid Groq API key (401). Check your key at console.groq.com/keys.'
-          : resp.status === 429
-            ? `Groq rate limit reached (429): ${apiMsg}`
-            : `Groq API error (${resp.status}): ${apiMsg}`;
-      return {
-        ok: false,
-        words: [],
-        elapsedMs: Date.now() - t0,
-        error: friendly,
-      };
-    }
+          if (!resp.ok) {
+            const apiMsg = data?.error?.message || rawText.slice(0, 220) || `HTTP ${resp.status}`;
+            groqError =
+              resp.status === 401
+                ? 'Invalid Groq API key (401).'
+                : resp.status === 429
+                  ? `Groq rate limit reached (429): ${apiMsg}`
+                  : `Groq API error (${resp.status}): ${apiMsg}`;
+          } else {
+            let words: GroqTranscribeWord[] = (data.words || [])
+              .map((w) => {
+                const startMs = Math.max(0, Math.round(Number(w.start || 0) * 1000));
+                const endMs = Math.max(startMs + 80, Math.round(Number(w.end || 0) * 1000));
+                return {
+                  word: String(w.word || '').trim(),
+                  startMs,
+                  endMs,
+                };
+              })
+              .filter((w) => w.word.length > 0);
 
-    let words: GroqTranscribeWord[] = (data.words || [])
-      .map((w) => {
-        const startMs = Math.max(0, Math.round(Number(w.start || 0) * 1000));
-        const endMs = Math.max(startMs + 80, Math.round(Number(w.end || 0) * 1000));
-        return {
-          word: String(w.word || '').trim(),
-          startMs,
-          endMs,
-        };
-      })
-      .filter((w) => w.word.length > 0);
+            // Fallback to segments if Groq returned segment timings only
+            if (words.length === 0 && Array.isArray(data.segments)) {
+              const segWords: GroqTranscribeWord[] = [];
+              for (const seg of data.segments) {
+                const parts = String(seg.text || '')
+                  .trim()
+                  .split(/\s+/)
+                  .filter(Boolean);
+                if (parts.length === 0) continue;
+                const sMs = Math.max(0, Math.round(Number(seg.start || 0) * 1000));
+                const eMs = Math.max(sMs + 400, Math.round(Number(seg.end || 0) * 1000));
+                const step = (eMs - sMs) / parts.length;
+                parts.forEach((word, i) => {
+                  const ws = Math.round(sMs + i * step);
+                  const we = Math.max(ws + 80, Math.round(sMs + (i + 1) * step));
+                  segWords.push({ word, startMs: ws, endMs: we });
+                });
+              }
+              words = segWords;
+            }
 
-    // Fallback to segments if Groq returned segment timings only
-    if (words.length === 0 && Array.isArray(data.segments)) {
-      const segWords: GroqTranscribeWord[] = [];
-      for (const seg of data.segments) {
-        const parts = String(seg.text || '')
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
-        if (parts.length === 0) continue;
-        const sMs = Math.max(0, Math.round(Number(seg.start || 0) * 1000));
-        const eMs = Math.max(sMs + 400, Math.round(Number(seg.end || 0) * 1000));
-        const step = (eMs - sMs) / parts.length;
-        parts.forEach((word, i) => {
-          const ws = Math.round(sMs + i * step);
-          const we = Math.max(ws + 80, Math.round(sMs + (i + 1) * step));
-          segWords.push({ word, startMs: ws, endMs: we });
-        });
+            return {
+              ok: true,
+              words,
+              fullText: data.text || words.map((w) => w.word).join(' '),
+              language: data.language,
+              elapsedMs: Date.now() - t0,
+            };
+          }
+        }
+      } catch (err) {
+        groqError = `Groq request failed: ${err instanceof Error ? err.message : String(err)}`;
       }
-      words = segWords;
+    }
+
+    // Automatic Offline Local Whisper Fallback (faster-whisper / openai-whisper)
+    const localRes = await transcribeLocalWhisperFallback(mp3Path, req, t0);
+    if (localRes.ok) {
+      return localRes;
     }
 
     return {
-      ok: true,
-      words,
-      fullText: data.text || words.map((w) => w.word).join(' '),
-      language: data.language,
+      ok: false,
+      words: [],
       elapsedMs: Date.now() - t0,
+      error: `${groqError} Local offline fallback also failed: ${localRes.error}. Add a Groq key (console.groq.com/keys) or run "pip install faster-whisper" for offline captions.`,
     };
   } catch (err) {
     return {
       ok: false,
       words: [],
       elapsedMs: Date.now() - t0,
-      error: `Groq transcription failed: ${err instanceof Error ? err.message : String(err)}`,
+      error: `Transcription failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   } finally {
     if (mp3Path) fs.rmSync(mp3Path, { force: true });

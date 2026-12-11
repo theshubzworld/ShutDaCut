@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -9,13 +10,17 @@ import type {
   ExportConfig,
   GroqTranscribeRequest,
   GroqTranslateRequest,
+  ImpactSfxId,
   ProjectPayload,
   StabilizeVideoRequest,
+  StemSplitRequest,
 } from '../shared/types';
 import { syncAudioClipsOffset } from './audioSync';
 import { detectAudioBeats } from './beatDetect';
+import { generateImpactSfxAsset } from './impactSfx';
+import { splitAudioStems } from './stemSplitter';
 import { stabilizeVideoClip } from './videoStabilize';
-import { cancelActiveExport, runProjectExport } from './exporter';
+import { cancelActiveExport, probeRealExportSize, runProjectExport } from './exporter';
 import {
   beginTitleOverlayEncode,
   cleanupTitleOverlays,
@@ -58,6 +63,7 @@ import {
 import { initMcpBridge, stopMcpBridge } from './mcpBridge';
 import {
   createPreviewProxy,
+  prepareTimelinePreviewProxy,
   detectCapabilities,
   detectSilenceWithFfmpeg,
   extractFreezeFrame,
@@ -295,6 +301,73 @@ function registerIpc(): void {
   ipcMain.handle('sdc:capabilities', () => detectCapabilities());
   ipcMain.handle('sdc:sync-audio-clips', (_ev, req: AudioSyncRequest) => syncAudioClipsOffset(req));
   ipcMain.handle('sdc:detect-beats', (_ev, req: BeatDetectRequest) => detectAudioBeats(req));
+  ipcMain.handle('sdc:split-audio-stems', (_ev, req: StemSplitRequest) => splitAudioStems(req));
+  ipcMain.handle('sdc:generate-impact-sfx', (_ev, sfxId: ImpactSfxId) => generateImpactSfxAsset(sfxId));
+  ipcMain.handle(
+    'sdc:render-frame-fallback',
+    async (_ev, req: { filePath: string; timeSec: number; width: number; height: number }) => {
+      if (!req?.filePath || !fs.existsSync(req.filePath)) {
+        return { ok: false, error: 'Source file not found' };
+      }
+      const { resolveFfmpegPath } = await import('./mediaProbe');
+      const ffmpeg = resolveFfmpegPath();
+      const w = Math.max(160, Math.round((req.width || 1080) / 2) * 2);
+      const h = Math.max(160, Math.round((req.height || 1920) / 2) * 2);
+      const tSec = Math.max(0, Number(req.timeSec || 0));
+      return new Promise((resolve) => {
+        const chunks: Buffer[] = [];
+        const proc = spawn(
+          ffmpeg,
+          [
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-ss',
+            tSec.toFixed(3),
+            '-i',
+            req.filePath,
+            '-frames:v',
+            '1',
+            '-vf',
+            `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h}`,
+            '-f',
+            'image2pipe',
+            '-vcodec',
+            'png',
+            'pipe:1',
+          ],
+          { windowsHide: true }
+        );
+        const timer = setTimeout(() => {
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          resolve({ ok: false, error: 'FFmpeg frame fallback timed out' });
+        }, 6000);
+        proc.stdout.on('data', (d: Buffer) => chunks.push(d));
+        proc.on('error', (err) => {
+          clearTimeout(timer);
+          resolve({ ok: false, error: err.message });
+        });
+        proc.on('close', (code) => {
+          clearTimeout(timer);
+          const buf = Buffer.concat(chunks);
+          if (code === 0 && buf.length > 100) {
+            resolve({
+              ok: true,
+              dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+              width: w,
+              height: h,
+            });
+          } else {
+            resolve({ ok: false, error: 'FFmpeg fallback produced empty frame' });
+          }
+        });
+      });
+    }
+  );
   ipcMain.handle('sdc:stabilize-video', (_ev, req: StabilizeVideoRequest) => stabilizeVideoClip(req));
 
   ipcMain.handle('sdc:pick-media', async () => {
@@ -315,11 +388,98 @@ function registerIpc(): void {
     return res.canceled ? [] : res.filePaths;
   });
 
-  ipcMain.handle('sdc:probe-media', (_ev, filePath: string, options?: { lightweight?: boolean }) =>
-    probeMediaFile(filePath, options)
+  ipcMain.handle(
+    'sdc:probe-media',
+    (_ev, filePath: string, options?: { lightweight?: boolean; autoProxy4k?: boolean }) =>
+      probeMediaFile(filePath, options)
   );
 
-  ipcMain.handle('sdc:create-proxy', (_ev, filePath: string) => createPreviewProxy(filePath));
+  ipcMain.handle(
+    'sdc:create-proxy',
+    (_ev, filePath: string, options?: { isHdr?: boolean; colorTransfer?: string }) =>
+      createPreviewProxy(filePath, options)
+  );
+
+  ipcMain.handle('sdc:prepare-timeline-proxy', (_ev, filePath: string, sourceStartMs: number) =>
+    prepareTimelinePreviewProxy(filePath, sourceStartMs)
+  );
+
+  ipcMain.handle('sdc:check-missing-media', (_ev, filePaths: string[]) => {
+    const missing: string[] = [];
+    for (const p of filePaths || []) {
+      if (!p) continue;
+      try {
+        if (!fs.existsSync(p)) missing.push(p);
+      } catch {
+        missing.push(p);
+      }
+    }
+    return missing;
+  });
+
+  ipcMain.handle('sdc:pick-relink-file', async (_ev, missingFilePath: string) => {
+    if (!mainWindow) return null;
+    const base = path.basename(missingFilePath || 'media');
+    const ext = path.extname(base).replace('.', '').toLowerCase();
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: `Locate Missing File: ${base}`,
+      properties: ['openFile'],
+      filters: [
+        ...(ext ? [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }] : []),
+        {
+          name: 'All Media',
+          extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'png', 'jpg', 'jpeg', 'webp'],
+        },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('sdc:scan-folder-relink', async (_ev, missingFilePaths: string[]) => {
+    if (!mainWindow || !Array.isArray(missingFilePaths) || missingFilePaths.length === 0) return {};
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Folder to Auto-Relink Missing Media',
+      properties: ['openDirectory'],
+    });
+    if (res.canceled || res.filePaths.length === 0) return {};
+    const rootDir = res.filePaths[0];
+    const wantedByLowerName = new Map<string, string[]>();
+    for (const mp of missingFilePaths) {
+      const key = path.basename(mp).toLowerCase();
+      const arr = wantedByLowerName.get(key) || [];
+      arr.push(mp);
+      wantedByLowerName.set(key, arr);
+    }
+    const found: Record<string, string> = {};
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4 || wantedByLowerName.size === 0) return;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+          walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          const key = entry.name.toLowerCase();
+          const matchedMissing = wantedByLowerName.get(key);
+          if (matchedMissing) {
+            for (const origPath of matchedMissing) {
+              found[origPath] = full;
+            }
+            wantedByLowerName.delete(key);
+          }
+        }
+      }
+    };
+    walk(rootDir, 0);
+    return found;
+  });
 
   ipcMain.handle(
     'sdc:detect-silence',
@@ -416,6 +576,21 @@ function registerIpc(): void {
       filters: [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath || null;
+  });
+
+  ipcMain.handle('sdc:pick-export-folder', async () => {
+    if (!mainWindow) return null;
+    const ws = getWorkspaceInfo();
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose Folder for Batch Multi-Aspect Export (16:9 + 9:16)',
+      defaultPath: ws.exportsDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
+  });
+
+  ipcMain.handle('sdc:probe-export-size', async (_ev, project: ProjectPayload, config: ExportConfig) => {
+    return await probeRealExportSize(project, config);
   });
 
   ipcMain.handle('sdc:start-export', async (ev, project: ProjectPayload, config: ExportConfig) => {
@@ -646,23 +821,36 @@ function registerIpc(): void {
   });
 }
 
-app.whenReady().then(() => {
-  registerMediaProtocol();
-  registerIpc();
+function openEditorWindow(): void {
   createWindow();
-  void initMcpBridge(() => mainWindow);
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  void initMcpBridge(() => mainWindow).catch((error) => {
+    console.error('ShutDaCut MCP bridge failed to start:', error);
   });
-});
+}
 
-app.on('before-quit', () => {
-  stopMcpBridge();
-});
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
 
-app.on('window-all-closed', () => {
-  cancelActiveExport();
-  stopMcpBridge();
-  if (process.platform !== 'darwin') app.quit();
-});
+  void app.whenReady().then(() => {
+    registerMediaProtocol();
+    registerIpc();
+    openEditorWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) openEditorWindow();
+    });
+  });
+
+  app.on('before-quit', stopMcpBridge);
+  app.on('window-all-closed', () => {
+    cancelActiveExport();
+    stopMcpBridge();
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

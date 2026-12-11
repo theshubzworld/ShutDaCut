@@ -10,6 +10,9 @@ import {
   type GroqWhisperModel,
   type McpRpcRequest,
   type McpRpcResponse,
+  type SplitScreenPresetId,
+  type TrackRole,
+  type TrackType,
   type TransitionTypeId,
 } from '../../shared/types';
 import { TITLE_TEMPLATES } from '../../shared/titles';
@@ -51,10 +54,17 @@ function summarizeTimeline() {
       name: t.name,
       shortLabel: t.shortLabel,
       type: t.type,
+      role: t.role,
       muted: t.muted,
+      solo: Boolean(t.solo),
       hidden: t.hidden,
       locked: t.locked,
+      volume: t.volume ?? 1,
+      pan: t.pan ?? 0,
+      color: t.color,
+      autoDuck: Boolean(t.autoDuck),
     })),
+    masterAudio: s.masterAudio,
     assets: s.assets.map((a) => ({
       id: a.id,
       name: a.name,
@@ -100,7 +110,9 @@ function summarizeTimeline() {
   };
 }
 
-function requestCanvasCapture(): Promise<{ dataUrl: string; width: number; height: number } | null> {
+function requestCanvasCapture(
+  timeMs?: number
+): Promise<{ dataUrl: string; width: number; height: number; blank?: boolean } | null> {
   return new Promise((resolve) => {
     let settled = false;
     const timer = window.setTimeout(() => {
@@ -108,11 +120,12 @@ function requestCanvasCapture(): Promise<{ dataUrl: string; width: number; heigh
         settled = true;
         resolve(null);
       }
-    }, 3000);
+    }, 3500);
     window.dispatchEvent(
       new CustomEvent('shutdacut:mcp-capture-frame', {
         detail: {
-          resolve: (val: { dataUrl: string; width: number; height: number } | null) => {
+          timeMs,
+          resolve: (val: { dataUrl: string; width: number; height: number; blank?: boolean } | null) => {
             if (!settled) {
               settled = true;
               window.clearTimeout(timer);
@@ -276,7 +289,28 @@ async function executeMcpMethod(
       if (s.appView === 'hub') s.setAppView('editor');
       const trackId = typeof p.trackId === 'string' ? p.trackId : undefined;
       const startMs = typeof p.startMs === 'number' ? Math.max(0, p.startMs) : undefined;
+      const beforeIds = new Set(useEditorStore.getState().clips.map((c) => c.id));
       s.addAssetToTimeline(assetId, trackId, startMs);
+      const afterClips = useEditorStore.getState().clips;
+      const added = afterClips.find((c) => !beforeIds.has(c.id));
+      if (added) {
+        const patch: Record<string, unknown> = {};
+        const spd = typeof p.speed === 'number' ? Math.max(0.25, Math.min(8, p.speed)) : added.speed;
+        if (typeof p.speed === 'number') patch.speed = spd;
+        if (typeof p.sourceInMs === 'number') {
+          patch.sourceStartMs = Math.max(0, Math.round(p.sourceInMs));
+        }
+        if (typeof p.sourceOutMs === 'number') {
+          const srcIn = typeof p.sourceInMs === 'number' ? Math.max(0, Math.round(p.sourceInMs)) : added.sourceStartMs;
+          const srcSpan = Math.max(50, Math.round(p.sourceOutMs) - srcIn);
+          patch.durationMs = Math.max(50, Math.round(srcSpan / spd));
+        } else if (typeof p.durationMs === 'number') {
+          patch.durationMs = Math.max(50, Math.round(p.durationMs));
+        }
+        if (Object.keys(patch).length > 0) {
+          useEditorStore.getState().updateClip(added.id, patch, false);
+        }
+      }
       return { data: summarizeTimeline(), summary: `Added asset ${assetId} to timeline` };
     }
 
@@ -295,15 +329,28 @@ async function executeMcpMethod(
           false
         );
       }
-      if (typeof p.trimLeftStartMs === 'number') {
-        s.trimClipLeft(target.id, Math.max(0, p.trimLeftStartMs), false);
+
+      // Direct sourceInMs / sourceOutMs decouples speed from durationMs so clips never shrink unexpectedly!
+      const clipPatch: Record<string, unknown> = {};
+      const nextSpeed = typeof p.speed === 'number' ? Math.max(0.25, Math.min(8, p.speed)) : target.speed;
+      if (typeof p.speed === 'number') clipPatch.speed = nextSpeed;
+      if (typeof p.pitchLock === 'boolean') clipPatch.pitchLock = p.pitchLock;
+      if (typeof p.sourceInMs === 'number') {
+        clipPatch.sourceStartMs = Math.max(0, Math.round(p.sourceInMs));
       }
-      if (typeof p.durationMs === 'number') {
-        s.trimClipRight(target.id, Math.max(50, p.durationMs), false);
+      if (typeof p.sourceOutMs === 'number') {
+        const srcIn = typeof p.sourceInMs === 'number' ? Math.max(0, Math.round(p.sourceInMs)) : target.sourceStartMs;
+        const srcSpan = Math.max(50, Math.round(p.sourceOutMs) - srcIn);
+        clipPatch.durationMs = Math.max(50, Math.round(srcSpan / nextSpeed));
+      } else {
+        if (typeof p.trimLeftStartMs === 'number') {
+          s.trimClipLeft(target.id, Math.max(0, p.trimLeftStartMs), false);
+        }
+        if (typeof p.durationMs === 'number') {
+          clipPatch.durationMs = Math.max(50, Math.round(p.durationMs));
+        }
       }
 
-      const clipPatch: Record<string, unknown> = {};
-      if (typeof p.speed === 'number') clipPatch.speed = Math.max(0.25, Math.min(8, p.speed));
       if (typeof p.volume === 'number') clipPatch.volume = Math.max(0, Math.min(2, p.volume));
       if (typeof p.disabled === 'boolean') clipPatch.disabled = p.disabled;
       if (typeof p.fadeInMs === 'number') clipPatch.fadeInMs = Math.max(0, p.fadeInMs);
@@ -326,6 +373,163 @@ async function executeMcpMethod(
       s.selectClip(target.id, 'replace');
       s.pushToast(`MCP: Updated clip "${target.name}"`, 'info');
       return { data: summarizeTimeline(), summary: `Edited clip "${target.name}"` };
+    }
+
+    case 'add_track': {
+      const type = (p.type === 'video' || p.type === 'text' || p.type === 'audio' ? p.type : 'audio') as TrackType;
+      const validRoles: TrackRole[] = ['video', 'overlay', 'text', 'dialogue', 'music', 'sfx'];
+      const role = typeof p.role === 'string' && validRoles.includes(p.role as TrackRole) ? (p.role as TrackRole) : undefined;
+      const name = typeof p.name === 'string' ? p.name : undefined;
+      const trackId = s.addTrack(type, role, name);
+      return { data: { trackId, timeline: summarizeTimeline() }, summary: `Added ${role || type} track ${trackId}` };
+    }
+
+    case 'remove_track': {
+      const trackId = typeof p.trackId === 'string' ? p.trackId : '';
+      if (!trackId) throw new Error('trackId is required');
+      s.removeTrack(trackId);
+      return { data: summarizeTimeline(), summary: `Removed track ${trackId}` };
+    }
+
+    case 'reorder_tracks': {
+      const fromIndex = typeof p.fromIndex === 'number' ? Math.round(p.fromIndex) : -1;
+      const toIndex = typeof p.toIndex === 'number' ? Math.round(p.toIndex) : -1;
+      if (fromIndex < 0 || toIndex < 0) throw new Error('fromIndex and toIndex are required');
+      s.reorderTracks(fromIndex, toIndex);
+      return { data: summarizeTimeline(), summary: `Reordered track ${fromIndex} → ${toIndex}` };
+    }
+
+    case 'analyze_audio': {
+      if (!window.shutdacut) throw new Error('Electron bridge unavailable');
+      const clipId =
+        typeof p.clipId === 'string' && p.clipId
+          ? p.clipId
+          : s.selectedClipId || s.clips.find((c) => c.kind === 'audio' || c.kind === 'video')?.id || '';
+      const clip = s.clips.find((c) => c.id === clipId);
+      if (!clip || !clip.assetId) throw new Error('Audio or video clip not found');
+      const asset = s.assets.find((a) => a.id === clip.assetId);
+      if (!asset) throw new Error('Media asset not found');
+
+      const [beats, silence] = await Promise.all([
+        window.shutdacut.detectBeats({
+          filePath: asset.filePath,
+          startSec: clip.sourceStartMs / 1000,
+          durationSec: (clip.durationMs * clip.speed) / 1000,
+          sensitivity: typeof p.sensitivity === 'number' ? p.sensitivity : 0.55,
+        }),
+        window.shutdacut.detectSilence(asset.filePath, {
+          thresholdDb: typeof p.thresholdDb === 'number' ? p.thresholdDb : -35,
+          minSilenceMs: typeof p.minSilenceMs === 'number' ? p.minSilenceMs : 500,
+          paddingMs: 100,
+        }),
+      ]);
+
+      const beatTimesMs = (beats.ok ? beats.beatTimesMs : []).map((t) => Math.round(clip.timelineStartMs + t / clip.speed));
+      const downbeatTimesMs = beatTimesMs.filter((_, idx) => idx % 4 === 0);
+      const peaks = asset.waveformPeaks || [];
+      const bucketCount = Math.min(32, Math.max(1, peaks.length));
+      const loudnessCurve: Array<{ timeMs: number; level: number }> = [];
+      for (let i = 0; i < bucketCount; i++) {
+        const idx = Math.floor((i / bucketCount) * peaks.length);
+        loudnessCurve.push({
+          timeMs: Math.round(clip.timelineStartMs + (i / bucketCount) * clip.durationMs),
+          level: Number((peaks[idx] || 0).toFixed(3)),
+        });
+      }
+
+      return {
+        data: {
+          clipId: clip.id,
+          bpm: beats.ok ? beats.bpm : 0,
+          beatCount: beatTimesMs.length,
+          beatTimesMs,
+          downbeatTimesMs,
+          silenceRanges: silence.ranges || [],
+          totalSilentMs: silence.totalSilentMs || 0,
+          loudnessCurve,
+        },
+        summary: `Analyzed audio: ${beats.ok ? beats.bpm : 0} BPM, ${beatTimesMs.length} beats, ${silence.ranges?.length || 0} pauses`,
+      };
+    }
+
+    case 'set_grid_layout': {
+      const preset = (
+        ['2_side', '2_stack', '3_triptych', '3_grid', '4_grid', 'pip_br', 'pip_tr'].includes(String(p.preset))
+          ? String(p.preset)
+          : '3_triptych'
+      ) as SplitScreenPresetId;
+      const clipIds = Array.isArray(p.clipIds)
+        ? p.clipIds.filter((x): x is string => typeof x === 'string')
+        : [];
+      if (clipIds.length > 0) {
+        s.selectClipIds(clipIds);
+      }
+      useEditorStore.getState().applySplitScreenLayout(preset, {
+        faceAwareBias: p.faceAwareBias !== false,
+        borderWidth: typeof p.borderWidth === 'number' ? p.borderWidth : 4,
+        borderColor: typeof p.borderColor === 'string' ? p.borderColor : '#0C0D0F',
+      });
+      return { data: summarizeTimeline(), summary: `Applied ${preset} grid layout` };
+    }
+
+    case 'batch_edit_timeline': {
+      const ops = Array.isArray(p.operations) ? (p.operations as Array<Record<string, unknown>>) : [];
+      if (ops.length === 0) throw new Error('operations array is required');
+      const collisionMode =
+        p.collisionMode === 'ripple' || p.collisionMode === 'shift' ? p.collisionMode : 'overwrite';
+
+      s.commitHistorySnapshot();
+      let applied = 0;
+
+      // Apply all operations atomically directly against store state with zero magnetic drift
+      useEditorStore.setState((prev) => {
+        let nextClips = [...prev.clips];
+
+        for (const op of ops) {
+          const cid = typeof op.clipId === 'string' ? op.clipId : '';
+          const idx = nextClips.findIndex((c) => c.id === cid);
+          if (idx < 0) continue;
+          const cur = nextClips[idx];
+          const next = { ...cur };
+
+          if (typeof op.trackId === 'string') next.trackId = op.trackId;
+          if (typeof op.startMs === 'number') next.timelineStartMs = Math.max(0, Math.round(op.startMs));
+          if (typeof op.speed === 'number') next.speed = Math.max(0.25, Math.min(8, op.speed));
+          if (typeof op.pitchLock === 'boolean') next.pitchLock = op.pitchLock;
+          if (typeof op.sourceInMs === 'number') next.sourceStartMs = Math.max(0, Math.round(op.sourceInMs));
+          if (typeof op.sourceOutMs === 'number') {
+            const srcSpan = Math.max(50, Math.round(op.sourceOutMs) - next.sourceStartMs);
+            next.durationMs = Math.max(50, Math.round(srcSpan / next.speed));
+          } else if (typeof op.durationMs === 'number') {
+            next.durationMs = Math.max(50, Math.round(op.durationMs));
+          }
+          if (typeof op.volume === 'number') next.volume = Math.max(0, Math.min(2, op.volume));
+          if (typeof op.disabled === 'boolean') next.disabled = op.disabled;
+          if (typeof op.fadeInMs === 'number') next.fadeInMs = Math.max(0, Math.round(op.fadeInMs));
+          if (typeof op.fadeOutMs === 'number') next.fadeOutMs = Math.max(0, Math.round(op.fadeOutMs));
+          if (op.transform && typeof op.transform === 'object') {
+            next.transform = { ...next.transform, ...(op.transform as Partial<ClipTransform>) };
+          }
+          nextClips[idx] = next;
+          applied++;
+
+          // Optional shift/ripple collision resolution on the same track
+          if (collisionMode === 'shift' || collisionMode === 'ripple') {
+            const myEnd = next.timelineStartMs + next.durationMs;
+            nextClips = nextClips.map((other) => {
+              if (other.id === next.id || other.trackId !== next.trackId) return other;
+              if (other.timelineStartMs >= next.timelineStartMs && other.timelineStartMs < myEnd) {
+                return { ...other, timelineStartMs: myEnd };
+              }
+              return other;
+            });
+          }
+        }
+        return { clips: nextClips };
+      });
+
+      useEditorStore.getState().pushToast(`MCP: Batch-updated ${applied} clip(s) (${collisionMode})`, 'success');
+      return { data: { applied, timeline: summarizeTimeline() }, summary: `Batch edited ${applied} clips` };
     }
 
     case 'split_clip': {
@@ -618,10 +822,40 @@ async function executeMcpMethod(
       s.setIsPlaying(false);
       const targetMs = typeof p.timeMs === 'number' ? Math.max(0, p.timeMs) : getPlayheadMs();
       s.setPlayheadMs(targetMs);
-      // Let the 60fps composite canvas seek & paint the exact requested frame
-      await sleep(220);
 
-      const captured = await requestCanvasCapture();
+      let captured = await requestCanvasCapture(targetMs);
+
+      // Fast 1-frame FFmpeg fallback whenever the ShutDaCut window is minimized/occluded or canvas returned blank!
+      if ((!captured || captured.blank) && window.shutdacut?.renderFrameFallbackFfmpeg) {
+        const activeVid = s.clips.find(
+          (c) =>
+            c.kind === 'video' &&
+            !c.disabled &&
+            c.assetId &&
+            targetMs >= c.timelineStartMs &&
+            targetMs < c.timelineStartMs + c.durationMs
+        );
+        const asset = activeVid?.assetId ? s.assets.find((a) => a.id === activeVid.assetId) : null;
+        if (activeVid && asset) {
+          const dims = ASPECT_RATIO_DIMENSIONS[s.aspectRatio];
+          const srcSec = (activeVid.sourceStartMs + (targetMs - activeVid.timelineStartMs) * activeVid.speed) / 1000;
+          const ff = await window.shutdacut.renderFrameFallbackFfmpeg({
+            filePath: asset.filePath,
+            timeSec: srcSec,
+            width: dims.width,
+            height: dims.height,
+          });
+          if (ff.ok && ff.dataUrl) {
+            captured = {
+              dataUrl: ff.dataUrl,
+              width: ff.width || dims.width,
+              height: ff.height || dims.height,
+              blank: false,
+            };
+          }
+        }
+      }
+
       if (!captured) {
         throw new Error('Could not capture Cinema Monitor canvas (make sure a project is open in the editor).');
       }

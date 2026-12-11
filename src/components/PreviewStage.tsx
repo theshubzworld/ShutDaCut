@@ -25,6 +25,12 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  dbToLinear,
+  detectAudioCrossfades,
+  evaluateAudioCrossfadeGain,
+  evaluateSpeechActivityAt,
+} from '../../shared/audioMix';
 import { evaluateClipVolume } from '../../shared/keyframes';
 import { getSpeedCurveRate, mapTimelineToSourceProgress } from '../../shared/speedCurves';
 import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../../shared/transitions';
@@ -36,6 +42,7 @@ import {
   type TimelineClip,
 } from '../../shared/types';
 import { TITLE_TEMPLATES } from '../../shared/titles';
+import { clearLiveAudioTelemetry, pushLiveAudioTelemetry } from '../engine/audioMeterBus';
 import { renderCompositeFrame, type ClipOverlayRect } from '../engine/compositor';
 import { getHoverPreview, subscribeHoverPreview } from '../engine/hoverPreview';
 import { getPlayheadMs, setPlayheadClock, subscribePlayhead } from '../engine/playheadClock';
@@ -118,6 +125,18 @@ interface AudioChainNodes {
   gain: GainNode;
 }
 
+interface MasterAudioBus {
+  input: GainNode;
+  subBass: BiquadFilterNode;
+  presence: BiquadFilterNode;
+  air: BiquadFilterNode;
+  limiter: DynamicsCompressorNode;
+  analyserL: AnalyserNode;
+  analyserR: AnalyserNode;
+  bufL: Float32Array<ArrayBuffer>;
+  bufR: Float32Array<ArrayBuffer>;
+}
+
 const CAPTION_CYCLE: CaptionPresetId[] = ['minimal', 'hormozi', 'karaoke', 'cinema', 'neon'];
 
 export const PreviewStage: React.FC = () => {
@@ -128,6 +147,7 @@ export const PreviewStage: React.FC = () => {
   const setAspectRatio = useEditorStore((s) => s.setAspectRatio);
   const assets = useEditorStore((s) => s.assets);
   const clips = useEditorStore((s) => s.clips);
+  const tracks = useEditorStore((s) => s.tracks);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
   const inPointMs = useEditorStore((s) => s.inPointMs);
   const outPointMs = useEditorStore((s) => s.outPointMs);
@@ -139,6 +159,7 @@ export const PreviewStage: React.FC = () => {
   const monitorZoom = useEditorStore((s) => s.monitorZoom);
   const setMonitorZoom = useEditorStore((s) => s.setMonitorZoom);
   const monitorQuality = useEditorStore((s) => s.monitorQuality);
+  const autoProxy4k = useEditorStore((s) => s.autoProxy4k);
   const setMonitorQuality = useEditorStore((s) => s.setMonitorQuality);
   const nativeWidth = useEditorStore((s) => s.nativeWidth);
   const nativeHeight = useEditorStore((s) => s.nativeHeight);
@@ -170,6 +191,7 @@ export const PreviewStage: React.FC = () => {
   const scrubThumbRef = useRef<HTMLDivElement | null>(null);
 
   const videoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const syncPreviewWindowRef = useRef<((timeMs: number, force?: boolean) => void) | null>(null);
   const clipVideoMapRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const mediaPoolKeyRef = useRef<Map<string, string>>(new Map());
   const frameCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
@@ -178,8 +200,12 @@ export const PreviewStage: React.FC = () => {
   const audioPoolRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const imagePoolRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const masterBusRef = useRef<MasterAudioBus | null>(null);
   const audioNodesRef = useRef<Map<string, AudioChainNodes>>(new Map());
+  const duckEnvelopeRef = useRef<number>(0);
   const proxyAttemptedRef = useRef<Set<string>>(new Set());
+  const checkedGopRef = useRef<Set<string>>(new Set());
+  const pendingProxyRef = useRef(new Map<string, { filePath: string; previewUrl: string }>());
   const snapCrossRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
   const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
   const hoverImageRef = useRef<HTMLImageElement | null>(null);
@@ -205,6 +231,69 @@ export const PreviewStage: React.FC = () => {
     setDecodeNotice(null);
     proxyAttemptedRef.current.clear();
   }, [assets]);
+
+  useEffect(() => {
+    const bridge = window.shutdacut;
+    if (!bridge?.prepareTimelinePreviewProxy || !autoProxy4k || isPlaying || isExporting) return;
+
+    let cancelled = false;
+    const prepare = async () => {
+      const canPrepare = () => {
+        const state = useEditorStore.getState();
+        return !cancelled && !state.isPlaying && !state.isExporting && state.autoProxy4k;
+      };
+      const applyPending = () => {
+        const state = useEditorStore.getState();
+        if (state.appView !== 'editor' || state.isPlaying || state.isExporting || !state.autoProxy4k) return;
+        for (const [id, proxy] of pendingProxyRef.current) {
+          pendingProxyRef.current.delete(id);
+          if (state.assets.some((asset) => asset.id === id && asset.filePath === proxy.filePath && !asset.isProxied)) {
+            state.updateAssetPreviewUrl(id, proxy.previewUrl);
+          }
+        }
+      };
+
+      applyPending();
+      const assetById = new Map(assets.map((asset) => [asset.id, asset]));
+      const playheadMs = getPlayheadMs();
+      const distanceFromPlayhead = (clip: TimelineClip) => Math.max(
+        clip.timelineStartMs - playheadMs,
+        playheadMs - clip.timelineStartMs - clip.durationMs,
+        0
+      );
+      const candidates = clips.filter((clip) => clip.kind === 'video' && !clip.disabled)
+        .sort((a, b) => distanceFromPlayhead(a) - distanceFromPlayhead(b));
+      const attempted = new Set<string>();
+
+      for (const clip of candidates) {
+        if (!canPrepare()) break;
+        const asset = clip.assetId ? assetById.get(clip.assetId) : undefined;
+        if (!asset || asset.isHdr || (asset.codec && asset.codec.toLowerCase() !== 'h264') || !/\.(mp4|m4v)$/i.test(asset.filePath)) continue;
+        const current = useEditorStore.getState().assets.find((item) => item.id === asset.id);
+        if (!current || current.filePath !== asset.filePath || current.isProxied || pendingProxyRef.current.has(asset.id)) continue;
+
+        const sample = `${asset.id}:${asset.filePath}:${Math.floor(clip.sourceStartMs / 6_000)}`;
+        if (attempted.has(sample) || checkedGopRef.current.has(sample)) continue;
+        attempted.add(sample);
+        checkedGopRef.current.add(sample);
+        try {
+          const proxy = await bridge.prepareTimelinePreviewProxy(asset.filePath, clip.sourceStartMs);
+          if (proxy) {
+            pendingProxyRef.current.set(asset.id, { filePath: asset.filePath, previewUrl: proxy.previewUrl });
+            applyPending();
+          }
+        } catch {
+          checkedGopRef.current.delete(sample);
+          // A failed probe or proxy leaves original playback available.
+        }
+      }
+    };
+    const timer = window.setTimeout(() => { void prepare(); }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [assets, clips, isPlaying, isExporting, autoProxy4k]);
 
   const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
   const totalDurationMs = clips.reduce((m, c) => Math.max(m, c.timelineStartMs + c.durationMs), 0);
@@ -303,7 +392,60 @@ export const PreviewStage: React.FC = () => {
     });
   }, []);
 
-  // Helper to attach live WebAudio 3-Band EQ + Stereo Pan + Compressor + Gain to any video/audio element
+  const ensureMasterAudioBus = (ctx: AudioContext): MasterAudioBus => {
+    if (masterBusRef.current) return masterBusRef.current;
+    const input = ctx.createGain();
+    const subBass = ctx.createBiquadFilter();
+    subBass.type = 'lowshelf';
+    subBass.frequency.value = 60;
+
+    const presence = ctx.createBiquadFilter();
+    presence.type = 'peaking';
+    presence.frequency.value = 3000;
+    presence.Q.value = 1.0;
+
+    const air = ctx.createBiquadFilter();
+    air.type = 'highshelf';
+    air.frequency.value = 12000;
+
+    const limiter = ctx.createDynamicsCompressor();
+    limiter.threshold.value = -1;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 20;
+    limiter.attack.value = 0.002;
+    limiter.release.value = 0.06;
+
+    const splitter = ctx.createChannelSplitter(2);
+    const analyserL = ctx.createAnalyser();
+    analyserL.fftSize = 512;
+    const analyserR = ctx.createAnalyser();
+    analyserR.fftSize = 512;
+
+    input.connect(subBass);
+    subBass.connect(presence);
+    presence.connect(air);
+    air.connect(limiter);
+    limiter.connect(ctx.destination);
+    limiter.connect(splitter);
+    splitter.connect(analyserL, 0);
+    splitter.connect(analyserR, 1);
+
+    const bus: MasterAudioBus = {
+      input,
+      subBass,
+      presence,
+      air,
+      limiter,
+      analyserL,
+      analyserR,
+      bufL: new Float32Array(new ArrayBuffer(analyserL.fftSize * 4)),
+      bufR: new Float32Array(new ArrayBuffer(analyserR.fftSize * 4)),
+    };
+    masterBusRef.current = bus;
+    return bus;
+  };
+
+  // Helper to attach live WebAudio 3-Band EQ + Stereo Pan + Compressor + Gain routed into Master Mastering Bus
   const ensureWebAudioChain = (clipId: string, mediaEl: HTMLMediaElement): AudioChainNodes | null => {
     const existing = audioNodesRef.current.get(clipId);
     if (existing) return existing;
@@ -312,6 +454,7 @@ export const PreviewStage: React.FC = () => {
         audioCtxRef.current = new AudioContext();
       }
       const ctx = audioCtxRef.current;
+      const masterBus = ensureMasterAudioBus(ctx);
       const source = ctx.createMediaElementSource(mediaEl);
       const bass = ctx.createBiquadFilter();
       bass.type = 'lowshelf';
@@ -341,6 +484,7 @@ export const PreviewStage: React.FC = () => {
 
       const panner = ctx.createStereoPanner();
       const gain = ctx.createGain();
+      gain.gain.value = 0;
 
       source.connect(bass);
       bass.connect(mid);
@@ -352,7 +496,7 @@ export const PreviewStage: React.FC = () => {
       delayGain.connect(compressor);
       compressor.connect(panner);
       panner.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(masterBus.input);
 
       const chain: AudioChainNodes = {
         source,
@@ -373,7 +517,7 @@ export const PreviewStage: React.FC = () => {
     }
   };
 
-  // Sync warm media pool (zero mid-playback eviction!) + automatic full VRAM flush ONLY while exporting
+  // Keep visible video layers and nearby cuts warm, releasing distant decoders.
   useEffect(() => {
     const disposeVideoEl = (el: HTMLVideoElement, poolKey?: string) => {
       el.onerror = null;
@@ -435,199 +579,240 @@ export const PreviewStage: React.FC = () => {
     const assetMap = new Map(assets.map((a) => [a.id, a]));
     const poolKeyMap = buildMediaPoolKeyMap(clips);
     mediaPoolKeyRef.current = poolKeyMap;
+    const visibleTracks = new Set(tracks.filter((track) => !track.hidden).map((track) => track.id));
+    const videoWindows = clips.filter((clip) => (
+      clip.kind === 'video' && !clip.disabled && visibleTracks.has(clip.trackId) && clip.assetId && assetMap.has(clip.assetId)
+    )).map((clip) => ({
+      clip,
+      endMs: clip.timelineStartMs + clip.durationMs + (findOutgoingTransitionTail(clip, clips)?.durationMs ?? 0),
+    })).sort((a, b) => a.clip.timelineStartMs - b.clip.timelineStartMs);
+    let lastSyncMs = -Infinity;
+    let previousWindow: Set<string> | null = null;
 
-    const activeV = new Set<string>();
-    const activeClipIds = new Set<string>();
-    const activeBeforeV = new Set<string>();
-    const activeA = new Set<string>();
-    const nextClipVideoMap = new Map<string, HTMLVideoElement>();
-
-    for (const clip of clips) {
-      activeClipIds.add(clip.id);
-      if (!clip.assetId) continue;
-      const asset = assetMap.get(clip.assetId);
-      if (!asset) continue;
-
-      if (clip.kind === 'video') {
-        const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
-        const alreadyAllocatedThisPass = activeV.has(poolKey);
-        activeV.add(poolKey);
-        // When Before/After Compare is ON for an AI-enhanced MP4, use full-res source so 2x/4x detail is visible!
-        const useFullResForCompare =
-          beforeAfterEnabled &&
-          Boolean(clip.aiEnhancedTag) &&
-          asset.filePath.toLowerCase().endsWith('.mp4') &&
-          !proxyAttemptedRef.current.has(asset.id);
-        const playableUrl = useFullResForCompare ? asset.mediaUrl : asset.previewUrl || asset.mediaUrl;
-        let vid = videoPoolRef.current.get(poolKey);
-        if (!alreadyAllocatedThisPass && (!vid || vid.dataset.src !== playableUrl)) {
-          if (vid) {
-            disposeVideoEl(vid, poolKey);
-          }
-          vid = document.createElement('video');
-          vid.crossOrigin = 'anonymous';
-          vid.dataset.src = playableUrl;
-          vid.preload = 'auto';
-          vid.playsInline = true;
-          vid.muted = true;
-
-          const pKey = poolKey;
-          const cid = clip.id;
-          const aid = asset.id;
-          const fpath = asset.filePath;
-          const aname = asset.name;
-
-          vid.onloadedmetadata = () => {
-            const curSt = useEditorStore.getState();
-            const cur = curSt.clips.find((c) => c.id === cid);
-            if (!cur || !vid) return;
-            const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
-            const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
-            const maxDur = Number.isFinite(vid.duration) ? Math.max(0, vid.duration - 0.04) : srcSec;
-            try {
-              vid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
-            } catch {
-              // ignore
-            }
-          };
-          vid.onloadeddata = () => setDecodeNotice(null);
-          vid.onerror = async () => {
-            if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(pKey) !== vid) {
-              return;
-            }
-            if (/\.webm$/i.test(fpath)) {
-              setDecodeNotice({ kind: 'error', text: `Could not decode WebM sticker ${aname}` });
-              return;
-            }
-            if (!window.shutdacut || proxyAttemptedRef.current.has(aid)) {
-              setDecodeNotice({ kind: 'error', text: `Preview decode error for ${aname}` });
-              return;
-            }
-            proxyAttemptedRef.current.add(aid);
-            setDecodeNotice({ kind: 'loading', text: `Building preview proxy for ${aname}…` });
-            try {
-              const res = await window.shutdacut.createPreviewProxy(fpath);
-              useEditorStore.getState().updateAssetPreviewUrl(aid, res.previewUrl);
-              setDecodeNotice(null);
-            } catch (err) {
-              setDecodeNotice({ kind: 'error', text: `Proxy failed: ${String(err)}` });
-            }
-          };
-
-          vid.src = playableUrl;
-          vid.load();
-          videoPoolRef.current.set(poolKey, vid);
-          if (asset.hasAudio) ensureWebAudioChain(poolKey, vid);
+    const syncWindow = (timeMs: number, force = false) => {
+      if (!force && Math.abs(timeMs - lastSyncMs) < 50) return;
+      lastSyncMs = timeMs;
+      const windowIds = new Set<string>();
+      const future = useEditorStore.getState().playbackRate >= 0;
+      const upcoming: Array<{ clip: TimelineClip; distance: number }> = [];
+      for (const { clip, endMs } of videoWindows) {
+        if (timeMs >= clip.timelineStartMs && timeMs < endMs) {
+          windowIds.add(clip.id);
+          continue;
         }
-        if (vid) {
-          nextClipVideoMap.set(clip.id, vid);
-        }
+        const distance = future ? clip.timelineStartMs - timeMs : timeMs - endMs;
+        if (distance >= 0 && distance <= 1_800) upcoming.push({ clip, distance });
+      }
+      const warmKeys = new Set<string>();
+      for (const { clip } of upcoming.sort((a, b) => a.distance - b.distance)) {
+        const key = poolKeyMap.get(clip.id) ?? clip.id;
+        if (!warmKeys.has(key) && warmKeys.size >= 4) continue;
+        warmKeys.add(key);
+        windowIds.add(clip.id);
+      }
+      const prior = previousWindow;
+      if (prior && prior.size === windowIds.size && [...windowIds].every((id) => prior.has(id))) return;
+      previousWindow = windowIds;
 
-        // Load synced Original (Before) video element when Before/After Compare is ON for AI-enhanced clips
-        if (beforeAfterEnabled && clip.originalAssetId) {
-          const origAsset = assetMap.get(clip.originalAssetId);
-          if (origAsset) {
-            activeBeforeV.add(clip.id);
-            const origUrl = origAsset.filePath.toLowerCase().endsWith('.mp4')
-              ? origAsset.mediaUrl
-              : origAsset.previewUrl || origAsset.mediaUrl;
-            let bvid = beforeVideoPoolRef.current.get(clip.id);
-            if (!bvid || bvid.dataset.src !== origUrl) {
-              if (bvid) {
-                disposeVideoEl(bvid);
+      const activeV = new Set<string>();
+      const activeBeforeV = new Set<string>();
+      const activeA = new Set<string>();
+      const nextClipVideoMap = new Map<string, HTMLVideoElement>();
+
+      for (const clip of clips) {
+        if (!clip.assetId) continue;
+        const asset = assetMap.get(clip.assetId);
+        if (!asset) continue;
+
+        if (clip.kind === 'video') {
+          if (!windowIds.has(clip.id)) continue;
+          const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
+          const alreadyAllocatedThisPass = activeV.has(poolKey);
+          activeV.add(poolKey);
+          // When Before/After Compare is ON for an AI-enhanced MP4, or Auto-Proxy is toggled OFF for a native SDR MP4,
+          // use full-res original mediaUrl; otherwise use lightweight 720p proxy when available.
+          const isNativePlayableMp4 =
+            asset.filePath.toLowerCase().endsWith('.mp4') &&
+            !asset.isHdr &&
+            ['h264', 'vp8', 'vp9', 'av1'].includes((asset.codec || '').toLowerCase()) &&
+            !proxyAttemptedRef.current.has(asset.id);
+          const useFullRes =
+            (beforeAfterEnabled && Boolean(clip.aiEnhancedTag) && asset.filePath.toLowerCase().endsWith('.mp4') && !proxyAttemptedRef.current.has(asset.id)) ||
+            (!autoProxy4k && isNativePlayableMp4);
+          const playableUrl = useFullRes ? asset.mediaUrl : asset.previewUrl || asset.mediaUrl;
+          let vid = videoPoolRef.current.get(poolKey);
+          if (!alreadyAllocatedThisPass && (!vid || vid.dataset.src !== playableUrl)) {
+            if (vid) {
+              disposeVideoEl(vid, poolKey);
+            }
+            vid = document.createElement('video');
+            vid.crossOrigin = 'anonymous';
+            vid.dataset.src = playableUrl;
+            vid.preload = 'auto';
+            vid.playsInline = true;
+            vid.muted = true;
+
+            const pKey = poolKey;
+            const cid = clip.id;
+            const aid = asset.id;
+            const fpath = asset.filePath;
+            const aname = asset.name;
+
+            vid.onloadedmetadata = () => {
+              const curSt = useEditorStore.getState();
+              const cur = curSt.clips.find((c) => c.id === cid);
+              if (!cur || !vid) return;
+              const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
+              const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
+              const maxDur = Number.isFinite(vid.duration) ? Math.max(0, vid.duration - 0.04) : srcSec;
+              try {
+                vid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
+              } catch {
+                // ignore
               }
-              bvid = document.createElement('video');
-              bvid.crossOrigin = 'anonymous';
-              bvid.dataset.src = origUrl;
-              bvid.preload = 'auto';
-              bvid.playsInline = true;
-              bvid.muted = true;
-              const cid = clip.id;
-              bvid.onloadedmetadata = () => {
-                const curSt = useEditorStore.getState();
-                const cur = curSt.clips.find((c) => c.id === cid);
-                if (!cur || !bvid) return;
-                const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
-                const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
-                const maxDur = Number.isFinite(bvid.duration) ? Math.max(0, bvid.duration - 0.04) : srcSec;
-                try {
-                  bvid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
-                } catch {
-                  // ignore
+            };
+            vid.onloadeddata = () => setDecodeNotice(null);
+            vid.onerror = async () => {
+              if (!vid || !vid.getAttribute('src') || videoPoolRef.current.get(pKey) !== vid) {
+                return;
+              }
+              if (/\.webm$/i.test(fpath)) {
+                setDecodeNotice({ kind: 'error', text: `Could not decode WebM sticker ${aname}` });
+                return;
+              }
+              if (!window.shutdacut || proxyAttemptedRef.current.has(aid)) {
+                setDecodeNotice({ kind: 'error', text: `Preview decode error for ${aname}` });
+                return;
+              }
+              proxyAttemptedRef.current.add(aid);
+              setDecodeNotice({ kind: 'loading', text: `Building preview proxy for ${aname}…` });
+              try {
+                const res = await window.shutdacut.createPreviewProxy(fpath);
+                useEditorStore.getState().updateAssetPreviewUrl(aid, res.previewUrl);
+                setDecodeNotice(null);
+              } catch (err) {
+                setDecodeNotice({ kind: 'error', text: `Proxy failed: ${String(err)}` });
+              }
+            };
+
+            vid.src = playableUrl;
+            vid.load();
+            videoPoolRef.current.set(poolKey, vid);
+          }
+          if (vid) {
+            nextClipVideoMap.set(clip.id, vid);
+          }
+
+          // Load synced Original (Before) video element when Before/After Compare is ON for AI-enhanced clips
+          if (beforeAfterEnabled && clip.originalAssetId) {
+            const origAsset = assetMap.get(clip.originalAssetId);
+            if (origAsset) {
+              activeBeforeV.add(clip.id);
+              const origUrl = origAsset.filePath.toLowerCase().endsWith('.mp4')
+                ? origAsset.mediaUrl
+                : origAsset.previewUrl || origAsset.mediaUrl;
+              let bvid = beforeVideoPoolRef.current.get(clip.id);
+              if (!bvid || bvid.dataset.src !== origUrl) {
+                if (bvid) {
+                  disposeVideoEl(bvid);
                 }
-              };
-              bvid.src = origUrl;
-              bvid.load();
-              beforeVideoPoolRef.current.set(clip.id, bvid);
+                bvid = document.createElement('video');
+                bvid.crossOrigin = 'anonymous';
+                bvid.dataset.src = origUrl;
+                bvid.preload = 'auto';
+                bvid.playsInline = true;
+                bvid.muted = true;
+                const cid = clip.id;
+                bvid.onloadedmetadata = () => {
+                  const curSt = useEditorStore.getState();
+                  const cur = curSt.clips.find((c) => c.id === cid);
+                  if (!cur || !bvid) return;
+                  const localMs = Math.max(0, getPlayheadMs() - cur.timelineStartMs);
+                  const srcSec = (cur.sourceStartMs + localMs * cur.speed) / 1000;
+                  const maxDur = Number.isFinite(bvid.duration) ? Math.max(0, bvid.duration - 0.04) : srcSec;
+                  try {
+                    bvid.currentTime = Math.min(maxDur, Math.max(0.01, srcSec));
+                  } catch {
+                    // ignore
+                  }
+                };
+                bvid.src = origUrl;
+                bvid.load();
+                beforeVideoPoolRef.current.set(clip.id, bvid);
+              }
             }
           }
-        }
-      } else if (clip.kind === 'audio') {
-        const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
-        const alreadyAllocatedThisPass = activeA.has(poolKey);
-        activeA.add(poolKey);
-        const playableAudioUrl = asset.previewUrl || asset.mediaUrl;
-        let aud = audioPoolRef.current.get(poolKey);
-        if (!alreadyAllocatedThisPass && (!aud || aud.dataset.src !== playableAudioUrl)) {
-          const prevChain = audioNodesRef.current.get(poolKey);
-          if (prevChain) {
-            try {
-              prevChain.source.disconnect();
-              prevChain.gain.disconnect();
-            } catch {
-              // ignore
+        } else if (clip.kind === 'audio') {
+          const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
+          const alreadyAllocatedThisPass = activeA.has(poolKey);
+          activeA.add(poolKey);
+          const playableAudioUrl = asset.previewUrl || asset.mediaUrl;
+          let aud = audioPoolRef.current.get(poolKey);
+          if (!alreadyAllocatedThisPass && (!aud || aud.dataset.src !== playableAudioUrl)) {
+            const prevChain = audioNodesRef.current.get(poolKey);
+            if (prevChain) {
+              try {
+                prevChain.source.disconnect();
+                prevChain.gain.disconnect();
+              } catch {
+                // ignore
+              }
+              audioNodesRef.current.delete(poolKey);
             }
-            audioNodesRef.current.delete(poolKey);
+            aud = document.createElement('audio');
+            aud.crossOrigin = 'anonymous';
+            aud.dataset.src = playableAudioUrl;
+            aud.preload = 'auto';
+            aud.src = playableAudioUrl;
+            aud.load();
+            audioPoolRef.current.set(poolKey, aud);
+            ensureWebAudioChain(poolKey, aud);
           }
-          aud = document.createElement('audio');
-          aud.crossOrigin = 'anonymous';
-          aud.dataset.src = playableAudioUrl;
-          aud.preload = 'auto';
-          aud.src = playableAudioUrl;
-          aud.load();
-          audioPoolRef.current.set(poolKey, aud);
-          ensureWebAudioChain(poolKey, aud);
-        }
-      } else if (clip.kind === 'image') {
-        if (!imagePoolRef.current.has(asset.id)) {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.src = asset.mediaUrl;
-          imagePoolRef.current.set(asset.id, img);
+        } else if (clip.kind === 'image') {
+          if (!imagePoolRef.current.has(asset.id)) {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.src = asset.mediaUrl;
+            imagePoolRef.current.set(asset.id, img);
+          }
         }
       }
-    }
 
-    clipVideoMapRef.current = nextClipVideoMap;
+      clipVideoMapRef.current = nextClipVideoMap;
 
-    for (const [id, el] of videoPoolRef.current.entries()) {
-      if (!activeV.has(id)) {
-        disposeVideoEl(el, id);
-        videoPoolRef.current.delete(id);
+      for (const [id, el] of videoPoolRef.current.entries()) {
+        if (!activeV.has(id)) {
+          disposeVideoEl(el, id);
+          videoPoolRef.current.delete(id);
+        }
       }
-    }
-    for (const id of Array.from(frameCacheRef.current.keys())) {
-      if (!activeClipIds.has(id)) {
-        freeCachedCanvas(frameCacheRef.current, id);
+      for (const id of Array.from(frameCacheRef.current.keys())) {
+        if (!windowIds.has(id)) {
+          freeCachedCanvas(frameCacheRef.current, id);
+        }
       }
-    }
-    for (const [id, el] of beforeVideoPoolRef.current.entries()) {
-      if (!activeBeforeV.has(id)) {
-        disposeVideoEl(el);
-        beforeVideoPoolRef.current.delete(id);
-        freeCachedCanvas(beforeFrameCacheRef.current, id);
+      for (const [id, el] of beforeVideoPoolRef.current.entries()) {
+        if (!activeBeforeV.has(id)) {
+          disposeVideoEl(el);
+          beforeVideoPoolRef.current.delete(id);
+          freeCachedCanvas(beforeFrameCacheRef.current, id);
+        }
       }
-    }
-    for (const [id, el] of audioPoolRef.current.entries()) {
-      if (!activeA.has(id)) {
-        el.pause();
-        el.removeAttribute('src');
-        el.load();
-        audioPoolRef.current.delete(id);
-        audioNodesRef.current.delete(id);
+      for (const [id, el] of audioPoolRef.current.entries()) {
+        if (!activeA.has(id)) {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+          audioPoolRef.current.delete(id);
+          audioNodesRef.current.delete(id);
+        }
       }
-    }
-  }, [assets, clips, beforeAfterEnabled, isExporting]);
+    };
+
+    syncPreviewWindowRef.current = syncWindow;
+    syncWindow(getPlayheadMs(), true);
+    return () => { syncPreviewWindowRef.current = null; };
+  }, [assets, clips, tracks, beforeAfterEnabled, isExporting, autoProxy4k]);
 
   // Master zero-lag 60fps compositor + hardware-locked playback loop
   useEffect(() => {
@@ -635,53 +820,80 @@ export const PreviewStage: React.FC = () => {
     let lastTs = performance.now();
     let lastCacheSnapshotTs = 0;
     let lastOverlaySync = 0;
+    let cachedAssetsRef: typeof assets | null = null;
+    let cachedAssetMap = new Map<string, typeof assets[number]>();
+    let cachedClipsRef: typeof clips | null = null;
+    let cachedTracksRef: ReturnType<typeof useEditorStore.getState>['tracks'] | null = null;
+    let cachedTrackMap = new Map<string, ReturnType<typeof useEditorStore.getState>['tracks'][number]>();
+    let cachedTrackOrderMap = new Map<string, number>();
+    let cachedOutgoingTailMap = new Map<string, ReturnType<typeof findOutgoingTransitionTail>>();
+    let cachedAdjacentPrevMap = new Map<string, TimelineClip | null>();
+    let cachedAudioCrossfades = detectAudioCrossfades([], []);
+    const startupSeeks = new WeakSet<HTMLVideoElement>();
+    const lastCorrectionAt = new WeakMap<HTMLVideoElement, number>();
+
+    const setSmoothParam = (param: AudioParam, target: number, tau = 0.012) => {
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state === 'running') {
+        param.setTargetAtTime(target, ctx.currentTime, tau);
+      } else {
+        param.value = target;
+      }
+    };
 
     const applyAudioNodes = (
       clipId: string,
       clip: typeof clips[number],
       muted: boolean,
-      fadeGain: number
+      fadeGain: number,
+      trackVol: number,
+      trackPan: number
     ) => {
       const chain = audioNodesRef.current.get(clipId);
       if (!chain) return;
       const fx = clip.audioFx || DEFAULT_AUDIO_FX;
       const vc = fx.voiceChanger || 'none';
-      chain.bass.gain.value =
-        (fx.eqBass || 0) + (vc === 'deep' ? 9 : vc === 'chipmunk' ? -8 : vc === 'lofi' ? 4 : 0);
-      chain.mid.gain.value =
-        (fx.eqMid || 0) + (vc === 'radio' ? 8 : vc === 'robot' ? 6 : 0);
-      chain.treble.gain.value =
-        (fx.eqTreble || 0) + (vc === 'deep' ? -7 : vc === 'chipmunk' ? 7 : vc === 'lofi' ? -9 : 0);
+      const targetBass = (fx.eqBass || 0) + (vc === 'deep' ? 9 : vc === 'chipmunk' ? -8 : vc === 'lofi' ? 4 : 0);
+      const targetMid = (fx.eqMid || 0) + (vc === 'radio' ? 8 : vc === 'robot' ? 6 : 0);
+      const targetTreble = (fx.eqTreble || 0) + (vc === 'deep' ? -7 : vc === 'chipmunk' ? 7 : vc === 'lofi' ? -9 : 0);
+      setSmoothParam(chain.bass.gain, targetBass, 0.015);
+      setSmoothParam(chain.mid.gain, targetMid, 0.015);
+      setSmoothParam(chain.treble.gain, targetTreble, 0.015);
 
-      if (vc === 'radio') {
-        chain.vcFilter.type = 'bandpass';
-        chain.vcFilter.frequency.value = 1350;
-        chain.vcFilter.Q.value = 1.6;
-        chain.delayGain.gain.value = 0;
-      } else if (vc === 'lofi') {
-        chain.vcFilter.type = 'lowpass';
-        chain.vcFilter.frequency.value = 2200;
-        chain.vcFilter.Q.value = 0.8;
-        chain.delayGain.gain.value = 0;
-      } else if (vc === 'robot') {
-        chain.vcFilter.type = 'peaking';
-        chain.vcFilter.frequency.value = 900;
-        chain.vcFilter.Q.value = 4;
-        chain.delay.delayTime.value = 0.018;
-        chain.delayGain.gain.value = 0.65;
-      } else if (vc === 'echo_hall') {
-        chain.vcFilter.type = 'allpass';
-        chain.delay.delayTime.value = 0.24;
-        chain.delayGain.gain.value = 0.45;
-      } else {
-        chain.vcFilter.type = 'allpass';
-        chain.delayGain.gain.value = 0;
+      const wantVcType: BiquadFilterType =
+        vc === 'radio' ? 'bandpass' : vc === 'lofi' ? 'lowpass' : vc === 'robot' ? 'peaking' : 'allpass';
+      if (chain.vcFilter.type !== wantVcType) {
+        chain.vcFilter.type = wantVcType;
       }
 
-      chain.panner.pan.value = Math.max(-1, Math.min(1, fx.pan || 0));
-      chain.compressor.ratio.value = fx.compressor || clip.voiceEnhance || vc === 'radio' ? 4 : 1;
+      if (vc === 'radio') {
+        setSmoothParam(chain.vcFilter.frequency, 1350, 0.015);
+        setSmoothParam(chain.vcFilter.Q, 1.6, 0.015);
+        setSmoothParam(chain.delayGain.gain, 0, 0.015);
+      } else if (vc === 'lofi') {
+        setSmoothParam(chain.vcFilter.frequency, 2200, 0.015);
+        setSmoothParam(chain.vcFilter.Q, 0.8, 0.015);
+        setSmoothParam(chain.delayGain.gain, 0, 0.015);
+      } else if (vc === 'robot') {
+        setSmoothParam(chain.vcFilter.frequency, 900, 0.015);
+        setSmoothParam(chain.vcFilter.Q, 4, 0.015);
+        setSmoothParam(chain.delay.delayTime, 0.018, 0.015);
+        setSmoothParam(chain.delayGain.gain, 0.65, 0.015);
+      } else if (vc === 'echo_hall') {
+        setSmoothParam(chain.delay.delayTime, 0.24, 0.015);
+        setSmoothParam(chain.delayGain.gain, 0.45, 0.015);
+      } else {
+        setSmoothParam(chain.delayGain.gain, 0, 0.015);
+      }
+
+      setSmoothParam(chain.panner.pan, Math.max(-1, Math.min(1, (fx.pan || 0) + trackPan)), 0.012);
+      const wantCompRatio = fx.compressor || clip.voiceEnhance || vc === 'radio' ? 4 : 1;
+      if (Math.abs(chain.compressor.ratio.value - wantCompRatio) > 0.05) {
+        setSmoothParam(chain.compressor.ratio, wantCompRatio, 0.02);
+      }
       const liveVol = evaluateClipVolume(clip, getPlayheadMs());
-      chain.gain.gain.value = muted ? 0 : Math.max(0, Math.min(2, liveVol * fadeGain));
+      const targetGain = muted ? 0 : Math.max(0, Math.min(4, liveVol * trackVol * fadeGain));
+      setSmoothParam(chain.gain.gain, targetGain, 0.01);
     };
 
     const tick = (now: number) => {
@@ -697,8 +909,36 @@ export const PreviewStage: React.FC = () => {
 
       let tMs = getPlayheadMs();
 
-      const trackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
-      const trackOrderMap = new Map(st.tracks.map((tr, idx) => [tr.id, idx]));
+      if (cachedAssetsRef !== st.assets) {
+        cachedAssetsRef = st.assets;
+        cachedAssetMap = new Map(st.assets.map((a) => [a.id, a]));
+      }
+      if (cachedTracksRef !== st.tracks) {
+        cachedTracksRef = st.tracks;
+        cachedTrackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
+        cachedTrackOrderMap = new Map(st.tracks.map((tr, idx) => [tr.id, idx]));
+        cachedAudioCrossfades = detectAudioCrossfades(st.clips, st.tracks);
+      }
+      if (cachedClipsRef !== st.clips) {
+        cachedClipsRef = st.clips;
+        const outMap = new Map<string, ReturnType<typeof findOutgoingTransitionTail>>();
+        const prevMap = new Map<string, TimelineClip | null>();
+        for (const c of st.clips) {
+          if (c.kind !== 'video' && c.kind !== 'audio') continue;
+          outMap.set(c.id, findOutgoingTransitionTail(c, st.clips));
+          prevMap.set(
+            c.id,
+            c.transitionIn && c.transitionIn.type !== 'none' ? findAdjacentPrevClip(c, st.clips) : null
+          );
+        }
+        cachedOutgoingTailMap = outMap;
+        cachedAdjacentPrevMap = prevMap;
+        cachedAudioCrossfades = detectAudioCrossfades(st.clips, st.tracks);
+      }
+      const trackMap = cachedTrackMap;
+      const trackOrderMap = cachedTrackOrderMap;
+      const assetMap = cachedAssetMap;
+      const audioCrossfades = cachedAudioCrossfades;
       const poolKeyMap = mediaPoolKeyRef.current;
 
       if (st.isPlaying) {
@@ -707,43 +947,47 @@ export const PreviewStage: React.FC = () => {
         }
         const dur = st.getTimelineDurationMs();
 
-        // Hardware-clock assist: prefer the bottom uninterrupted video track (e.g. V1) so
-        // cutting an overlay track (V2) above never causes the master timeline clock to jump!
-        let masterClockApplied = false;
-        const primaryCandidates = st.clips
-          .filter(
-            (c) =>
-              c.kind === 'video' &&
-              !c.disabled &&
-              (!c.speedCurve || c.speedCurve === 'none') &&
-              tMs >= c.timelineStartMs &&
-              tMs < c.timelineStartMs + c.durationMs
-          )
-          .sort((a, b) => (trackOrderMap.get(b.trackId) ?? 0) - (trackOrderMap.get(a.trackId) ?? 0));
+        // Advance smoothly at monitor refresh rate (60/120/144Hz) so titles, keyframes, and playhead never staircase at 30fps!
+        tMs += dt * st.playbackRate;
 
-        for (const primaryClip of primaryCandidates) {
-          const pKey = poolKeyMap.get(primaryClip.id) ?? primaryClip.id;
-          const pv = videoPoolRef.current.get(pKey);
-          if (pv && !pv.paused && !pv.ended && !pv.seeking && pv.readyState >= 3) {
-            const vidTlMs =
-              primaryClip.timelineStartMs +
-              (pv.currentTime * 1000 - primaryClip.sourceStartMs) / primaryClip.speed;
-            const prevMark = lastMasterVidTimeRef.current;
-            const vidMoved = !prevMark || prevMark.poolKey !== pKey || Math.abs(pv.currentTime - prevMark.vidSec) > 0.0005;
-            if (vidMoved) {
-              lastMasterVidTimeRef.current = { poolKey: pKey, vidSec: pv.currentTime, wallMs: now };
-            }
-            const stalledMs = prevMark && prevMark.poolKey === pKey && !vidMoved ? now - prevMark.wallMs : 0;
-            // Only lock to hardware video clock while it is actively advancing (never deadlock on a stalled decoder!)
-            if (stalledMs < 110 && Math.abs(vidTlMs - tMs) < 350 && vidTlMs >= primaryClip.timelineStartMs) {
-              tMs = vidTlMs;
-              masterClockApplied = true;
+        // Soft hardware-clock phase nudge ONLY for forward playback on visible uninterrupted video tracks
+        if (st.playbackRate > 0) {
+          const primaryCandidates = st.clips
+            .filter((c) => {
+              if (c.kind !== 'video' || c.disabled || (c.speedCurve && c.speedCurve !== 'none')) return false;
+              const tr = trackMap.get(c.trackId);
+              if (tr?.hidden) return false;
+              return tMs >= c.timelineStartMs && tMs < c.timelineStartMs + c.durationMs;
+            })
+            .sort((a, b) => (trackOrderMap.get(b.trackId) ?? 0) - (trackOrderMap.get(a.trackId) ?? 0));
+
+          for (const primaryClip of primaryCandidates) {
+            const pKey = poolKeyMap.get(primaryClip.id) ?? primaryClip.id;
+            const pv = videoPoolRef.current.get(pKey);
+            if (pv && !pv.paused && !pv.ended && !pv.seeking && pv.readyState >= 3) {
+              const vidTlMs =
+                primaryClip.timelineStartMs +
+                (pv.currentTime * 1000 - primaryClip.sourceStartMs) / primaryClip.speed;
+              const prevMark = lastMasterVidTimeRef.current;
+              const vidMoved =
+                !prevMark || prevMark.poolKey !== pKey || Math.abs(pv.currentTime - prevMark.vidSec) > 0.0005;
+              if (vidMoved) {
+                lastMasterVidTimeRef.current = { poolKey: pKey, vidSec: pv.currentTime, wallMs: now };
+                // Gently phase-nudge only when the video decoder actually ticked forward (zero 30fps staircase!)
+                const errMs = vidTlMs - tMs;
+                if (
+                  Math.abs(errMs) < 350 &&
+                  vidTlMs >= primaryClip.timelineStartMs &&
+                  vidTlMs <= primaryClip.timelineStartMs + primaryClip.durationMs
+                ) {
+                  tMs += errMs * 0.25;
+                }
+              }
               break;
             }
           }
-        }
-        if (!masterClockApplied) {
-          tMs += dt * st.playbackRate;
+        } else {
+          lastMasterVidTimeRef.current = null;
         }
 
         if (st.loopInOut && st.inPointMs !== null && st.outPointMs !== null && st.outPointMs > st.inPointMs) {
@@ -756,15 +1000,45 @@ export const PreviewStage: React.FC = () => {
           st.setIsPlaying(false);
         }
         setPlayheadClock(tMs);
+      } else {
+        lastMasterVidTimeRef.current = null;
       }
 
+      syncPreviewWindowRef.current?.(tMs);
       const anySoloAudio = st.tracks.some((tr) => tr.type !== 'text' && tr.solo);
+
+      // Update Master Mastering Bus EQ, Limiter, and Gain in real time
+      if (masterBusRef.current) {
+        const mb = masterBusRef.current;
+        const ma = st.masterAudio;
+        const activeMaster = ma && ma.enabled;
+        mb.input.gain.value = masterMuted ? 0 : Math.max(0, Math.min(2, activeMaster ? ma.masterVolume : 1));
+        mb.subBass.gain.value = activeMaster ? ma.eqSubBass : 0;
+        mb.presence.gain.value = activeMaster ? ma.eqPresence : 0;
+        mb.air.gain.value = activeMaster ? ma.eqAir : 0;
+        mb.limiter.ratio.value = activeMaster && ma.truePeakLimiter ? 20 : 1;
+        mb.limiter.threshold.value = -1;
+      }
+
+      // Compute smooth sidechain speech envelope for any track with autoDuck enabled
+      const anyDuckTrack = st.tracks.some((tr) => tr.autoDuck && !tr.muted);
+      if (st.isPlaying && anyDuckTrack) {
+        const rawSpeech = evaluateSpeechActivityAt(tMs, st.clips, st.tracks, assetMap);
+        const curEnv = duckEnvelopeRef.current;
+        // Fast attack (ducks down quickly when speech starts), gentle musical release
+        const coeff = rawSpeech > curEnv ? 0.35 : 0.08;
+        duckEnvelopeRef.current = curEnv + (rawSpeech - curEnv) * coeff;
+      } else {
+        duckEnvelopeRef.current *= 0.85;
+      }
 
       interface ActiveMediaDrive {
         clip: TimelineClip;
         poolKey: string;
         muted: boolean;
         fadeGain: number;
+        trackVol: number;
+        trackPan: number;
         expectedSrcSec: number;
         targetRate: number;
         inVisualOnlyTail: boolean;
@@ -780,13 +1054,13 @@ export const PreviewStage: React.FC = () => {
         if (clip.kind !== 'video' && clip.kind !== 'audio') continue;
         const track = trackMap.get(clip.trackId);
         const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
-        const outTail = findOutgoingTransitionTail(clip, st.clips);
+        const outTail = cachedOutgoingTailMap.get(clip.id) ?? null;
         const effEndMs = clip.timelineStartMs + clip.durationMs + (outTail ? outTail.durationMs : 0);
         const inRange = !clip.disabled && tMs >= clip.timelineStartMs && tMs < effEndMs;
         const inVisualOnlyTail = Boolean(outTail && tMs >= clip.timelineStartMs + clip.durationMs && tMs < effEndMs);
 
-        // Pre-warm upcoming non-continuous clips within 600ms of entering playhead
-        if (!inRange && !clip.disabled && st.isPlaying && clip.timelineStartMs > tMs && clip.timelineStartMs - tMs <= 600) {
+        // Pre-warm upcoming non-continuous clips within 1800ms of entering playhead (zero black flash on fast montage cuts)
+        if (!inRange && !clip.disabled && st.isPlaying && clip.timelineStartMs > tMs && clip.timelineStartMs - tMs <= 1800) {
           const targetMap = clip.kind === 'video' ? upcomingVidByPool : upcomingAudByPool;
           if (!targetMap.has(poolKey)) {
             targetMap.set(poolKey, Math.max(0, clip.sourceStartMs / 1000));
@@ -794,7 +1068,7 @@ export const PreviewStage: React.FC = () => {
         }
 
         const bladeSeamOut = Boolean(outTail && isContinuousBladeSeam(clip, outTail.nextClip));
-        const prevClip = clip.transitionIn && clip.transitionIn.type !== 'none' ? findAdjacentPrevClip(clip, st.clips) : null;
+        const prevClip = cachedAdjacentPrevMap.get(clip.id) ?? null;
         const bladeSeamIn = Boolean(prevClip && isContinuousBladeSeam(prevClip, clip));
 
         const clipPosMs = Math.max(0, tMs - clip.timelineStartMs);
@@ -827,6 +1101,17 @@ export const PreviewStage: React.FC = () => {
             fadeGain *= Math.sin(u * Math.PI * 0.5);
           }
         }
+        // Automatic Equal-Power Audio Crossfade when overlapping on same track or across M1/M2
+        if (clip.kind === 'audio' && audioCrossfades.length > 0) {
+          fadeGain *= evaluateAudioCrossfadeGain(clip.id, tMs, audioCrossfades);
+        }
+        // Live Sidechain Auto-Ducking when Dialogue / Speech is active
+        if (track?.autoDuck && duckEnvelopeRef.current > 0.005) {
+          const duckTargetGain = dbToLinear(track.duckAmountDb ?? -10);
+          fadeGain *= 1 - (1 - duckTargetGain) * duckEnvelopeRef.current;
+        }
+        const trackVol = track?.volume ?? 1;
+        const trackPan = track?.pan ?? 0;
         const soloBlocked = anySoloAudio && !track?.solo;
         const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
         const targetRate = Math.max(0.25, Math.min(4, clip.speed * curveRateMul * Math.abs(st.playbackRate)));
@@ -841,6 +1126,8 @@ export const PreviewStage: React.FC = () => {
                 poolKey,
                 muted,
                 fadeGain,
+                trackVol,
+                trackPan,
                 expectedSrcSec,
                 targetRate,
                 inVisualOnlyTail,
@@ -875,7 +1162,8 @@ export const PreviewStage: React.FC = () => {
             }
           }
         } else if (clip.kind === 'audio') {
-          if (inRange && !muted) {
+          // Keep muted in-range audio clips silently phase-locked so live Mute/Solo toggles have zero seek dropout!
+          if (inRange) {
             const existing = activeAudByPool.get(poolKey);
             if (!existing || (existing.inVisualOnlyTail && !inVisualOnlyTail)) {
               activeAudByPool.set(poolKey, {
@@ -883,6 +1171,8 @@ export const PreviewStage: React.FC = () => {
                 poolKey,
                 muted,
                 fadeGain,
+                trackVol,
+                trackPan,
                 expectedSrcSec,
                 targetRate,
                 inVisualOnlyTail,
@@ -896,11 +1186,19 @@ export const PreviewStage: React.FC = () => {
       // Drive each unique pooled <video> element ONCE per tick with tight multi-track PLL phase-lock
       for (const [poolKey, vid] of videoPoolRef.current.entries()) {
         const drive = activeVidByPool.get(poolKey);
-        const hasWebAudio = audioNodesRef.current.has(poolKey);
         if (drive) {
-          vid.muted = hasWebAudio ? false : !st.isPlaying || drive.muted;
-          if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
-          else applyAudioNodes(poolKey, drive.clip, !st.isPlaying || drive.muted, drive.fadeGain);
+          const volume = evaluateClipVolume(drive.clip, tMs) * drive.trackVol * drive.fadeGain;
+          const audible = st.isPlaying && !drive.muted && volume > 0 &&
+            Boolean(drive.clip.assetId && assetMap.get(drive.clip.assetId)?.hasAudio);
+          const hasWebAudio = audioNodesRef.current.has(poolKey) ||
+            (audible && Boolean(ensureWebAudioChain(poolKey, vid)));
+          const wantPitchLock = drive.clip.pitchLock !== false;
+          if ('preservesPitch' in vid && (vid as HTMLVideoElement & { preservesPitch?: boolean }).preservesPitch !== wantPitchLock) {
+            (vid as HTMLVideoElement & { preservesPitch?: boolean }).preservesPitch = wantPitchLock;
+          }
+          vid.muted = !hasWebAudio && !audible;
+          if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, volume));
+          else applyAudioNodes(poolKey, drive.clip, !st.isPlaying || drive.muted, drive.fadeGain, drive.trackVol, drive.trackPan);
 
           let effectiveRate = drive.targetRate;
           if (vid.readyState >= 1) {
@@ -910,7 +1208,9 @@ export const PreviewStage: React.FC = () => {
             const signedDrift = clampedSec - vid.currentTime;
             const absDrift = Math.abs(signedDrift);
 
-            if (!st.isPlaying) {
+            if (!st.isPlaying || st.playbackRate <= 0) {
+              startupSeeks.delete(vid);
+              lastCorrectionAt.delete(vid);
               // 4ms paused tolerance guarantees instant 1-frame stepping at 24/30/60/120fps
               if (absDrift > 0.004 && !vid.seeking) {
                 try {
@@ -920,18 +1220,21 @@ export const PreviewStage: React.FC = () => {
                 }
               }
             } else if (vid.paused) {
-              // Starting fresh playback: only seek if > 120ms off (prevents infinite seek deadlock on slow seeks);
-              // smaller offsets are pulled into <20ms lock immediately by PLL once play() starts.
-              if (absDrift > 0.12 && !vid.seeking) {
+              // Give a seek already in flight time to produce a frame. A late start gets one
+              // correction before playback can begin, even as the timeline clock moves on.
+              if (vid.seeking) startupSeeks.add(vid);
+              if (absDrift > 0.12 && !vid.seeking && vid.readyState >= 2 && !startupSeeks.has(vid)) {
+                startupSeeks.add(vid);
+                lastCorrectionAt.set(vid, now);
                 try {
                   vid.currentTime = clampedSec;
                 } catch {
                   // ignore
                 }
               }
-            } else if (!vid.seeking) {
-              // Playing: hard-seek only if > 360ms off (prevents 4K GOP re-seek stall loops), pull 20ms–360ms smoothly via PLL
-              if (absDrift > 0.36) {
+            } else if (!vid.seeking && vid.readyState >= 2) {
+              if (absDrift > 0.36 && now - (lastCorrectionAt.get(vid) ?? -Infinity) >= 750) {
+                lastCorrectionAt.set(vid, now);
                 try {
                   vid.currentTime = clampedSec;
                 } catch {
@@ -947,13 +1250,20 @@ export const PreviewStage: React.FC = () => {
           if (Math.abs(vid.playbackRate - effectiveRate) > 0.008) {
             vid.playbackRate = effectiveRate;
           }
-          if (st.isPlaying && vid.paused && vid.readyState >= 2 && !vid.seeking) vid.play().catch(() => {});
-          else if (!st.isPlaying && !vid.paused) vid.pause();
+          const nearEnd = Number.isFinite(vid.duration) && drive.expectedSrcSec >= vid.duration - 0.025;
+          if (st.isPlaying && st.playbackRate > 0 && vid.paused && !vid.ended && !nearEnd && vid.readyState >= 2 && !vid.seeking) {
+            lastCorrectionAt.set(vid, now);
+            vid.play().catch(() => {});
+          } else if ((!st.isPlaying || st.playbackRate < 0) && !vid.paused) {
+            vid.pause();
+          }
         } else {
+          startupSeeks.delete(vid);
+          lastCorrectionAt.delete(vid);
           if (!vid.paused) vid.pause();
-          if (hasWebAudio) {
-            const chain = audioNodesRef.current.get(poolKey);
-            if (chain) chain.gain.gain.value = 0;
+          const chain = audioNodesRef.current.get(poolKey);
+          if (chain) {
+            setSmoothParam(chain.gain.gain, 0, 0.008);
           } else {
             vid.muted = true;
           }
@@ -981,11 +1291,11 @@ export const PreviewStage: React.FC = () => {
           const signedDrift = clampedSec - aud.currentTime;
           const absDrift = Math.abs(signedDrift);
 
-          if (!st.isPlaying) {
+          if (!st.isPlaying || st.playbackRate < 0) {
             if (!aud.paused) aud.pause();
             if (hasWebAudio) {
               const chain = audioNodesRef.current.get(poolKey);
-              if (chain) chain.gain.gain.value = 0;
+              if (chain) setSmoothParam(chain.gain.gain, 0, 0.008);
             } else {
               aud.muted = true;
             }
@@ -998,9 +1308,13 @@ export const PreviewStage: React.FC = () => {
               }
             }
           } else {
+            const wantPitchLock = drive.clip.pitchLock !== false;
+            if ('preservesPitch' in aud && (aud as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch !== wantPitchLock) {
+              (aud as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = wantPitchLock;
+            }
             aud.muted = hasWebAudio ? false : drive.muted;
-            if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.fadeGain));
-            else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain);
+            if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.trackVol * drive.fadeGain));
+            else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain, drive.trackVol, drive.trackPan);
 
             let effectiveRate = drive.targetRate;
             if (aud.readyState >= 1) {
@@ -1029,13 +1343,16 @@ export const PreviewStage: React.FC = () => {
             if (Math.abs(aud.playbackRate - effectiveRate) > 0.008) {
               aud.playbackRate = effectiveRate;
             }
-            if (aud.paused && aud.readyState >= 2 && !aud.seeking) aud.play().catch(() => {});
+            const audNearEnd = Number.isFinite(aud.duration) && drive.expectedSrcSec >= aud.duration - 0.03;
+            if (aud.paused && !aud.ended && !audNearEnd && aud.readyState >= 2 && !aud.seeking) {
+              aud.play().catch(() => {});
+            }
           }
         } else {
           if (!aud.paused) aud.pause();
           if (hasWebAudio) {
             const chain = audioNodesRef.current.get(poolKey);
-            if (chain) chain.gain.gain.value = 0;
+            if (chain) setSmoothParam(chain.gain.gain, 0, 0.008);
           } else {
             aud.muted = true;
           }
@@ -1048,6 +1365,31 @@ export const PreviewStage: React.FC = () => {
             }
           }
         }
+      }
+
+      // Push real-time post-master stereo peak/RMS/LUFS telemetry to AudioMeter
+      if (st.isPlaying && masterBusRef.current && audioCtxRef.current?.state === 'running') {
+        const mb = masterBusRef.current;
+        mb.analyserL.getFloatTimeDomainData(mb.bufL);
+        mb.analyserR.getFloatTimeDomainData(mb.bufR);
+        let pkL = 0;
+        let pkR = 0;
+        let sqL = 0;
+        let sqR = 0;
+        const len = mb.bufL.length;
+        for (let i = 0; i < len; i++) {
+          const sL = mb.bufL[i];
+          const sR = mb.bufR[i];
+          const aL = Math.abs(sL);
+          const aR = Math.abs(sR);
+          if (aL > pkL) pkL = aL;
+          if (aR > pkR) pkR = aR;
+          sqL += sL * sL;
+          sqR += sR * sR;
+        }
+        pushLiveAudioTelemetry(pkL, pkR, Math.sqrt(sqL / len), Math.sqrt(sqR / len));
+      } else {
+        clearLiveAudioTelemetry();
       }
 
       const canvas = canvasRef.current;
@@ -1128,7 +1470,7 @@ export const PreviewStage: React.FC = () => {
     const origX = selectedClip.transform.x;
     const origY =
       selectedClip.kind === 'text' && selectedClip.textStyle
-        ? selectedClip.textStyle.yPos
+        ? Math.max(0.04, Math.min(0.96, selectedClip.textStyle.yPos + (selectedClip.transform.y || 0) * 0.5))
         : selectedClip.transform.y;
     const isText = selectedClip.kind === 'text';
 
@@ -1143,14 +1485,25 @@ export const PreviewStage: React.FC = () => {
       }
 
       if (isText) {
-        let ny = Math.max(0.08, Math.min(0.92, origY + dy / 2));
+        // Magnetic Safe-Zone & Center Guides (x: 0, -0.78, +0.78; yPos: 0.12, 0.50, 0.86)
+        if (!snapX && Math.abs(nx + 0.78) < 0.04) {
+          nx = -0.78;
+          snapX = true;
+        } else if (!snapX && Math.abs(nx - 0.78) < 0.04) {
+          nx = 0.78;
+          snapX = true;
+        }
+        let ny = Math.max(0.06, Math.min(0.94, origY + dy / 2));
         let snapY = false;
-        if (Math.abs(ny - 0.5) < 0.02) {
-          ny = 0.5;
-          snapY = true;
+        for (const anchorY of [0.12, 0.5, 0.86]) {
+          if (Math.abs(ny - anchorY) < 0.022) {
+            ny = anchorY;
+            snapY = true;
+            break;
+          }
         }
         snapCrossRef.current = { x: snapX, y: snapY };
-        updateSelectedTransform({ x: nx });
+        updateSelectedTransform({ x: nx, y: 0 });
         updateSelectedTextStyle({ yPos: ny });
       } else {
         let ny = Math.max(-1.4, Math.min(1.4, origY + dy));
@@ -1310,22 +1663,137 @@ export const PreviewStage: React.FC = () => {
     }
   };
 
-  // Allow ShutDaCut MCP vision tool (`capture_monitor_frame`) to grab the live Cinema Monitor frame
+  // Bulletproof ShutDaCut MCP vision capture (`capture_monitor_frame`):
+  // Explicitly awaits active <video> `seeked` events + forces a synchronous composite paint commit
+  // (eliminating 1-frame seek lag AND background-tab rAF throttling!).
   useEffect(() => {
-    const onCapture = (ev: Event) => {
+    const onCapture = async (ev: Event) => {
       const custom = ev as CustomEvent<{
-        resolve: (val: { dataUrl: string; width: number; height: number } | null) => void;
+        timeMs?: number;
+        resolve: (val: { dataUrl: string; width: number; height: number; blank?: boolean } | null) => void;
       }>;
       const canvas = canvasRef.current;
       if (!canvas) {
         custom.detail?.resolve(null);
         return;
       }
+
+      const st = useEditorStore.getState();
+      const targetMs = typeof custom.detail?.timeMs === 'number' ? Math.max(0, custom.detail.timeMs) : getPlayheadMs();
+      setPlayheadClock(targetMs);
+      syncPreviewWindowRef.current?.(targetMs, true);
+
+      // A distant jump can allocate a new decoder. Wait for metadata and the requested frame.
+      const seekFrame = (vid: HTMLVideoElement, expectedSec: number) => new Promise<void>((resolve) => {
+        const events = ['loadedmetadata', 'loadeddata', 'seeked'];
+        let requested = false;
+        const finish = () => {
+          window.clearTimeout(timeout);
+          for (const event of events) vid.removeEventListener(event, advance);
+          vid.removeEventListener('error', finish);
+          resolve();
+        };
+        const advance = () => {
+          if (vid.error) return finish();
+          if (vid.readyState < 1 || vid.seeking) return;
+          const target = Number.isFinite(vid.duration)
+            ? Math.min(Math.max(0, vid.duration - 0.005), expectedSec)
+            : expectedSec;
+          if (!requested && Math.abs(vid.currentTime - target) > 0.008) {
+            requested = true;
+            try {
+              vid.currentTime = target;
+            } catch {
+              finish();
+            }
+          } else if (vid.readyState >= 2) {
+            finish();
+          }
+        };
+        const timeout = window.setTimeout(finish, 1_200);
+        for (const event of events) vid.addEventListener(event, advance);
+        vid.addEventListener('error', finish, { once: true });
+        advance();
+      });
+      const seekPromises: Promise<void>[] = [];
+      const queuedVideos = new Set<HTMLVideoElement>();
+      const queueFrame = (vid: HTMLVideoElement | undefined, expectedSec: number) => {
+        if (!vid || queuedVideos.has(vid)) return;
+        queuedVideos.add(vid);
+        seekPromises.push(seekFrame(vid, expectedSec));
+      };
+      for (const clip of st.clips) {
+        if (clip.kind !== 'video' || clip.disabled) continue;
+        if (targetMs < clip.timelineStartMs || targetMs >= clip.timelineStartMs + clip.durationMs) continue;
+        const localMs = Math.max(0, targetMs - clip.timelineStartMs);
+        const curveTimeMs = clip.speedCurve && clip.speedCurve !== 'none' && clip.durationMs > 0
+          ? mapTimelineToSourceProgress(localMs / clip.durationMs, clip.speedCurve) * clip.durationMs
+          : localMs;
+        const expectedSec = Math.max(0, (clip.sourceStartMs + curveTimeMs * clip.speed) / 1000);
+        queueFrame(clipVideoMapRef.current.get(clip.id), expectedSec);
+        queueFrame(beforeVideoPoolRef.current.get(clip.id), expectedSec);
+      }
+      if (seekPromises.length > 0) {
+        await Promise.all(seekPromises);
+      }
+
+      // Synchronously paint the exact target frame onto the Cinema Monitor canvas
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        renderCompositeFrame({
+          ctx,
+          width: canvas.width,
+          height: canvas.height,
+          bgColor: st.bgColor,
+          timeMs: targetMs,
+          tracks: st.tracks,
+          clips: st.clips,
+          selectedClipId: null,
+          showSafeZones: false,
+          showGrid: false,
+          beforeAfterEnabled: st.beforeAfterEnabled,
+          beforeAfterPos: st.beforeAfterPos,
+          aspectRatio: st.aspectRatio,
+          snapCrosshair: { x: false, y: false },
+          videoElements: clipVideoMapRef.current,
+          frameCache: frameCacheRef.current,
+          beforeVideoElements: beforeVideoPoolRef.current,
+          beforeFrameCache: beforeFrameCacheRef.current,
+          imageElements: imagePoolRef.current,
+          allowCacheUpdate: true,
+          hoverPreview: null,
+          hoverMediaEl: null,
+          nowMs: performance.now(),
+        });
+      }
+
+      // Check if canvas pixels are non-blank (detects hidden/minimized GPU surface occlusion)
+      let isBlank = false;
+      try {
+        if (ctx) {
+          const sample = ctx.getImageData(
+            Math.floor(canvas.width * 0.25),
+            Math.floor(canvas.height * 0.25),
+            Math.max(4, Math.floor(canvas.width * 0.5)),
+            4
+          ).data;
+          let maxLum = 0;
+          for (let i = 0; i < sample.length; i += 16) {
+            const lum = sample[i] + sample[i + 1] + sample[i + 2];
+            if (lum > maxLum) maxLum = lum;
+          }
+          isBlank = maxLum < 18 && st.clips.some((c) => c.kind === 'video' && !c.disabled && targetMs >= c.timelineStartMs && targetMs < c.timelineStartMs + c.durationMs);
+        }
+      } catch {
+        // ignore readback errors
+      }
+
       try {
         custom.detail?.resolve({
           dataUrl: canvas.toDataURL('image/png'),
           width: canvas.width,
           height: canvas.height,
+          blank: isBlank,
         });
       } catch {
         custom.detail?.resolve(null);

@@ -73,6 +73,9 @@ function measureTrackedText(ctx: CanvasRenderingContext2D, text: string, trackin
   return w;
 }
 
+let activeTitleStroke: { width: number; color: string } | null = null;
+let activeTitleGradient: { primary: string; grad: CanvasGradient } | null = null;
+
 function drawTrackedText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -87,6 +90,28 @@ function drawTrackedText(
   let curX = align === 'center' ? x - totalW / 2 : align === 'right' ? x - totalW : x;
   const prevAlign = ctx.textAlign;
   ctx.textAlign = 'left';
+  const drawStrokePass = mode === 'fill' && activeTitleStroke && activeTitleStroke.width > 0.2;
+  if (drawStrokePass && activeTitleStroke) {
+    ctx.save();
+    ctx.lineWidth = activeTitleStroke.width * 2;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = activeTitleStroke.color;
+    if (Math.abs(trackingPx) < 0.05) {
+      ctx.strokeText(text, curX, y);
+    } else {
+      let sx = curX;
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        ctx.strokeText(ch, sx, y);
+        sx += ctx.measureText(ch).width + trackingPx;
+      }
+    }
+    ctx.restore();
+  }
+  const prevFill = ctx.fillStyle;
+  if (mode === 'fill' && activeTitleGradient && typeof prevFill === 'string' && prevFill.toLowerCase() === activeTitleGradient.primary.toLowerCase()) {
+    ctx.fillStyle = activeTitleGradient.grad;
+  }
   if (Math.abs(trackingPx) < 0.05) {
     if (mode === 'stroke') ctx.strokeText(text, curX, y);
     else ctx.fillText(text, curX, y);
@@ -98,6 +123,7 @@ function drawTrackedText(
       curX += ctx.measureText(ch).width + trackingPx;
     }
   }
+  ctx.fillStyle = prevFill;
   ctx.textAlign = prevAlign;
   return totalW;
 }
@@ -200,8 +226,7 @@ export function drawTitleClip(
 
   // Reference scale adapts gracefully between 16:9 (1920w) and 9:16 (1080w)
   const refUnit = Math.min(canvasW, canvasH * (canvasW < canvasH ? 0.92 : 1.35)) / 1080;
-  const mainFontSize = Math.max(14, st.fontSize * refUnit * evalT.scale);
-  const subFontSize = Math.max(10, mainFontSize * 0.38);
+  let mainFontSize = Math.max(14, st.fontSize * refUnit * evalT.scale);
   const trackingEm = st.letterSpacing ?? tpl.defaults.letterSpacing;
 
   const mainText = (st.uppercase ? st.text.toUpperCase() : st.text).trim();
@@ -210,12 +235,29 @@ export function drawTitleClip(
 
   ensureCustomFontLoaded(st.fontFamily, st.fontFilePath);
 
+  const weightMain = st.bold ? 800 : 400;
+  const maxTextW = canvasW * 0.84;
+
+  // P1 Universal Auto-Fit / Overflow Protection: scale down long headlines so letters never clip off mask edges
+  if (st.autoFit !== false && mainText.length > 0 && tpl.engine !== 'credits_roll') {
+    const longestLine = mainText.split('\n').reduce((a, b) => (b.length > a.length ? b : a), '');
+    ctx.save();
+    ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
+    const natW = measureTrackedText(ctx, longestLine, trackingEm * mainFontSize);
+    ctx.restore();
+    if (natW > maxTextW && natW > 1) {
+      const clampFactor = Math.max(0.36, maxTextW / natW);
+      mainFontSize = Math.max(12, mainFontSize * clampFactor);
+    }
+  }
+  const subFontSize = Math.max(10, mainFontSize * 0.38);
+
+  // P1 1:1 Preview <-> Export Parity: honor BOTH st.yPos AND transform.y (evalT.y)
   const cx = canvasW * (0.5 + evalT.x * 0.5);
-  const cy = canvasH * st.yPos;
+  const cy = canvasH * Math.max(0.04, Math.min(0.96, st.yPos + evalT.y * 0.5));
   const primaryCol = st.color || '#FFFFFF';
   const accentCol = st.accentColor || '#F28C28';
   const bgCol = st.bgColor || 'transparent';
-  const weightMain = st.bold ? 800 : 400;
   const align = st.align || tpl.defaults.align;
 
   // Approximate bounding box in local coords (centered around 0,0 before final offset)
@@ -238,14 +280,81 @@ export function drawTitleClip(
     ctx.scale(extraAnim.scaleMul, extraAnim.scaleMul);
   }
 
-  ctx.textBaseline = 'middle';
-  const maxTextW = canvasW * 0.84;
+  // P1 3x3 Anchor Override: center/right-anchor left-aligned lower-third styles cleanly with 1 click
+  const isLeftAnchoredLowerThird = tpl.category === 'lower_third';
+  let lowerThirdShiftX = 0;
+  if (
+    isLeftAnchoredLowerThird &&
+    (st.anchorX === 'center' ||
+      st.anchorX === 'right' ||
+      (st.anchorX === undefined && Math.abs(evalT.x) < 0.15 && align === 'center'))
+  ) {
+    ctx.save();
+    ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
+    const estMainW = measureTrackedText(ctx, mainText.split('\n')[0] || '', trackingEm * mainFontSize);
+    ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+    const estSubW = subRendered ? measureTrackedText(ctx, subRendered, 0.06 * subFontSize) : 0;
+    ctx.restore();
+    const estCardW = Math.min(canvasW * 0.86, Math.max(estMainW, estSubW) + mainFontSize * 2.2);
+    lowerThirdShiftX = st.anchorX === 'right' ? -estCardW : -estCardW / 2;
+    ctx.translate(lowerThirdShiftX, 0);
+  }
 
-  // Helper to apply subtle crisp cinema drop shadow
+  // Optional Gradient Headline Fill (primary -> accent) applied automatically via drawTrackedText
+  if (st.gradientText) {
+    const grad = ctx.createLinearGradient(-canvasW * 0.28, 0, canvasW * 0.28, 0);
+    grad.addColorStop(0, primaryCol);
+    grad.addColorStop(1, accentCol);
+    activeTitleGradient = { primary: primaryCol, grad };
+  } else {
+    activeTitleGradient = null;
+  }
+
+  ctx.textBaseline = 'middle';
+
+  // P1 Universal Backdrop Pill / Frosted Glass Card behind any template
+  if (st.backdropEnabled) {
+    ctx.save();
+    ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
+    const lines = mainText.split('\n');
+    const maxLineW = lines.reduce(
+      (m, ln) => Math.max(m, measureTrackedText(ctx, ln, trackingEm * mainFontSize)),
+      mainFontSize * 2
+    );
+    ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+    const subLineW = subRendered ? measureTrackedText(ctx, subRendered, 0.08 * subFontSize) : 0;
+    const pad = (st.backdropPadding ?? 20) * refUnit;
+    const rad = (st.backdropRadius ?? 18) * refUnit;
+    const lineHMult = st.lineHeight ?? 1.25;
+    const cardW = Math.min(canvasW * 0.92, Math.max(maxLineW, subLineW) + pad * 2.6);
+    const cardH =
+      Math.max(mainFontSize * 1.6, lines.length * mainFontSize * lineHMult + (subRendered ? subFontSize * 1.8 : 0)) +
+      pad * 1.5;
+    const bx = isLeftAnchoredLowerThird && st.anchorX === 'left' ? -pad * 0.4 : -cardW / 2;
+    ctx.globalAlpha *= phase.visAlpha;
+    ctx.fillStyle = hexToRgba(st.backdropColor || '#0C0D0F', st.backdropOpacity ?? 0.68);
+    roundRectPath(ctx, bx, -cardH / 2, cardW, cardH, rad);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = Math.max(1, 1.2 * refUnit);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Helper to apply configurable cinema drop shadow
   const applyShadow = (blur = mainFontSize * 0.22, alpha = 0.65) => {
-    ctx.shadowColor = `rgba(0,0,0,${alpha})`;
-    ctx.shadowBlur = blur;
-    ctx.shadowOffsetY = mainFontSize * 0.05;
+    const effBlur = st.shadowBlur !== undefined ? st.shadowBlur * refUnit : blur;
+    const effAlpha = st.shadowOpacity !== undefined ? st.shadowOpacity : alpha;
+    const effOffY = st.shadowOffsetY !== undefined ? st.shadowOffsetY * refUnit : mainFontSize * 0.05;
+    if (effAlpha <= 0.01 && effBlur <= 0.01) {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
+      return;
+    }
+    ctx.shadowColor = hexToRgba(st.shadowColor || '#000000', effAlpha);
+    ctx.shadowBlur = effBlur;
+    ctx.shadowOffsetY = effOffY;
   };
   const clearShadow = () => {
     ctx.shadowColor = 'transparent';
@@ -253,6 +362,12 @@ export function drawTitleClip(
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
   };
+
+  const userStrokeW = (st.strokeWidth ?? 0) * refUnit;
+  const userStrokeCol = st.strokeColor || '#0C0D0F';
+  activeTitleStroke = userStrokeW > 0.2 ? { width: userStrokeW, color: userStrokeCol } : null;
+
+  try {
 
   // Switch across all 57 bespoke motion engines powering the 100 native title templates!
   switch (tpl.engine) {
@@ -2843,11 +2958,15 @@ export function drawTitleClip(
       break;
     }
   }
+  } finally {
+    activeTitleStroke = null;
+    activeTitleGradient = null;
+  }
 
   ctx.restore();
 
   return {
-    cx: Math.max(0.05, Math.min(0.95, (cx + boxOffsetX) / canvasW)),
+    cx: Math.max(0.05, Math.min(0.95, (cx + boxOffsetX + lowerThirdShiftX) / canvasW)),
     cy: Math.max(0.05, Math.min(0.95, cy / canvasH)),
     w: Math.max(0.12, Math.min(0.94, (boxW + 16) / canvasW)),
     h: Math.max(0.07, Math.min(0.82, (boxH + 16) / canvasH)),

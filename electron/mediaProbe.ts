@@ -237,7 +237,9 @@ function needsPreviewProxy(
   codec: string,
   pixFmt: string,
   width: number,
-  height: number
+  height: number,
+  fps = 30,
+  autoProxy4k = true
 ): boolean {
   const ext = path.extname(filePath).toLowerCase();
   const c = codec.toLowerCase();
@@ -248,7 +250,7 @@ function needsPreviewProxy(
   if (ext === '.webm' && ['vp8', 'vp9'].includes(c)) return false;
   if (!['h264', 'vp8', 'vp9', 'av1'].includes(c)) return true;
   if (pf && !['yuv420p', 'yuvj420p', 'nv12', 'yuva420p'].includes(pf)) return true;
-  if (Math.max(width, height) > 2560) return true;
+  if (autoProxy4k && (Math.max(width, height) >= 2560 || fps >= 90)) return true;
   return false;
 }
 
@@ -261,14 +263,15 @@ function createSemaphore(maxConcurrent: number) {
   return async <T>(fn: () => Promise<T>): Promise<T> => {
     if (active >= maxConcurrent) {
       await new Promise<void>((resolve) => queue.push(resolve));
+    } else {
+      active += 1;
     }
-    active += 1;
     try {
       return await fn();
     } finally {
-      active -= 1;
       const next = queue.shift();
       if (next) next();
+      else active -= 1;
     }
   };
 }
@@ -276,22 +279,70 @@ function createSemaphore(maxConcurrent: number) {
 const probeSemaphore = createSemaphore(3);
 const proxySemaphore = createSemaphore(1);
 
+async function hasSparsePreviewKeyframes(filePath: string, startSec: number): Promise<boolean> {
+  const { stdout } = await probeSemaphore(() => execFileAsync(
+    resolveFfprobePath(),
+    [
+      '-v', 'error', '-select_streams', 'v:0', '-read_intervals', `${startSec}%+8`,
+      '-show_streams', '-show_packets', '-show_entries',
+      'stream=codec_name,color_transfer:packet=pts_time,flags', '-of', 'json', filePath,
+    ],
+    { timeout: 10_000 }
+  ));
+  const { streams = [], packets = [] } = JSON.parse(stdout) as {
+    streams?: Array<{ codec_name?: string; color_transfer?: string }>;
+    packets?: Array<{ pts_time?: string; flags?: string }>;
+  };
+  const stream = streams[0];
+  if (stream?.codec_name !== 'h264' || ['smpte2084', 'arib-std-b67'].includes(stream.color_transfer ?? '')) {
+    return false;
+  }
+  const samples = packets
+    .map((packet) => ({ time: Number(packet.pts_time), key: packet.flags?.startsWith('K') }))
+    .filter((packet) => Number.isFinite(packet.time))
+    .sort((a, b) => a.time - b.time);
+  if (samples.length === 0) return false;
+
+  let lastKeyTime = samples[0].time;
+  for (const packet of samples) {
+    if (packet.time - lastKeyTime > 2) return true;
+    if (packet.key) lastKeyTime = packet.time;
+  }
+  return false;
+}
+
+export async function prepareTimelinePreviewProxy(filePath: string, sourceStartMs: number) {
+  const resolved = path.resolve(filePath);
+  const sourceSec = Number.isFinite(sourceStartMs) ? Math.max(0, sourceStartMs / 1000) : 0;
+  if (!['.mp4', '.m4v'].includes(path.extname(resolved).toLowerCase())) return null;
+  if (
+    await hasSparsePreviewKeyframes(resolved, 0) ||
+    (sourceSec >= 6 && await hasSparsePreviewKeyframes(resolved, sourceSec))
+  ) {
+    return createPreviewProxy(resolved);
+  }
+  return null;
+}
+
 export async function createPreviewProxy(
-  filePath: string
+  filePath: string,
+  options?: { isHdr?: boolean; colorTransfer?: string }
 ): Promise<{ previewUrl: string; proxyPath: string }> {
   const resolved = path.resolve(filePath);
   // Never transcode .webm files into opaque H.264 .mp4 proxies — preserves alpha transparency on stickers!
   if (path.extname(resolved).toLowerCase() === '.webm') {
     return { previewUrl: buildMediaUrl(resolved), proxyPath: resolved };
   }
-  const existing = activeProxyPromises.get(resolved);
+  const transfer = options?.isHdr ? options.colorTransfer || 'smpte2084' : 'sdr';
+  const jobKey = `${resolved}|${transfer}`;
+  const existing = activeProxyPromises.get(jobKey);
   if (existing) return existing;
 
   const task = proxySemaphore(async () => {
     const stat = fs.statSync(resolved);
     const hash = crypto
       .createHash('sha1')
-      .update(`${resolved}|${stat.size}|${stat.mtimeMs}`)
+      .update(`short-gop-v1|${jobKey}|${stat.size}|${stat.mtimeMs}`)
       .digest('hex')
       .slice(0, 14);
     const proxyDir = path.join(os.tmpdir(), 'shutdacut-proxies');
@@ -304,29 +355,33 @@ export async function createPreviewProxy(
 
     const ffmpeg = resolveFfmpegPath();
     const caps = await detectCapabilities();
-    const tmpOut = `${proxyPath}.tmp.mp4`;
+    const tmpOut = `${proxyPath}.${crypto.randomUUID()}.tmp.mp4`;
 
-    // Scale long edge to max 960px (even dims) and force H.264 yuv420p + faststart for instant Chromium decode
+    // Scale long edge to max 960px (even dims) and force Rec.709 SDR yuv420p + faststart for instant Chromium decode.
+    // Automatically tone-maps HDR10 (PQ/smpte2084) / HLG (arib-std-b67) / Dolby Vision clips via zscale + Hable tonemap!
+    const tin = options?.colorTransfer === 'arib-std-b67' ? 'arib-std-b67' : 'smpte2084';
+    const hdrTonemapPrefix = options?.isHdr
+      ? `zscale=tin=${tin}:pin=bt2020:min=bt2020nc:t=linear:npl=100:p=bt709:m=gbr,format=gbrpf32le,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,`
+      : '';
     const scaleFilter =
-      "scale='if(gte(iw,ih),min(960,iw),-2)':'if(gte(iw,ih),-2,min(960,ih))',scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p";
+      `${hdrTonemapPrefix}scale='if(gte(iw,ih),min(960,iw),-2)':'if(gte(iw,ih),-2,min(960,ih))',scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`;
 
     const runTranscode = async (mode: 'cuda' | 'nvenc' | 'cpu') => {
+      const effectiveMode = options?.isHdr && mode === 'cuda' ? 'nvenc' : mode;
       const inputArgs =
-        mode === 'cuda'
+        effectiveMode === 'cuda'
           ? ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-extra_hw_frames', '8', '-i', resolved]
-          : mode === 'nvenc'
-            ? ['-hwaccel', 'cuda', '-i', resolved]
+          : effectiveMode === 'nvenc'
+            ? ['-i', resolved]
             : ['-i', resolved];
       const vfArg =
-        mode === 'cuda'
+        effectiveMode === 'cuda'
           ? "scale_cuda=w='if(gte(iw,ih),min(960,iw),-2)':h='if(gte(iw,ih),-2,min(960,ih))':force_divisible_by=2:interp_algo=bilinear"
           : scaleFilter;
       const videoArgs =
-        mode === 'cuda'
+        effectiveMode === 'cuda' || effectiveMode === 'nvenc'
           ? ['-c:v', 'h264_nvenc', '-preset', 'p2', '-rc', 'vbr', '-cq', '25', '-b:v', '0', '-surfaces', '32']
-          : mode === 'nvenc'
-            ? ['-c:v', 'h264_nvenc', '-preset', 'p2', '-rc', 'vbr', '-cq', '25', '-b:v', '0', '-surfaces', '32']
-            : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24'];
+          : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '24'];
 
       await execFileAsync(
         ffmpeg,
@@ -344,7 +399,11 @@ export async function createPreviewProxy(
           vfArg,
           ...videoArgs,
           '-g',
-          '30',
+          '24',
+          '-bf',
+          '0',
+          '-force_key_frames',
+          'expr:gte(t,n_forced*1)',
           '-c:a',
           'aac',
           '-b:a',
@@ -374,19 +433,17 @@ export async function createPreviewProxy(
         await runTranscode('cpu');
       }
 
-      if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 0) {
-        fs.renameSync(tmpOut, proxyPath);
-      }
+      fs.renameSync(tmpOut, proxyPath);
       return { previewUrl: buildMediaUrl(proxyPath), proxyPath };
     } catch (err) {
       fs.rmSync(tmpOut, { force: true });
       throw err;
-    } finally {
-      activeProxyPromises.delete(resolved);
     }
+  }).finally(() => {
+    activeProxyPromises.delete(jobKey);
   });
 
-  activeProxyPromises.set(resolved, task);
+  activeProxyPromises.set(jobKey, task);
   return task;
 }
 
@@ -597,7 +654,7 @@ export async function detectSilenceWithFfmpeg(
 
 export async function probeMediaFile(
   filePath: string,
-  options?: { lightweight?: boolean }
+  options?: { lightweight?: boolean; autoProxy4k?: boolean }
 ): Promise<MediaAsset> {
   return probeSemaphore(async () => {
     const resolved = path.resolve(filePath);
@@ -610,6 +667,8 @@ export async function probeMediaFile(
         codec_type?: string;
         codec_name?: string;
         pix_fmt?: string;
+        color_transfer?: string;
+        color_primaries?: string;
         width?: number;
         height?: number;
         avg_frame_rate?: string;
@@ -645,16 +704,29 @@ export async function probeMediaFile(
     const height = vStream?.height ?? (kind === 'image' ? 1920 : 0);
     const codec = vStream?.codec_name || aStream?.codec_name || path.extname(resolved).replace('.', '');
     const pixFmt = vStream?.pix_fmt || '';
+    const colorTransfer = (vStream?.color_transfer || '').toLowerCase();
+    const colorPrimaries = (vStream?.color_primaries || '').toLowerCase();
+    const isHdr =
+      kind === 'video' &&
+      (colorTransfer === 'smpte2084' ||
+        colorTransfer === 'arib-std-b67' ||
+        (colorPrimaries === 'bt2020' && colorTransfer !== 'bt709'));
+
+    const fps = parseFrameRate(vStream?.avg_frame_rate || vStream?.r_frame_rate);
+    const autoProxy4k = options?.autoProxy4k !== false;
 
     // In lightweight bulk-import mode (>12 files), extract only 1 fast thumbnail and defer
     // filmstrips, waveforms & preview proxies until a clip is actually placed on the timeline.
-    const shouldProxy = !lightweight && kind === 'video' && needsPreviewProxy(resolved, codec, pixFmt, width, height);
+    const shouldProxy =
+      !lightweight &&
+      kind === 'video' &&
+      (isHdr || needsPreviewProxy(resolved, codec, pixFmt, width, height, fps, autoProxy4k));
 
     const [thumbnailDataUrl, filmstripDataUrls, waveformPeaks, proxyResult] = await Promise.all([
       extractThumbnailDataUrl(resolved, kind, durationMs / 1000),
       lightweight ? Promise.resolve([]) : extractFilmstripDataUrls(resolved, kind, durationMs / 1000, 6),
       lightweight || !aStream ? Promise.resolve([]) : extractWaveformPeaks(resolved, 160),
-      shouldProxy ? createPreviewProxy(resolved).catch(() => null) : Promise.resolve(null),
+      shouldProxy ? createPreviewProxy(resolved, { isHdr, colorTransfer }).catch(() => null) : Promise.resolve(null),
     ]);
 
     const mediaUrl = buildMediaUrl(resolved);
@@ -674,6 +746,8 @@ export async function probeMediaFile(
       hasAudio: Boolean(aStream),
       codec,
       pixFmt,
+      isHdr,
+      colorTransfer: colorTransfer || undefined,
       sizeBytes: stat.size,
       thumbnailDataUrl: thumbnailDataUrl || filmstripDataUrls[0] || null,
       filmstripDataUrls: filmstripDataUrls.length > 0 ? filmstripDataUrls : thumbnailDataUrl ? [thumbnailDataUrl] : [],

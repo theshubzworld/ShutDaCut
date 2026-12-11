@@ -140,19 +140,19 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
       pushToast('Groq Whisper runs inside the Electron desktop app', 'info');
       return;
     }
-    if (!groqKey.trim()) {
-      setShowKeyInput(true);
-      pushToast('Paste your free Groq API key (console.groq.com/keys)', 'info');
-      return;
-    }
-
     setTranscribing(true);
-    setGroqStatus('Extracting audio & transcribing…');
+    setGroqStatus(
+      groqKey.trim()
+        ? 'Extracting audio & transcribing (Groq + offline fallback)…'
+        : 'Extracting audio & running offline local Whisper…'
+    );
     try {
-      await window.shutdacut.saveGroqKey(groqKey.trim());
+      if (groqKey.trim()) {
+        await window.shutdacut.saveGroqKey(groqKey.trim());
+      }
       const res = await window.shutdacut.transcribeGroq({
         filePath: asset.filePath,
-        apiKey: groqKey.trim(),
+        apiKey: groqKey.trim() || undefined,
         model: groqModel,
         mode: groqMode,
         language: groqLanguage,

@@ -18,6 +18,7 @@ interface PendingRpc {
 }
 
 let server: http.Server | null = null;
+let startingBridge: Promise<void> | null = null;
 let activePort = DEFAULT_MCP_PORT;
 let activeToken = '';
 let mcpEnabled = true;
@@ -73,28 +74,49 @@ function saveMcpEnabledPref(enabled: boolean): void {
   }
 }
 
-function writeBridgeFile(): void {
+function writeBridgeFile(port: number, token: string): void {
+  const bridgePath = getBridgeInfoPath();
+  const temporaryPath = `${bridgePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  const payload = {
+    host: '127.0.0.1',
+    port,
+    token,
+    pid: process.pid,
+    version: app.getVersion(),
+    startedAt: Date.now(),
+  };
   try {
-    const payload = {
-      host: '127.0.0.1',
-      port: activePort,
-      token: activeToken,
-      pid: process.pid,
-      version: app.getVersion(),
-      startedAt: Date.now(),
-    };
-    fs.writeFileSync(getBridgeInfoPath(), JSON.stringify(payload, null, 2), 'utf8');
-  } catch {
-    // ignore
+    fs.writeFileSync(temporaryPath, JSON.stringify(payload, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(temporaryPath, bridgePath);
+  } catch (error) {
+    try {
+      fs.rmSync(temporaryPath, { force: true });
+    } catch {
+      // Preserve the publication error.
+    }
+    throw error;
   }
 }
 
-function removeBridgeFile(): void {
+function ownsBridgeFile(bridgePath: string, token: string): boolean {
+  if (!token) return false;
   try {
-    const p = getBridgeInfoPath();
-    if (fs.existsSync(p)) fs.unlinkSync(p);
+    const info = JSON.parse(fs.readFileSync(bridgePath, 'utf8'));
+    return info?.pid === process.pid && info?.token === token;
   } catch {
-    // ignore
+    return false;
+  }
+}
+
+function removeBridgeFile(token: string): void {
+  try {
+    const bridgePath = getBridgeInfoPath();
+    if (ownsBridgeFile(bridgePath, token)) fs.unlinkSync(bridgePath);
+  } catch {
+    // The descriptor may already have been removed.
   }
 }
 
@@ -243,13 +265,23 @@ function listenOnPort(srv: http.Server, port: number): Promise<number> {
   });
 }
 
-export async function startMcpBridge(): Promise<void> {
-  if (server) return;
-  activeToken = crypto.randomBytes(32).toString('hex');
+export function startMcpBridge(): Promise<void> {
+  if (server) return Promise.resolve();
+  if (startingBridge) return startingBridge;
 
+  const token = crypto.randomBytes(32).toString('hex');
+  activeToken = token;
+  const startup = openMcpBridge(token).finally(() => {
+    if (startingBridge === startup) startingBridge = null;
+  });
+  startingBridge = startup;
+  return startup;
+}
+
+async function openMcpBridge(token: string): Promise<void> {
   const srv = http.createServer(async (req, res) => {
     try {
-      if (!isAuthorized(req)) {
+      if (token !== activeToken || !isAuthorized(req)) {
         sendJson(res, 401, { ok: false, error: 'Unauthorized MCP bridge token' });
         return;
       }
@@ -290,15 +322,34 @@ export async function startMcpBridge(): Promise<void> {
   });
 
   try {
-    activePort = await listenOnPort(srv, DEFAULT_MCP_PORT);
-  } catch {
-    activePort = await listenOnPort(srv, 0);
+    let port: number;
+    try {
+      port = await listenOnPort(srv, DEFAULT_MCP_PORT);
+    } catch (error) {
+      if (token !== activeToken) return;
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      port = await listenOnPort(srv, 0);
+    }
+    if (token !== activeToken) {
+      srv.close();
+      return;
+    }
+
+    writeBridgeFile(port, token);
+    activePort = port;
+    server = srv;
+  } catch (error) {
+    if (srv.listening) srv.close();
+    if (token !== activeToken) return;
+    activeToken = '';
+    throw error;
   }
-  server = srv;
-  writeBridgeFile();
 }
 
 export function stopMcpBridge(): void {
+  const token = activeToken;
+  activeToken = '';
+  startingBridge = null;
   for (const [id, pending] of pendingMap.entries()) {
     clearTimeout(pending.timer);
     pending.resolve({ reqId: id, ok: false, error: 'ShutDaCut MCP bridge stopped' });
@@ -312,17 +363,18 @@ export function stopMcpBridge(): void {
     }
     server = null;
   }
-  removeBridgeFile();
+  removeBridgeFile(token);
 }
 
 export function getMcpBridgeStatus(): McpBridgeStatus {
   const scriptPath = resolveMcpScriptPath();
+  const bridgeFilePath = getBridgeInfoPath();
   return {
     enabled: mcpEnabled,
-    running: Boolean(server),
+    running: Boolean(server && ownsBridgeFile(bridgeFilePath, activeToken)),
     port: activePort,
     host: '127.0.0.1',
-    bridgeFilePath: getBridgeInfoPath(),
+    bridgeFilePath,
     mcpScriptPath: scriptPath,
     nodeCommand: 'node',
     electronCommand: process.execPath,

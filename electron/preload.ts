@@ -14,12 +14,21 @@ import type {
 const api: ShutDaCutBridge = {
   getCapabilities: () => ipcRenderer.invoke('sdc:capabilities'),
   pickMediaFiles: () => ipcRenderer.invoke('sdc:pick-media'),
-  probeMediaFile: (filePath: string, options?: { lightweight?: boolean }) =>
+  probeMediaFile: (filePath: string, options?: { lightweight?: boolean; autoProxy4k?: boolean }) =>
     ipcRenderer.invoke('sdc:probe-media', filePath, options),
-  createPreviewProxy: (filePath: string) => ipcRenderer.invoke('sdc:create-proxy', filePath),
+  createPreviewProxy: (filePath: string, options?: { isHdr?: boolean; colorTransfer?: string }) =>
+    ipcRenderer.invoke('sdc:create-proxy', filePath, options),
+  prepareTimelinePreviewProxy: (filePath, sourceStartMs) =>
+    ipcRenderer.invoke('sdc:prepare-timeline-proxy', filePath, sourceStartMs),
+  checkMissingMedia: (filePaths: string[]) => ipcRenderer.invoke('sdc:check-missing-media', filePaths),
+  pickRelinkFile: (missingFilePath: string) => ipcRenderer.invoke('sdc:pick-relink-file', missingFilePath),
+  scanFolderForMissing: (missingFilePaths: string[]) =>
+    ipcRenderer.invoke('sdc:scan-folder-relink', missingFilePaths),
   detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
   syncAudioClips: (req) => ipcRenderer.invoke('sdc:sync-audio-clips', req),
   detectBeats: (req) => ipcRenderer.invoke('sdc:detect-beats', req),
+  splitAudioStems: (req) => ipcRenderer.invoke('sdc:split-audio-stems', req),
+  generateImpactSfx: (sfxId) => ipcRenderer.invoke('sdc:generate-impact-sfx', sfxId),
   stabilizeVideoClip: (req) => ipcRenderer.invoke('sdc:stabilize-video', req),
   transcribeGroq: (req) => ipcRenderer.invoke('sdc:transcribe-groq', req),
   translateCaptionsGroq: (req) => ipcRenderer.invoke('sdc:translate-groq', req),
@@ -50,6 +59,9 @@ const api: ShutDaCutBridge = {
   },
   generateSampleMedia: () => ipcRenderer.invoke('sdc:generate-samples'),
   pickExportPath: (defaultFileName: string) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName),
+  pickExportFolder: () => ipcRenderer.invoke('sdc:pick-export-folder'),
+  probeExportSize: (project: ProjectPayload, config: ExportConfig) =>
+    ipcRenderer.invoke('sdc:probe-export-size', project, config),
   startExport: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:start-export', project, config),
   cancelExport: () => ipcRenderer.invoke('sdc:cancel-export'),
@@ -89,6 +101,8 @@ const api: ShutDaCutBridge = {
   clearAutosave: () => ipcRenderer.invoke('sdc:autosave-clear'),
   saveSnapshotDirect: (dataUrl: string, fileName?: string) =>
     ipcRenderer.invoke('sdc:save-snapshot-direct', dataUrl, fileName),
+  renderFrameFallbackFfmpeg: (req: { filePath: string; timeSec: number; width: number; height: number }) =>
+    ipcRenderer.invoke('sdc:render-frame-fallback', req),
   saveProjectDirect: (json: string, projectName: string, explicitPath?: string) =>
     ipcRenderer.invoke('sdc:save-project-direct', json, projectName, explicitPath),
   getMcpStatus: () => ipcRenderer.invoke('sdc:mcp-status'),

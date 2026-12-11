@@ -13,7 +13,9 @@ import {
   DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR,
   DEFAULT_MASK,
+  DEFAULT_MASTER_AUDIO,
   DEFAULT_TRANSFORM,
+  TRACK_COLOR_PALETTE,
   type AspectRatioId,
   type BlendModeId,
   type CaptionPresetId,
@@ -32,6 +34,7 @@ import {
   type KeyframeEasing,
   type KeyframePoint,
   type KeyframeProperty,
+  type MasterAudioConfig,
   type MediaAsset,
   type PasteAttributesOptions,
   type ProjectPayload,
@@ -41,6 +44,7 @@ import {
   type TimelineMarker,
   type TimelineTool,
   type Track,
+  type TrackRole,
   type TrackType,
   type TranscriptWord,
   type TitleTemplateId,
@@ -102,24 +106,75 @@ function hasOverlapOnTrack(
   return false;
 }
 
-function createNextTrackOfType(tracks: Track[], type: TrackType): { track: Track; tracks: Track[] } {
-  const prefix = type === 'video' ? 'V' : type === 'text' ? 'T' : 'A';
-  const sameType = tracks.filter((t) => t.type === type);
-  const maxNum = sameType.reduce((acc, t) => {
+function createNextTrackOfType(
+  tracks: Track[],
+  type: TrackType,
+  role?: TrackRole,
+  customName?: string
+): { track: Track; tracks: Track[] } {
+  const effectiveRole: TrackRole =
+    role || (type === 'video' ? 'video' : type === 'text' ? 'text' : 'music');
+
+  const prefix =
+    type === 'video'
+      ? 'V'
+      : type === 'text'
+        ? 'T'
+        : effectiveRole === 'sfx'
+          ? 'SFX'
+          : effectiveRole === 'music'
+            ? 'M'
+            : 'A';
+
+  const matching =
+    type === 'audio' && (effectiveRole === 'sfx' || effectiveRole === 'music')
+      ? tracks.filter((t) => t.type === 'audio' && (t.role === effectiveRole || t.shortLabel.startsWith(prefix)))
+      : tracks.filter((t) => t.type === type);
+
+  const maxNum = matching.reduce((acc, t) => {
     const m = t.shortLabel.match(/\d+$/);
     const n = m ? parseInt(m[0], 10) : 0;
     return Math.max(acc, Number.isFinite(n) ? n : 0);
-  }, sameType.length);
+  }, matching.length);
   const nextNum = maxNum + 1;
+
+  const defaultColor =
+    type === 'video'
+      ? '#38BDF8'
+      : type === 'text'
+        ? '#F28C28'
+        : effectiveRole === 'sfx'
+          ? '#A855F7'
+          : effectiveRole === 'dialogue'
+            ? '#F43F5E'
+            : '#22C55E';
+
+  const defaultName =
+    customName?.trim() ||
+    (type === 'video'
+      ? `Video ${nextNum}`
+      : type === 'text'
+        ? `Text ${nextNum}`
+        : effectiveRole === 'sfx'
+          ? `SFX ${nextNum}`
+          : effectiveRole === 'music'
+            ? `Music ${nextNum}`
+            : `Dialogue ${nextNum}`);
 
   const track: Track = {
     id: makeId(`track-${prefix.toLowerCase()}`),
-    name: type === 'video' ? `Video ${nextNum}` : type === 'text' ? `Text ${nextNum}` : `Audio ${nextNum}`,
+    name: defaultName,
     shortLabel: `${prefix}${nextNum}`,
     type,
+    role: effectiveRole,
     muted: false,
     hidden: false,
     locked: false,
+    volume: 1,
+    pan: 0,
+    color: defaultColor,
+    autoDuck: false,
+    duckAmountDb: -10,
   };
 
   let nextTracks: Track[];
@@ -207,11 +262,11 @@ export interface CopiedClipAttributes {
 }
 
 export const INITIAL_TRACKS: Track[] = [
-  { id: 'track-v2', name: 'Overlay', shortLabel: 'V2', type: 'video', muted: false, hidden: false, locked: false },
-  { id: 'track-v1', name: 'Video', shortLabel: 'V1', type: 'video', muted: false, hidden: false, locked: false },
-  { id: 'track-t1', name: 'Captions', shortLabel: 'T1', type: 'text', muted: false, hidden: false, locked: false },
-  { id: 'track-a1', name: 'Dialogue', shortLabel: 'A1', type: 'audio', muted: false, hidden: false, locked: false },
-  { id: 'track-a2', name: 'Music', shortLabel: 'A2', type: 'audio', muted: false, hidden: false, locked: false },
+  { id: 'track-v2', name: 'Overlay', shortLabel: 'V2', type: 'video', role: 'overlay', muted: false, hidden: false, locked: false, volume: 1, pan: 0, color: '#38BDF8' },
+  { id: 'track-v1', name: 'Video', shortLabel: 'V1', type: 'video', role: 'video', muted: false, hidden: false, locked: false, volume: 1, pan: 0, color: '#38BDF8' },
+  { id: 'track-t1', name: 'Captions', shortLabel: 'T1', type: 'text', role: 'text', muted: false, hidden: false, locked: false, color: '#F28C28' },
+  { id: 'track-a1', name: 'Dialogue', shortLabel: 'A1', type: 'audio', role: 'dialogue', muted: false, hidden: false, locked: false, volume: 1, pan: 0, color: '#F43F5E', autoDuck: false },
+  { id: 'track-a2', name: 'Music', shortLabel: 'M1', type: 'audio', role: 'music', muted: false, hidden: false, locked: false, volume: 1, pan: 0, color: '#22C55E', autoDuck: false, duckAmountDb: -10 },
 ];
 
 export const CAPTION_PRESETS: Record<CaptionPresetId, Omit<ClipTextStyle, 'text'>> = {
@@ -344,6 +399,7 @@ interface EditorState {
   snapEnabled: boolean;
   rippleMode: boolean;
   syncCaptionsWithSpeed: boolean;
+  autoProxy4k: boolean;
   pxPerSec: number;
   exportModalOpen: boolean;
   isExporting: boolean;
@@ -355,6 +411,7 @@ interface EditorState {
   clips: TimelineClip[];
   markers: TimelineMarker[];
   transcriptWords: TranscriptWord[];
+  masterAudio: MasterAudioConfig;
   selectedClipId: string | null;
   selectedClipIds: string[];
 
@@ -410,6 +467,7 @@ interface EditorState {
   setSnapEnabled: (v: boolean) => void;
   setRippleMode: (v: boolean) => void;
   setSyncCaptionsWithSpeed: (v: boolean) => void;
+  setAutoProxy4k: (v: boolean) => void;
   setPxPerSec: (v: number) => void;
   setExportModalOpen: (v: boolean) => void;
   setIsExporting: (v: boolean) => void;
@@ -430,6 +488,7 @@ interface EditorState {
 
   addAssets: (assets: MediaAsset[]) => void;
   updateAssetPreviewUrl: (assetId: string, previewUrl: string) => void;
+  relinkAssetFiles: (relinkedByAssetId: Record<string, MediaAsset>) => number;
   removeAsset: (assetId: string) => void;
   addAssetToTimeline: (assetId: string, preferredTrackId?: string, atMs?: number) => void;
   addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number) => void;
@@ -443,11 +502,19 @@ interface EditorState {
   selectAllClips: () => void;
   clearSelection: () => void;
 
-  addTrack: (type: TrackType) => string;
+  addTrack: (type: TrackType, role?: TrackRole, name?: string) => string;
   removeTrack: (trackId: string) => void;
-  removeLastTrackOfType: (type: TrackType) => void;
+  removeLastTrackOfType: (type: TrackType, role?: TrackRole) => void;
+  reorderTracks: (fromIndex: number, toIndex: number) => void;
+  updateTrack: (trackId: string, patch: Partial<Track>, pushHistory?: boolean) => void;
+  cycleTrackColor: (trackId: string) => void;
+  updateMasterAudio: (patch: Partial<MasterAudioConfig>) => void;
+  setVolumeKeyframeNode: (clipId: string, timeMs: number, value: number, pushHistory?: boolean) => string;
+  moveVolumeKeyframeNode: (clipId: string, kfId: string, timeMs: number, value: number) => void;
+  deleteVolumeKeyframeNode: (clipId: string, kfId: string) => void;
+  placeStemAssetsForClip: (clipId: string, vocalsAsset: MediaAsset, instrumentalAsset: MediaAsset) => void;
   spawnTrackAndMoveClip: (clipId: string, newStartMs: number, type: TrackType, pushHistory?: boolean) => string | null;
-  toggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden' | 'locked' | 'solo') => void;
+  toggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden' | 'locked' | 'solo' | 'autoDuck') => void;
   addMarker: (label?: string, atMs?: number) => void;
   deleteMarker: (markerId: string) => void;
 
@@ -524,7 +591,11 @@ interface EditorState {
     options?: { preferMainFootage?: boolean }
   ) => void;
   setSelectedClipTransition: (type: TransitionTypeId, durationMs?: number) => void;
-  applySplitScreenLayout: (preset: SplitScreenPresetId) => void;
+  applySplitScreenLayout: (
+    preset: SplitScreenPresetId,
+    options?: { faceAwareBias?: boolean; borderWidth?: number; borderColor?: string }
+  ) => void;
+  autoCutSelectedToBeats: (everyNthBeat?: 1 | 2 | 4) => void;
   addEffectAssetToTimeline: (
     asset: MediaAsset,
     options?: { trackId?: string; blendMode?: BlendModeId; scale?: number; fit?: 'cover' | 'contain' }
@@ -713,6 +784,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   snapEnabled: true,
   rippleMode: true,
   syncCaptionsWithSpeed: true,
+  autoProxy4k: loadSavedPref<'on' | 'off'>('shutdacut-auto-proxy-4k', ['on', 'off'], 'on') === 'on',
   pxPerSec: 72,
   exportModalOpen: false,
   isExporting: false,
@@ -728,6 +800,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   clips: [],
   markers: [],
   transcriptWords: [],
+  masterAudio: { ...DEFAULT_MASTER_AUDIO },
   selectedClipId: null,
   selectedClipIds: [],
 
@@ -770,6 +843,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       clips: [],
       markers: [],
       transcriptWords: [],
+      masterAudio: { ...DEFAULT_MASTER_AUDIO },
       selectedClipId: null,
       selectedClipIds: [],
       playheadMs: 0,
@@ -926,6 +1000,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
   setRippleMode: (rippleMode) => set({ rippleMode }),
   setSyncCaptionsWithSpeed: (syncCaptionsWithSpeed) => set({ syncCaptionsWithSpeed }),
+  setAutoProxy4k: (autoProxy4k) => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('shutdacut-auto-proxy-4k', autoProxy4k ? 'on' : 'off');
+      }
+    } catch {
+      // ignore
+    }
+    set({ autoProxy4k });
+  },
   setPxPerSec: (pxPerSec) => set({ pxPerSec: Math.max(0.5, Math.min(1400, pxPerSec)) }),
   setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
   setIsExporting: (isExporting) => set({ isExporting }),
@@ -991,6 +1075,39 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => ({
       assets: s.assets.map((a) => (a.id === assetId ? { ...a, previewUrl, isProxied: true } : a)),
     })),
+
+  relinkAssetFiles: (relinkedByAssetId) => {
+    const entries = Object.entries(relinkedByAssetId);
+    if (entries.length === 0) return 0;
+    const map = new Map(entries);
+    set((s) => ({
+      assets: s.assets.map((a) => {
+        const fresh = map.get(a.id);
+        if (!fresh) return a;
+        return {
+          ...a,
+          name: fresh.name,
+          filePath: fresh.filePath,
+          mediaUrl: fresh.mediaUrl,
+          previewUrl: fresh.previewUrl,
+          isProxied: fresh.isProxied,
+          width: fresh.width || a.width,
+          height: fresh.height || a.height,
+          fps: fresh.fps || a.fps,
+          durationMs: fresh.durationMs || a.durationMs,
+          codec: fresh.codec || a.codec,
+          pixFmt: fresh.pixFmt || a.pixFmt,
+          isHdr: fresh.isHdr,
+          colorTransfer: fresh.colorTransfer,
+          sizeBytes: fresh.sizeBytes,
+          thumbnailDataUrl: fresh.thumbnailDataUrl || a.thumbnailDataUrl,
+          filmstripDataUrls: fresh.filmstripDataUrls.length > 0 ? fresh.filmstripDataUrls : a.filmstripDataUrls,
+          waveformPeaks: fresh.waveformPeaks.length > 0 ? fresh.waveformPeaks : a.waveformPeaks,
+        };
+      }),
+    }));
+    return entries.length;
+  },
 
   removeAsset: (assetId) =>
     set((s) => {
@@ -1515,11 +1632,195 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   clearSelection: () => set({ selectedClipId: null, selectedClipIds: [] }),
 
-  addTrack: (type) => {
+  addTrack: (type, role, name) => {
     const s = get();
-    const { track, tracks } = createNextTrackOfType(s.tracks, type);
+    const { track, tracks } = createNextTrackOfType(s.tracks, type, role, name);
     set({ ...pushUndoSnapshot(s), tracks });
+    s.pushToast(`Added ${track.shortLabel} (${track.name})`, 'info');
     return track.id;
+  },
+
+  reorderTracks: (fromIndex, toIndex) => {
+    const s = get();
+    if (
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= s.tracks.length ||
+      toIndex >= s.tracks.length
+    ) {
+      return;
+    }
+    const next = [...s.tracks];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    set({ ...pushUndoSnapshot(s), tracks: next });
+  },
+
+  updateTrack: (trackId, patch, pushHistory = false) => {
+    set((s) => ({
+      ...(pushHistory ? pushUndoSnapshot(s) : {}),
+      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  cycleTrackColor: (trackId) => {
+    const s = get();
+    const target = s.tracks.find((t) => t.id === trackId);
+    if (!target) return;
+    const curIdx = TRACK_COLOR_PALETTE.findIndex((c) => c.toLowerCase() === (target.color || '').toLowerCase());
+    const nextColor = TRACK_COLOR_PALETTE[(curIdx + 1) % TRACK_COLOR_PALETTE.length];
+    set({
+      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, color: nextColor } : t)),
+    });
+  },
+
+  updateMasterAudio: (patch) =>
+    set((s) => ({
+      masterAudio: { ...s.masterAudio, ...patch },
+    })),
+
+  setVolumeKeyframeNode: (clipId, timeMs, value, pushHistory = true) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return '';
+    const clampedTime = Math.max(0, Math.min(clip.durationMs, Math.round(timeMs)));
+    const clampedVal = Math.max(0, Math.min(2, Number(value.toFixed(3))));
+    const existing = clip.keyframes?.volume ? [...clip.keyframes.volume] : [];
+    // If this is the very first volume node on the clip, seed start/end anchor points if needed so curve feels natural
+    if (existing.length === 0) {
+      if (clampedTime > 60) {
+        existing.push({ id: makeId('vkf'), timeMs: 0, value: clip.volume, easing: 'easeInOut' });
+      }
+      if (clip.durationMs - clampedTime > 60) {
+        existing.push({ id: makeId('vkf'), timeMs: clip.durationMs, value: clip.volume, easing: 'easeInOut' });
+      }
+    }
+    const nearIdx = existing.findIndex((p) => Math.abs(p.timeMs - clampedTime) <= 35);
+    let nodeId = makeId('vkf');
+    if (nearIdx >= 0) {
+      nodeId = existing[nearIdx].id;
+      existing[nearIdx] = { ...existing[nearIdx], timeMs: clampedTime, value: clampedVal };
+    } else {
+      existing.push({ id: nodeId, timeMs: clampedTime, value: clampedVal, easing: 'easeInOut' });
+    }
+    existing.sort((a, b) => a.timeMs - b.timeMs);
+    set({
+      ...(pushHistory ? pushUndoSnapshot(s) : {}),
+      clips: s.clips.map((c) =>
+        c.id === clipId ? { ...c, keyframes: { ...(c.keyframes || {}), volume: existing } } : c
+      ),
+    });
+    return nodeId;
+  },
+
+  moveVolumeKeyframeNode: (clipId, kfId, timeMs, value) => {
+    set((s) => ({
+      clips: s.clips.map((c) => {
+        if (c.id !== clipId || !c.keyframes?.volume) return c;
+        const clampedTime = Math.max(0, Math.min(c.durationMs, Math.round(timeMs)));
+        const clampedVal = Math.max(0, Math.min(2, Number(value.toFixed(3))));
+        const nextVol = c.keyframes.volume
+          .map((p) => (p.id === kfId ? { ...p, timeMs: clampedTime, value: clampedVal } : p))
+          .sort((a, b) => a.timeMs - b.timeMs);
+        return { ...c, keyframes: { ...c.keyframes, volume: nextVol } };
+      }),
+    }));
+  },
+
+  deleteVolumeKeyframeNode: (clipId, kfId) => {
+    const s = get();
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (c.id !== clipId || !c.keyframes?.volume) return c;
+        const nextVol = c.keyframes.volume.filter((p) => p.id !== kfId);
+        const nextKf: ClipKeyframes = { ...c.keyframes };
+        if (nextVol.length === 0) {
+          delete nextKf.volume;
+        } else {
+          nextKf.volume = nextVol;
+        }
+        return { ...c, keyframes: Object.keys(nextKf).length > 0 ? nextKf : undefined };
+      }),
+    });
+  },
+
+  placeStemAssetsForClip: (clipId, vocalsAsset, instrumentalAsset) => {
+    const s = get();
+    const srcClip = s.clips.find((c) => c.id === clipId);
+    if (!srcClip) return;
+
+    let nextTracks = [...s.tracks];
+    // Find or create a free Vocal/Dialogue track
+    let vocalTrack = nextTracks.find(
+      (t) =>
+        t.type === 'audio' &&
+        (t.role === 'dialogue' || t.id === 'track-a1') &&
+        !t.locked &&
+        !hasOverlapOnTrack(s.clips, t.id, srcClip.timelineStartMs, srcClip.durationMs)
+    );
+    if (!vocalTrack) {
+      const created = createNextTrackOfType(nextTracks, 'audio', 'dialogue', 'Vocals');
+      vocalTrack = created.track;
+      nextTracks = created.tracks;
+    }
+    // Find or create a free Music/Instrumental track
+    let instTrack = nextTracks.find(
+      (t) =>
+        t.type === 'audio' &&
+        t.id !== vocalTrack!.id &&
+        (t.role === 'music' || t.id === 'track-a2') &&
+        !t.locked &&
+        !hasOverlapOnTrack(s.clips, t.id, srcClip.timelineStartMs, srcClip.durationMs)
+    );
+    if (!instTrack) {
+      const created = createNextTrackOfType(nextTracks, 'audio', 'music', 'Instrumental');
+      instTrack = created.track;
+      nextTracks = created.tracks;
+    }
+
+    const makeStemClip = (asset: MediaAsset, trackId: string, label: string): TimelineClip => ({
+      id: makeId('clip'),
+      trackId,
+      assetId: asset.id,
+      kind: 'audio',
+      name: `${srcClip.name} (${label})`,
+      timelineStartMs: srcClip.timelineStartMs,
+      durationMs: Math.min(srcClip.durationMs, Math.max(100, Math.round(asset.durationMs / Math.max(0.25, srcClip.speed)))),
+      sourceStartMs: Math.min(srcClip.sourceStartMs, Math.max(0, asset.durationMs - 100)),
+      sourceDurationMs: asset.durationMs,
+      speed: srcClip.speed,
+      pitchLock: srcClip.pitchLock ?? true,
+      volume: srcClip.volume,
+      muted: false,
+      fadeInMs: srcClip.fadeInMs,
+      fadeOutMs: srcClip.fadeOutMs,
+      voiceEnhance: false,
+      audioFx: { ...DEFAULT_AUDIO_FX },
+      transform: { ...DEFAULT_TRANSFORM },
+      color: { ...DEFAULT_COLOR },
+    });
+
+    const vocalClip = makeStemClip(vocalsAsset, vocalTrack.id, 'Vocals');
+    const instClip = makeStemClip(instrumentalAsset, instTrack.id, 'Instrumental');
+
+    // Mute original clip audio so stems replace it cleanly without double-playing!
+    const nextClips = [
+      ...s.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)),
+      vocalClip,
+      instClip,
+    ];
+
+    set({
+      ...pushUndoSnapshot(s),
+      assets: [...s.assets, vocalsAsset, instrumentalAsset],
+      tracks: nextTracks,
+      clips: nextClips,
+      selectedClipId: instClip.id,
+      selectedClipIds: [vocalClip.id, instClip.id],
+    });
+    s.pushToast(`Split stems onto ${vocalTrack.shortLabel} (Vocals) & ${instTrack.shortLabel} (Instrumental)`, 'success');
   },
 
   spawnTrackAndMoveClip: (clipId, newStartMs, type, pushHistory = false) => {
@@ -1566,15 +1867,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
 
-  removeLastTrackOfType: (type) => {
+  removeLastTrackOfType: (type, role) => {
     const s = get();
     const sameType = s.tracks.filter((t) => t.type === type);
     if (sameType.length <= 1) {
       s.pushToast(`Keep at least one ${type} track`, 'info');
       return;
     }
+    const matching =
+      role && type === 'audio'
+        ? sameType.filter((t) => t.role === role || t.shortLabel.toLowerCase().startsWith(role === 'sfx' ? 'sfx' : role === 'music' ? 'm' : 'a'))
+        : sameType;
+    const pool = matching.length > 0 ? matching : sameType;
     // Video & Text tracks stack top-down (topmost is newest); audio tracks stack bottom-up (bottommost is newest)
-    const candidate = type === 'audio' ? sameType[sameType.length - 1] : sameType[0];
+    const candidate = type === 'audio' ? pool[pool.length - 1] : pool[0];
     get().removeTrack(candidate.id);
     s.pushToast(`Removed track ${candidate.shortLabel}`, 'info');
   },
@@ -1621,13 +1927,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const finalTrackId = validTrack ? targetTrack.id : clip.trackId;
       let clampedStart = Math.max(0, Math.round(newStartMs));
 
-      // Prevent silent invisible overlap on the same track by snapping cleanly to neighbors
+      // Prevent silent invisible overlap on video/text tracks by snapping cleanly to neighbors.
+      // For AUDIO tracks, allow controlled overlap up to 75% of the shorter clip to enable Automatic Equal-Power Crossfades!
       const siblings = s.clips.filter((c) => c.id !== clipId && c.trackId === finalTrackId);
       for (const sib of siblings) {
         const sibEnd = sib.timelineStartMs + sib.durationMs;
         const myEnd = clampedStart + clip.durationMs;
         const overlaps = clampedStart < sibEnd && myEnd > sib.timelineStartMs;
         if (overlaps) {
+          if (clip.kind === 'audio' && sib.kind === 'audio') {
+            const ovStart = Math.max(clampedStart, sib.timelineStartMs);
+            const ovEnd = Math.min(myEnd, sibEnd);
+            const ovDur = ovEnd - ovStart;
+            const maxAllowedOv = Math.round(Math.min(clip.durationMs, sib.durationMs) * 0.75);
+            const isNested =
+              (clampedStart >= sib.timelineStartMs && myEnd <= sibEnd) ||
+              (sib.timelineStartMs >= clampedStart && sibEnd <= myEnd);
+            if (!isNested && ovDur <= maxAllowedOv) {
+              continue; // Allow clean crossfade overlap!
+            }
+          }
           const snapBefore = sib.timelineStartMs - clip.durationMs;
           const snapAfter = sibEnd;
           if (snapBefore >= 0 && Math.abs(clampedStart - snapBefore) < Math.abs(clampedStart - snapAfter)) {
@@ -3652,7 +3971,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     );
   },
 
-  applySplitScreenLayout: (preset) => {
+  applySplitScreenLayout: (preset, options) => {
     const s = get();
     const now = getPlayheadMs();
     const selectedVisual = s.clips.filter(
@@ -3674,34 +3993,43 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return;
     }
 
+    const faceBias = options?.faceAwareBias !== false ? 0.18 : 0;
+    const borderW = options?.borderWidth ?? 4;
+    const borderCol = options?.borderColor ?? '#0C0D0F';
+
     type Slot = Partial<ClipTransform>;
     const layouts: Record<SplitScreenPresetId, Slot[]> = {
       '2_side': [
-        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
-        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: 0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: 0.5, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
       ],
       '2_stack': [
-        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: -0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
-        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: 0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0 },
+        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: -0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 1, boxScaleX: 1, boxScaleY: 0.5, x: 0, y: 0.5, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+      ],
+      '3_triptych': [
+        { scale: 1, boxScaleX: 1 / 3, boxScaleY: 1, x: -2 / 3, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 1, boxScaleX: 1 / 3, boxScaleY: 1, x: 0, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 1, boxScaleX: 1 / 3, boxScaleY: 1, x: 2 / 3, y: 0, fit: 'cover', cropLeft: 0, cropRight: 0, cropTop: 0, cropBottom: 0, borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
       ],
       '3_grid': [
-        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 1, boxScaleX: 0.5, boxScaleY: 1, x: -0.5, y: 0, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
       ],
       '4_grid': [
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
-        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0 },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: -0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: -0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: -0.5, y: 0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
+        { scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5, x: 0.5, y: 0.5, fit: 'cover', borderRadius: 0, borderWidth: borderW, borderColor: borderCol, faceCropBias: faceBias },
       ],
       pip_br: [
-        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: 0.56, fit: 'cover', borderRadius: 24 },
+        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0, borderWidth: 0 },
+        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: 0.56, fit: 'cover', borderRadius: 24, borderWidth: Math.max(3, borderW), borderColor: '#FFFFFF', faceCropBias: faceBias },
       ],
       pip_tr: [
-        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0 },
-        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: -0.56, fit: 'cover', borderRadius: 24 },
+        { scale: 1, boxScaleX: undefined, boxScaleY: undefined, x: 0, y: 0, fit: 'cover', borderRadius: 0, borderWidth: 0 },
+        { scale: 0.34, boxScaleX: undefined, boxScaleY: undefined, x: 0.56, y: -0.56, fit: 'cover', borderRadius: 24, borderWidth: Math.max(3, borderW), borderColor: '#FFFFFF', faceCropBias: faceBias },
       ],
     };
 
@@ -3724,9 +4052,68 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       }),
     });
     s.pushToast(
-      `Applied Split-Screen (${preset.replace('_', ' ')}) to ${orderedTargets.length} clip${orderedTargets.length > 1 ? 's' : ''}`,
+      `Applied Grid Layout (${preset.replace('_', ' ')}) with Face-Aware Bias to ${orderedTargets.length} clip${orderedTargets.length > 1 ? 's' : ''}`,
       'success'
     );
+  },
+
+  autoCutSelectedToBeats: (everyNthBeat = 2) => {
+    const s = get();
+    const beatMarkers = [...s.markers]
+      .filter((m) => m.label.startsWith('♩') || m.color === '#22C55E')
+      .sort((a, b) => a.timeMs - b.timeMs);
+    const usableMarkers = beatMarkers.length >= 2 ? beatMarkers : [...s.markers].sort((a, b) => a.timeMs - b.timeMs);
+    if (usableMarkers.length < 2) {
+      s.pushToast('Run Detect Beats first to create beat markers on the ruler.', 'info');
+      return;
+    }
+
+    const step = Math.max(1, everyNthBeat);
+    const cutPoints = usableMarkers.filter((_, idx) => idx % step === 0).map((m) => m.timeMs);
+    if (cutPoints.length < 2) {
+      s.pushToast('Not enough beat markers for this step size — try every 1st beat.', 'info');
+      return;
+    }
+
+    const selectedVis = s.clips
+      .filter((c) => s.selectedClipIds.includes(c.id) && (c.kind === 'video' || c.kind === 'image'))
+      .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+    const targetClips =
+      selectedVis.length >= 2
+        ? selectedVis
+        : s.clips
+            .filter((c) => (c.kind === 'video' || c.kind === 'image') && c.trackId === 'track-v1')
+            .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+
+    if (targetClips.length === 0) {
+      s.pushToast('Select 2+ visual clips (or place clips on V1) to Auto-Cut to Beats.', 'info');
+      return;
+    }
+
+    const patchMap = new Map<string, { timelineStartMs: number; durationMs: number }>();
+    targetClips.forEach((clip, idx) => {
+      if (idx >= cutPoints.length - 1) return;
+      const startMs = cutPoints[idx];
+      const nextBeatMs = cutPoints[idx + 1];
+      const beatDur = Math.max(150, nextBeatMs - startMs);
+      const maxAvailableDur =
+        clip.kind === 'image'
+          ? beatDur
+          : Math.max(150, Math.round((clip.sourceDurationMs - clip.sourceStartMs) / Math.max(0.25, clip.speed)));
+      patchMap.set(clip.id, {
+        timelineStartMs: startMs,
+        durationMs: Math.min(beatDur, maxAvailableDur),
+      });
+    });
+
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        const patch = patchMap.get(c.id);
+        return patch ? { ...c, ...patch } : c;
+      }),
+    });
+    s.pushToast(`Auto-cut ${patchMap.size} clip(s) onto every ${step === 1 ? '1st' : step === 2 ? '2nd' : '4th'} beat!`, 'success');
   },
 
   addEffectAssetToTimeline: (asset, options) => {
@@ -4063,6 +4450,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       clips: [],
       markers: [],
       transcriptWords: [],
+      masterAudio: { ...DEFAULT_MASTER_AUDIO },
       selectedClipId: null,
       selectedClipIds: [],
       playheadMs: 0,
@@ -4095,6 +4483,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       markers: s.markers,
       inPointMs: s.inPointMs,
       outPointMs: s.outPointMs,
+      masterAudio: s.masterAudio,
     };
   },
 
@@ -4142,9 +4531,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ...a,
           filmstripDataUrls: a.filmstripDataUrls || (a.thumbnailDataUrl ? [a.thumbnailDataUrl] : []),
         })),
-        tracks: parsed.tracks.length > 0 ? parsed.tracks : INITIAL_TRACKS,
+        tracks:
+          parsed.tracks.length > 0
+            ? parsed.tracks.map((t) => ({
+                volume: 1,
+                pan: 0,
+                autoDuck: false,
+                duckAmountDb: -10,
+                ...t,
+              }))
+            : INITIAL_TRACKS,
+        masterAudio: { ...DEFAULT_MASTER_AUDIO, ...(parsed.masterAudio || {}) },
         clips: parsed.clips.map((c) => ({
           ...c,
+          pitchLock: c.pitchLock ?? true,
           audioFx: { ...DEFAULT_AUDIO_FX, ...(c.audioFx || {}) },
           transform: { ...DEFAULT_TRANSFORM, ...c.transform },
           color: { ...DEFAULT_COLOR, ...c.color },

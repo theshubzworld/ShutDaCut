@@ -9,6 +9,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  GripVertical,
   Lock,
   Magnet,
   Maximize2,
@@ -29,6 +30,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { detectAudioCrossfades } from '../../shared/audioMix';
 import { getAllKeyframeTimes } from '../../shared/keyframes';
 import { findAdjacentPrevClip, getTransitionMeta } from '../../shared/transitions';
 import type { MediaAsset, TimelineClip, Track, TrackType } from '../../shared/types';
@@ -51,8 +53,8 @@ import {
   StudioSplitIcon,
 } from './StudioIcons';
 
-const TRACK_HEADER_W = 216;
-const TRACK_ROW_H = 56;
+const TRACK_HEADER_W = 248;
+const TRACK_ROW_H = 62;
 const ZOOM_MIN_PX = 0.5;
 const ZOOM_MAX_PX = 1400;
 
@@ -242,6 +244,12 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     addTrack,
     removeTrack,
     removeLastTrackOfType,
+    reorderTracks,
+    updateTrack,
+    cycleTrackColor,
+    setVolumeKeyframeNode,
+    moveVolumeKeyframeNode,
+    deleteVolumeKeyframeNode,
     spawnTrackAndMoveClip,
     toggleTrackFlag,
     addMarker,
@@ -261,6 +269,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     extractAudioFromClips,
     syncSelectedClipsByAudio,
     detectBeatsOnClip,
+    autoCutSelectedToBeats,
     insertFreezeFrameAsset,
     toggleSelectedClipsDisabled,
     copySelectedClips,
@@ -292,7 +301,83 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
   const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
   const [syncingAudio, setSyncingAudio] = useState(false);
+  const [dragTrackIdx, setDragTrackIdx] = useState<number | null>(null);
+  const [dropTrackIdx, setDropTrackIdx] = useState<number | null>(null);
+  const [volDragTip, setVolDragTip] = useState<{ clipId: string; text: string; xPx: number; yPx: number } | null>(null);
   const scrubbingRef = useRef(false);
+
+  const audioCrossfades = useMemo(() => detectAudioCrossfades(clips, tracks), [clips, tracks]);
+
+  const startDragVolumeNode = (
+    e: React.PointerEvent,
+    clip: TimelineClip,
+    kfId: string,
+    clipWidthPx: number,
+    envHeightPx: number
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    commitHistorySnapshot();
+    const targetEl = e.currentTarget as Element;
+    const svgEl = targetEl.closest('svg');
+    const rect = svgEl?.getBoundingClientRect();
+    if (!rect) return;
+
+    const updateFromClient = (clientX: number, clientY: number) => {
+      const localX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const localY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      const newTimeMs = Math.round((localX / Math.max(1, rect.width)) * clip.durationMs);
+      const newVal = Math.max(0, Math.min(2, (1 - localY / Math.max(1, rect.height)) * 2));
+      moveVolumeKeyframeNode(clip.id, kfId, newTimeMs, newVal);
+      const pct = Math.round(newVal * 100);
+      const dbStr = newVal <= 0.005 ? '-∞ dB' : `${(20 * Math.log10(newVal)).toFixed(1)} dB`;
+      setVolDragTip({
+        clipId: clip.id,
+        text: `${pct}% (${dbStr})`,
+        xPx: (newTimeMs / Math.max(1, clip.durationMs)) * clipWidthPx,
+        yPx: (1 - newVal / 2) * envHeightPx,
+      });
+    };
+
+    updateFromClient(e.clientX, e.clientY);
+
+    const onMove = (ev: PointerEvent) => updateFromClient(ev.clientX, ev.clientY);
+    const onUp = () => {
+      setVolDragTip(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const startDragCrossfadeHandle = (
+    e: React.PointerEvent,
+    inClip: TimelineClip,
+    outClip: TimelineClip
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    commitHistorySnapshot();
+    const startX = e.clientX;
+    const origInStart = inClip.timelineStartMs;
+    const outEnd = outClip.timelineStartMs + outClip.durationMs;
+    const maxOverlap = Math.round(Math.min(inClip.durationMs, outClip.durationMs) * 0.75);
+
+    const onMove = (ev: PointerEvent) => {
+      const dxMs = ((ev.clientX - startX) / Math.max(0.5, pxPerSec)) * 1000;
+      const minAllowedStart = Math.max(outClip.timelineStartMs + 40, outEnd - maxOverlap);
+      const maxAllowedStart = outEnd - 40;
+      const targetStart = Math.max(minAllowedStart, Math.min(maxAllowedStart, Math.round(origInStart + dxMs)));
+      moveClip(inClip.id, targetStart, inClip.trackId, false);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
   const [viewport, setViewport] = useState({ left: 0, width: 1200 });
   const [, setFrameCacheTick] = useState(0);
   const scrollSyncRafRef = useRef<number | null>(null);
@@ -1247,6 +1332,20 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             <span>Marker</span>
           </button>
 
+          {markers.length >= 2 && (
+            <button
+              onClick={() => autoCutSelectedToBeats(2)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                autoCutSelectedToBeats(1);
+              }}
+              className="hidden lg:flex h-6 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[10.5px] font-mono text-emerald-300 items-center gap-1"
+              title="Auto-Cut selected clips (or V1) onto every 2nd beat marker · Right-click for every 1st beat"
+            >
+              <span>♩ Auto-Cut</span>
+            </button>
+          )}
+
           <div className="hidden xl:flex items-center gap-0.5">
             <button
               onClick={() => setInPoint()}
@@ -1447,100 +1546,239 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                     className="flex border-b border-[var(--hairline)]"
                     style={{ height: TRACK_ROW_H }}
                   >
-                    {/* Sticky Track Header — Full Width, Click Badge / Double-Click to Select All Clips on Track */}
+                    {/* Sticky Track Header — Drag-to-Reorder, Color Label, Mixer Fader, Pan, Auto-Duck, Mute/Solo/Lock */}
                     <div
+                      draggable
+                      onDragStart={(e) => {
+                        const targetEl = e.target as HTMLElement | null;
+                        if (targetEl && targetEl.closest('input, button, select')) {
+                          e.preventDefault();
+                          return;
+                        }
+                        setDragTrackIdx(trackIdx);
+                        e.dataTransfer.setData('text/x-shutdacut-track', String(trackIdx));
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onDragEnd={() => {
+                        setDragTrackIdx(null);
+                        setDropTrackIdx(null);
+                      }}
                       onDoubleClick={(e) => selectTrackClips(track.id, e.shiftKey || e.ctrlKey || e.metaKey)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={(e) => handleTrackDrop(e, track)}
-                      className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2.5 flex items-center justify-between gap-1.5 group/hdr"
-                      style={{ width: TRACK_HEADER_W }}
-                      title={`Double-click to select all clips on ${track.shortLabel} ${track.name}`}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        if (dragTrackIdx !== null && dragTrackIdx !== trackIdx) {
+                          setDropTrackIdx(trackIdx);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (dragTrackIdx !== null) {
+                          e.preventDefault();
+                          if (dragTrackIdx !== trackIdx) {
+                            reorderTracks(dragTrackIdx, trackIdx);
+                          }
+                          setDragTrackIdx(null);
+                          setDropTrackIdx(null);
+                          return;
+                        }
+                        handleTrackDrop(e, track);
+                      }}
+                      className={`sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] pl-1.5 pr-2 py-1 flex flex-col justify-between group/hdr relative ${
+                        dropTrackIdx === trackIdx && dragTrackIdx !== null && dragTrackIdx !== trackIdx
+                          ? dragTrackIdx > trackIdx
+                            ? 'ring-2 ring-inset ring-signal-500/80 border-t-2 border-t-signal-500'
+                            : 'ring-2 ring-inset ring-signal-500/80 border-b-2 border-b-signal-500'
+                          : ''
+                      }`}
+                      style={{
+                        width: TRACK_HEADER_W,
+                        borderLeft: `3px solid ${track.color || (track.type === 'video' ? '#38BDF8' : track.type === 'text' ? '#F28C28' : '#22C55E')}`,
+                      }}
+                      title={`Drag grip to reorder track · Double-click to select all clips on ${track.shortLabel} ${track.name}`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            selectTrackClips(track.id, e.shiftKey || e.ctrlKey || e.metaKey);
-                          }}
-                          className="w-6 h-4 rounded-sm bg-carbon-800 hover:bg-signal-500 hover:text-[#0C0D0F] border border-[var(--hairline-strong)] text-[9px] font-mono font-semibold text-[#9AA0AC] grid place-items-center shrink-0 transition-colors"
-                          title={`Select all clips on ${track.shortLabel} ${track.name} (Shift+Click to add)`}
-                        >
-                          {track.shortLabel}
-                        </button>
-                        <span className="text-[11px] font-medium text-[#F1F3F5] whitespace-nowrap">
-                          {track.name}
-                        </span>
+                      {/* Row 1: Grip + Color Badge + Name + [Eye][M][S][Lock][X] */}
+                      <div className="flex items-center justify-between gap-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className="text-[#4B515E] hover:text-[#9AA0AC] cursor-grab active:cursor-grabbing shrink-0"
+                            title="Drag track up/down to reorder layer z-order"
+                          >
+                            <GripVertical className="w-3 h-3" />
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (e.altKey) {
+                                cycleTrackColor(track.id);
+                              } else {
+                                selectTrackClips(track.id, e.shiftKey || e.ctrlKey || e.metaKey);
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cycleTrackColor(track.id);
+                            }}
+                            className="min-w-[26px] px-1 h-4 rounded-sm bg-carbon-800 hover:bg-signal-500 hover:text-[#0C0D0F] border border-[var(--hairline-strong)] text-[8.5px] font-mono font-semibold text-[#9AA0AC] grid place-items-center shrink-0 transition-colors"
+                            title={`Click: select clips on ${track.shortLabel} · Right-click or Alt+Click: cycle color label`}
+                          >
+                            {track.shortLabel}
+                          </button>
+                          <span className="text-[10.5px] font-medium text-[#F1F3F5] truncate">
+                            {track.name}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-[18px_18px_16px_18px_16px] items-center justify-items-center shrink-0">
+                          {track.type !== 'audio' ? (
+                            <button
+                              onClick={() => toggleTrackFlag(track.id, 'hidden')}
+                              className={`w-[18px] h-[18px] grid place-items-center rounded hover:bg-carbon-800 ${
+                                track.hidden ? 'text-rose-500' : 'text-[#636976]'
+                              }`}
+                              title={track.hidden ? 'Show track' : 'Hide track'}
+                            >
+                              {track.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                            </button>
+                          ) : (
+                            <span className="w-[18px] h-[18px]" aria-hidden="true" />
+                          )}
+
+                          {track.type !== 'text' ? (
+                            <button
+                              onClick={() => toggleTrackFlag(track.id, 'muted')}
+                              className={`w-[18px] h-[18px] grid place-items-center rounded hover:bg-carbon-800 ${
+                                track.muted ? 'text-rose-500' : 'text-[#636976]'
+                              }`}
+                              title={track.muted ? 'Unmute track (M)' : 'Mute track (M)'}
+                            >
+                              {track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                            </button>
+                          ) : (
+                            <span className="w-[18px] h-[18px]" aria-hidden="true" />
+                          )}
+
+                          {track.type !== 'text' ? (
+                            <button
+                              onClick={() => toggleTrackFlag(track.id, 'solo')}
+                              className={`w-[15px] h-[15px] grid place-items-center rounded text-[8.5px] font-mono font-bold transition-colors ${
+                                track.solo
+                                  ? 'bg-signal-500 text-[#0C0D0F]'
+                                  : 'text-[#636976] hover:bg-carbon-800 hover:text-[#F1F3F5]'
+                              }`}
+                              title={track.solo ? 'Unsolo track audio' : 'Solo track audio (S)'}
+                            >
+                              S
+                            </button>
+                          ) : (
+                            <span className="w-[16px] h-[18px]" aria-hidden="true" />
+                          )}
+
+                          <button
+                            onClick={() => toggleTrackFlag(track.id, 'locked')}
+                            className={`w-[18px] h-[18px] grid place-items-center rounded hover:bg-carbon-800 ${
+                              track.locked ? 'text-signal-500' : 'text-[#636976]'
+                            }`}
+                            title={track.locked ? 'Unlock track' : 'Lock track'}
+                          >
+                            {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                          </button>
+
+                          {tracks.filter((t) => t.type === track.type).length > 1 ? (
+                            <button
+                              onClick={() => removeTrack(track.id)}
+                              className="w-[16px] h-[18px] grid place-items-center rounded opacity-0 group-hover/hdr:opacity-100 hover:bg-rose-500/20 text-[#636976] hover:text-rose-500 transition-opacity"
+                              title={`Delete track ${track.shortLabel}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          ) : (
+                            <span className="w-[16px] h-[18px]" aria-hidden="true" />
+                          )}
+                        </div>
                       </div>
 
-                      {/* Strict 5-Column Icon Grid: [Eye] [Mute] [Solo S] [Lock] [Delete] — dead-straight across every track */}
-                      <div className="grid grid-cols-[20px_20px_18px_20px_18px] items-center justify-items-center shrink-0">
-                        {track.type !== 'audio' ? (
-                          <button
-                            onClick={() => toggleTrackFlag(track.id, 'hidden')}
-                            className={`w-5 h-5 grid place-items-center rounded hover:bg-carbon-800 ${
-                              track.hidden ? 'text-rose-500' : 'text-[#636976]'
-                            }`}
-                            title={track.hidden ? 'Show track' : 'Hide track'}
-                          >
-                            {track.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                          </button>
-                        ) : (
-                          <span className="w-5 h-5" aria-hidden="true" />
-                        )}
-
-                        {track.type !== 'text' ? (
-                          <button
-                            onClick={() => toggleTrackFlag(track.id, 'muted')}
-                            className={`w-5 h-5 grid place-items-center rounded hover:bg-carbon-800 ${
-                              track.muted ? 'text-rose-500' : 'text-[#636976]'
-                            }`}
-                            title={track.muted ? 'Unmute track' : 'Mute track'}
-                          >
-                            {track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-                          </button>
-                        ) : (
-                          <span className="w-5 h-5" aria-hidden="true" />
-                        )}
-
-                        {track.type !== 'text' ? (
-                          <button
-                            onClick={() => toggleTrackFlag(track.id, 'solo')}
-                            className={`w-[16px] h-[16px] grid place-items-center rounded text-[9px] font-mono font-bold transition-colors ${
-                              track.solo
-                                ? 'bg-signal-500 text-[#0C0D0F]'
-                                : 'text-[#636976] hover:bg-carbon-800 hover:text-[#F1F3F5]'
-                            }`}
-                            title={track.solo ? 'Unsolo track audio' : 'Solo track audio (S)'}
-                          >
-                            S
-                          </button>
-                        ) : (
-                          <span className="w-[18px] h-5" aria-hidden="true" />
-                        )}
-
-                        <button
-                          onClick={() => toggleTrackFlag(track.id, 'locked')}
-                          className={`w-5 h-5 grid place-items-center rounded hover:bg-carbon-800 ${
-                            track.locked ? 'text-signal-500' : 'text-[#636976]'
-                          }`}
-                          title={track.locked ? 'Unlock track' : 'Lock track'}
+                      {/* Row 2: Per-Track Mixer Strip (Volume 0–200%, Pan L/C/R, Sidechain Auto-Duck) */}
+                      {track.type !== 'text' ? (
+                        <div
+                          draggable={false}
+                          className="flex items-center gap-1.5 pl-4 pt-0.5"
+                          onDragStart={(e) => e.preventDefault()}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
                         >
-                          {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                        </button>
-
-                        {tracks.filter((t) => t.type === track.type).length > 1 ? (
+                          <input
+                            type="range"
+                            min={0}
+                            max={2}
+                            step={0.02}
+                            value={track.volume ?? 1}
+                            onChange={(e) => updateTrack(track.id, { volume: parseFloat(e.target.value) })}
+                            onDoubleClick={() => updateTrack(track.id, { volume: 1 }, true)}
+                            className="flex-1 h-1 accent-signal-500 cursor-pointer min-w-0"
+                            title={`Track Volume: ${Math.round((track.volume ?? 1) * 100)}% (Double-click to reset to 100%)`}
+                          />
+                          <span className="w-7 text-right text-[8.5px] font-mono text-[#9AA0AC] tabular-nums shrink-0">
+                            {Math.round((track.volume ?? 1) * 100)}%
+                          </span>
                           <button
-                            onClick={() => removeTrack(track.id)}
-                            className="w-[18px] h-5 grid place-items-center rounded opacity-0 group-hover/hdr:opacity-100 hover:bg-rose-500/20 text-[#636976] hover:text-rose-500 transition-opacity"
-                            title={`Delete track ${track.shortLabel}`}
+                            type="button"
+                            onClick={() => {
+                              const cur = track.pan ?? 0;
+                              const next = cur < -0.1 ? 0 : cur > 0.1 ? -0.6 : 0.6;
+                              updateTrack(track.id, { pan: next }, true);
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              updateTrack(track.id, { pan: 0 }, true);
+                            }}
+                            className={`px-1 h-[15px] rounded text-[8px] font-mono border shrink-0 transition-colors ${
+                              Math.abs(track.pan ?? 0) > 0.05
+                                ? 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                                : 'bg-carbon-850 border-[var(--hairline)] text-[#636976] hover:text-[#F1F3F5]'
+                            }`}
+                            title="Cycle Track Pan (C → R → L) · Right-click to Center"
                           >
-                            <X className="w-3 h-3" />
+                            {Math.abs(track.pan ?? 0) < 0.05
+                              ? 'C'
+                              : (track.pan ?? 0) < 0
+                                ? `L${Math.round(-(track.pan ?? 0) * 100)}`
+                                : `R${Math.round((track.pan ?? 0) * 100)}`}
                           </button>
-                        ) : (
-                          <span className="w-[18px] h-5" aria-hidden="true" />
-                        )}
-                      </div>
+                          {track.type === 'audio' && track.role !== 'dialogue' && track.id !== 'track-a1' && (
+                            <button
+                              type="button"
+                              onClick={() => toggleTrackFlag(track.id, 'autoDuck')}
+                              className={`px-1 h-[15px] rounded text-[8px] font-mono font-bold border shrink-0 transition-colors ${
+                                track.autoDuck
+                                  ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300'
+                                  : 'bg-carbon-850 border-[var(--hairline)] text-[#636976] hover:text-[#F1F3F5]'
+                              }`}
+                              title={
+                                track.autoDuck
+                                  ? 'Sidechain Auto-Ducking ON (ducks automatically under Dialogue/Speech)'
+                                  : 'Enable Sidechain Auto-Ducking under Dialogue/Speech'
+                              }
+                            >
+                              DUCK
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between pl-4 text-[8.5px] font-mono text-[#636976]">
+                          <span>Text / Titles Layer</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              cycleTrackColor(track.id);
+                            }}
+                            className="w-2.5 h-2.5 rounded-full border border-white/25"
+                            style={{ backgroundColor: track.color || '#F28C28' }}
+                            title="Cycle track color label"
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {/* Track Lane — Supports Drag-Marquee Selection Box */}
@@ -1678,6 +1916,129 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                     style={{ height: `${Math.max(10, Math.round(p * 100))}%` }}
                                   />
                                 ))}
+                              </div>
+                            )}
+
+                            {/* Interactive Rubber-Band Volume Envelope (Click line to add node · Drag to sculpt · Double-click/Right-click to delete) */}
+                            {(clip.kind === 'audio' || (clip.kind === 'video' && asset?.hasAudio)) &&
+                              widthPx >= 42 &&
+                              activeTool === 'select' &&
+                              (() => {
+                                const envH = clip.kind === 'audio' ? 38 : 20;
+                                const volPts =
+                                  clip.keyframes?.volume && clip.keyframes.volume.length > 0
+                                    ? [...clip.keyframes.volume].sort((a, b) => a.timeMs - b.timeMs)
+                                    : [];
+                                const pts =
+                                  volPts.length > 0
+                                    ? [
+                                        ...(volPts[0].timeMs > 0
+                                          ? [{ x: 0, y: (1 - volPts[0].value / 2) * envH }]
+                                          : []),
+                                        ...volPts.map((p) => ({
+                                          x: (p.timeMs / Math.max(1, clip.durationMs)) * widthPx,
+                                          y: (1 - Math.max(0, Math.min(2, p.value)) / 2) * envH,
+                                        })),
+                                        ...(volPts[volPts.length - 1].timeMs < clip.durationMs
+                                          ? [
+                                              {
+                                                x: widthPx,
+                                                y: (1 - volPts[volPts.length - 1].value / 2) * envH,
+                                              },
+                                            ]
+                                          : []),
+                                      ]
+                                    : [
+                                        { x: 0, y: (1 - Math.max(0, Math.min(2, clip.volume)) / 2) * envH },
+                                        { x: widthPx, y: (1 - Math.max(0, Math.min(2, clip.volume)) / 2) * envH },
+                                      ];
+                                const pathD = pts
+                                  .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+                                  .join(' ');
+                                return (
+                                  <svg
+                                    className={`absolute inset-x-0 bottom-0.5 w-full overflow-visible ${
+                                      clip.kind === 'audio' ? 'z-20' : 'z-10 opacity-85'
+                                    }`}
+                                    style={{ height: envH, pointerEvents: 'none' }}
+                                    viewBox={`0 0 ${Math.max(1, widthPx)} ${envH}`}
+                                    preserveAspectRatio="none"
+                                  >
+                                    {/* Wide invisible hit stroke so clicking directly on the rubber-band adds a volume node */}
+                                    <path
+                                      d={pathD}
+                                      fill="none"
+                                      stroke="transparent"
+                                      strokeWidth="9"
+                                      style={{ pointerEvents: 'stroke', cursor: 'crosshair' }}
+                                      onPointerDown={(ev) => {
+                                        if (ev.button !== 0) return;
+                                        ev.stopPropagation();
+                                        const rect = ev.currentTarget.ownerSVGElement?.getBoundingClientRect();
+                                        if (!rect) return;
+                                        const localX = Math.max(0, Math.min(rect.width, ev.clientX - rect.left));
+                                        const localY = Math.max(0, Math.min(rect.height, ev.clientY - rect.top));
+                                        const tMs = Math.round((localX / Math.max(1, rect.width)) * clip.durationMs);
+                                        const val = Math.max(0, Math.min(2, (1 - localY / Math.max(1, rect.height)) * 2));
+                                        const newId = setVolumeKeyframeNode(clip.id, tMs, val, true);
+                                        if (newId) {
+                                          startDragVolumeNode(ev, clip, newId, widthPx, envH);
+                                        }
+                                      }}
+                                    />
+                                    {/* Visible rubber-band envelope line */}
+                                    <path
+                                      d={pathD}
+                                      fill="none"
+                                      stroke={volPts.length > 0 ? '#F28C28' : 'rgba(241,243,245,0.52)'}
+                                      strokeWidth={volPts.length > 0 ? '1.6' : '1.1'}
+                                      strokeDasharray={volPts.length > 0 ? undefined : '3 2'}
+                                    />
+                                    {/* Draggable volume keyframe diamonds/dots */}
+                                    {volPts.map((pt) => {
+                                      const cx = (pt.timeMs / Math.max(1, clip.durationMs)) * widthPx;
+                                      const cy = (1 - Math.max(0, Math.min(2, pt.value)) / 2) * envH;
+                                      return (
+                                        <circle
+                                          key={pt.id}
+                                          cx={cx}
+                                          cy={cy}
+                                          r={4}
+                                          fill="#F28C28"
+                                          stroke="#0C0D0F"
+                                          strokeWidth="1.4"
+                                          style={{ pointerEvents: 'all', cursor: 'ns-resize' }}
+                                          onPointerDown={(ev) => {
+                                            if (ev.button !== 0) return;
+                                            startDragVolumeNode(ev, clip, pt.id, widthPx, envH);
+                                          }}
+                                          onDoubleClick={(ev) => {
+                                            ev.stopPropagation();
+                                            deleteVolumeKeyframeNode(clip.id, pt.id);
+                                          }}
+                                          onContextMenu={(ev) => {
+                                            ev.preventDefault();
+                                            ev.stopPropagation();
+                                            deleteVolumeKeyframeNode(clip.id, pt.id);
+                                          }}
+                                        >
+                                          <title>{`Volume ${Math.round(pt.value * 100)}% · Drag to sculpt · Double-click or Right-click to delete`}</title>
+                                        </circle>
+                                      );
+                                    })}
+                                  </svg>
+                                );
+                              })()}
+
+                            {volDragTip && volDragTip.clipId === clip.id && (
+                              <div
+                                className="absolute z-40 px-1.5 py-0.5 rounded bg-carbon-950/95 border border-signal-500 text-[9px] font-mono text-signal-400 pointer-events-none whitespace-nowrap shadow"
+                                style={{
+                                  left: Math.max(4, Math.min(widthPx - 64, volDragTip.xPx - 28)),
+                                  bottom: Math.max(6, 44 - volDragTip.yPx),
+                                }}
+                              >
+                                {volDragTip.text}
                               </div>
                             )}
 
@@ -1902,6 +2263,53 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                         );
                       })}
 
+                      {/* Automatic Equal-Power Audio Crossfade Overlap Zones */}
+                      {track.type === 'audio' &&
+                        audioCrossfades
+                          .filter((ov) => ov.trackId === track.id)
+                          .map((ov) => {
+                            const leftX = (ov.startMs / 1000) * pxPerSec;
+                            const ovW = Math.max(12, (ov.durationMs / 1000) * pxPerSec);
+                            const outClip = clips.find((c) => c.id === ov.outClipId);
+                            const inClip = clips.find((c) => c.id === ov.inClipId);
+                            if (!outClip || !inClip) return null;
+                            return (
+                              <div
+                                key={ov.id}
+                                style={{ left: leftX, width: ovW }}
+                                className="absolute top-1 bottom-1 z-30 rounded-[3px] border border-signal-400/85 bg-signal-500/20 backdrop-blur-[1px] pointer-events-auto cursor-ew-resize group/xfade"
+                                onPointerDown={(ev) => startDragCrossfadeHandle(ev, inClip, outClip)}
+                                title={`Equal-Power Audio Crossfade (${(ov.durationMs / 1000).toFixed(2)}s) · Drag horizontally to adjust crossfade length`}
+                              >
+                                <svg
+                                  className="w-full h-full pointer-events-none"
+                                  viewBox="0 0 100 44"
+                                  preserveAspectRatio="none"
+                                >
+                                  <path
+                                    d="M 0 4 Q 55 8 100 40"
+                                    fill="none"
+                                    stroke="#F28C28"
+                                    strokeWidth="2"
+                                  />
+                                  <path
+                                    d="M 0 40 Q 45 8 100 4"
+                                    fill="none"
+                                    stroke="#34D399"
+                                    strokeWidth="2"
+                                  />
+                                </svg>
+                                {ovW >= 36 && (
+                                  <div className="absolute inset-x-0 top-0.5 flex justify-center pointer-events-none">
+                                    <span className="px-1 rounded bg-carbon-950/85 text-[8px] font-mono text-signal-300 border border-signal-500/40">
+                                      X {(ov.durationMs / 1000).toFixed(1)}s
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+
                       {/* 1-Click Cut-Seam "+ Cross Dissolve" Hover Buttons between adjacent visual clips */}
                       {track.type === 'video' &&
                         activeTool === 'select' &&
@@ -1935,53 +2343,60 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                 );
               })}
 
-              {/* Track Controls Footer inside Track Header Sidebar — Even 6-Column Alignment (+V/-V, +T/-T, +A/-A) */}
+              {/* Track Controls Footer inside Track Header Sidebar — Dynamic +V/-V, +T/-T, +M/-M, +SFX */}
               <div className="flex h-9 border-b border-[var(--hairline)]">
                 <div
-                  className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-2 grid grid-cols-6 items-center gap-1"
+                  className="sticky left-0 z-30 shrink-0 bg-carbon-900 border-r border-[var(--hairline)] px-1.5 grid grid-cols-7 items-center gap-1"
                   style={{ width: TRACK_HEADER_W }}
                 >
                   <button
-                    onClick={() => addTrack('video')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center"
-                    title="Add Video Track (or drag any video clip UP)"
+                    onClick={() => addTrack('video', 'video')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9px] font-mono text-sky-300 hover:text-sky-200 flex items-center justify-center"
+                    title="Add Video Track (+V)"
                   >
                     +V
                   </button>
                   <button
                     onClick={() => removeLastTrackOfType('video')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
-                    title="Remove Extra Video Track"
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
+                    title="Remove Extra Video Track (-V)"
                   >
                     -V
                   </button>
                   <button
-                    onClick={() => addTrack('text')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-signal-400 hover:text-signal-300 flex items-center justify-center"
-                    title="Add Text / Caption Track (or drag any caption UP)"
+                    onClick={() => addTrack('text', 'text')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9px] font-mono text-signal-400 hover:text-signal-300 flex items-center justify-center"
+                    title="Add Text / Title Track (+T)"
                   >
                     +T
                   </button>
                   <button
                     onClick={() => removeLastTrackOfType('text')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
-                    title="Remove Extra Text Track"
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
+                    title="Remove Extra Text Track (-T)"
                   >
                     -T
                   </button>
                   <button
-                    onClick={() => addTrack('audio')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-[#F1F3F5] flex items-center justify-center"
-                    title="Add Audio Track (or drag any audio clip DOWN)"
+                    onClick={() => addTrack('audio', 'music')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-carbon-750 border border-[var(--hairline)] text-[9px] font-mono text-emerald-300 hover:text-emerald-200 flex items-center justify-center"
+                    title="Add Music Track (+M) — supports automatic M1/M2 crossfades & sidechain ducking"
                   >
-                    +A
+                    +M
                   </button>
                   <button
-                    onClick={() => removeLastTrackOfType('audio')}
-                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9.5px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
-                    title="Remove Extra Audio Track"
+                    onClick={() => removeLastTrackOfType('audio', 'music')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-rose-500/20 border border-[var(--hairline)] text-[9px] font-mono text-[#9AA0AC] hover:text-rose-500 flex items-center justify-center"
+                    title="Remove Extra Music / Audio Track (-M)"
                   >
-                    -A
+                    -M
+                  </button>
+                  <button
+                    onClick={() => addTrack('audio', 'sfx')}
+                    className="h-6 rounded bg-carbon-850 hover:bg-purple-500/20 border border-[var(--hairline)] text-[8.5px] font-mono text-purple-300 hover:text-purple-200 flex items-center justify-center"
+                    title="Add Sound Effects Track (+SFX)"
+                  >
+                    +SFX
                   </button>
                 </div>
                 <div className="flex-1 bg-carbon-950/60" />

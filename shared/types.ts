@@ -1,6 +1,42 @@
 export type AspectRatioId = '9:16' | '16:9' | '1:1' | '4:5';
 export type MediaKind = 'video' | 'audio' | 'image';
 export type TrackType = 'video' | 'text' | 'audio';
+export type TrackRole = 'video' | 'overlay' | 'text' | 'dialogue' | 'music' | 'sfx';
+
+export const TRACK_COLOR_PALETTE = [
+  '#F28C28', // Amber / Signal
+  '#38BDF8', // Sky / Video
+  '#22C55E', // Emerald / Music
+  '#A855F7', // Violet / SFX
+  '#F43F5E', // Rose / Dialogue
+  '#EAB308', // Gold / Accent
+  '#14B8A6', // Teal
+  '#94A3B8', // Slate
+] as const;
+
+export interface MasterAudioConfig {
+  enabled: boolean;
+  normalizeLufs: boolean; // -14 LUFS loudness normalization
+  targetLufs: number; // -24..-8 (default -14)
+  truePeakLimiter: boolean; // -1 dBTP limiter
+  eqSubBass: number; // -12..12 dB (60Hz lowshelf)
+  eqPresence: number; // -12..12 dB (3kHz peaking)
+  eqAir: number; // -12..12 dB (12kHz highshelf)
+  masterVolume: number; // 0..2 (default 1)
+}
+
+export interface StemSplitRequest {
+  filePath: string;
+  mode?: 'ai_or_dsp' | 'fast_dsp';
+}
+
+export interface StemSplitResult {
+  ok: boolean;
+  vocalsAsset?: MediaAsset;
+  instrumentalAsset?: MediaAsset;
+  engineLabel?: string;
+  error?: string;
+}
 export type WorkspaceMode = 'edit' | 'script';
 export type TimelineTool = 'select' | 'blade' | 'slip';
 export type KeyframeProperty = 'scale' | 'x' | 'y' | 'rotation' | 'opacity' | 'volume';
@@ -74,7 +110,8 @@ export type TransitionTypeId =
   | 'slideright'
   | 'zoomin'
   | 'circleopen';
-export type SplitScreenPresetId = '2_side' | '2_stack' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
+export type SplitScreenPresetId = '2_side' | '2_stack' | '3_triptych' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
+export type ImpactSfxId = 'whoosh' | 'riser' | 'sub_drop' | 'camera_flash' | 'impact_hit';
 export type LocalEffectCategory = 'lut' | 'overlay' | 'sticker' | 'audio';
 export type SpeedCurveId = 'none' | 'montage' | 'hero' | 'bullet' | 'jump_cut' | 'flash_in' | 'flash_out';
 export type VoiceChangerId = 'none' | 'deep' | 'chipmunk' | 'radio' | 'robot' | 'echo_hall' | 'lofi';
@@ -99,6 +136,8 @@ export interface ClipVideoFx {
   rgbSplit?: number; // Chromatic aberration / RGB channel offset
   vhsRetro?: number; // Retro VHS scanlines + analog color drift
   cinemaBars?: number; // 2.39:1 widescreen cinematic letterbox bars
+  impactShake?: number; // Beat-synced damped camera shake (0..1)
+  whipBlur?: number; // Directional whip-pan motion blur on entry (0..1)
 }
 
 export interface BeatDetectRequest {
@@ -237,6 +276,8 @@ export interface MediaAsset {
   hasAudio: boolean;
   codec: string;
   pixFmt?: string;
+  isHdr?: boolean; // True for HDR10 (PQ/smpte2084), HLG (arib-std-b67), or BT.2020 Dolby Vision clips
+  colorTransfer?: string;
   sizeBytes: number;
   thumbnailDataUrl: string | null;
   filmstripDataUrls: string[];
@@ -248,10 +289,16 @@ export interface Track {
   name: string;
   shortLabel: string;
   type: TrackType;
+  role?: TrackRole;
   muted: boolean;
   solo?: boolean;
   hidden: boolean;
   locked: boolean;
+  volume?: number; // 0..2 (default 1 = 100%)
+  pan?: number; // -1 (L) .. 0 (C) .. 1 (R)
+  color?: string; // Hex swatch label
+  autoDuck?: boolean; // Sidechain auto-ducking whenever Dialogue/Speech is active
+  duckAmountDb?: number; // Default -10 dB
 }
 
 export interface ClipTransform {
@@ -269,6 +316,9 @@ export interface ClipTransform {
   cropLeft: number; // 0..0.45
   cropRight: number; // 0..0.45
   borderRadius: number; // px at 1080 reference
+  borderWidth?: number; // 0..24 px border/divider stroke
+  borderColor?: string; // hex border stroke color
+  faceCropBias?: number; // -0.35..0.35 vertical crop bias (positive shifts upward toward faces/eyes)
   opacity: number; // 0..1
   blendMode?: BlendModeId;
 }
@@ -339,6 +389,23 @@ export interface ClipTextStyle {
   uppercase: boolean;
   bold: boolean;
   align: 'left' | 'center' | 'right';
+  // P1 Universal Typography, Alignment & Readability Toolkit (works across all 100 templates + captions)
+  anchorX?: 'left' | 'center' | 'right';
+  anchorY?: 'top' | 'middle' | 'bottom';
+  autoFit?: boolean; // Default true: scales down long headlines so text never clips off mask edges
+  lineHeight?: number; // 0.9..2.0 (default 1.25)
+  gradientText?: boolean; // Primary -> Accent horizontal gradient headline fill
+  shadowBlur?: number; // 0..40 px at 1080 ref
+  shadowOpacity?: number; // 0..1
+  shadowOffsetY?: number; // -20..20 px
+  shadowColor?: string;
+  strokeWidth?: number; // 0..12 px text outline
+  strokeColor?: string;
+  backdropEnabled?: boolean; // Universal frosted glass / pill backdrop card
+  backdropColor?: string;
+  backdropOpacity?: number; // 0..1
+  backdropRadius?: number; // 0..48 px
+  backdropPadding?: number; // 4..48 px
 }
 
 export interface TimelineClip {
@@ -352,6 +419,7 @@ export interface TimelineClip {
   sourceStartMs: number;
   sourceDurationMs: number;
   speed: number;
+  pitchLock?: boolean; // Default true: keeps vocal/music pitch locked when speed != 1
   speedCurve?: SpeedCurveId;
   smoothSlowMo?: boolean;
   volume: number; // 0..2
@@ -441,6 +509,7 @@ export interface ProjectPayload {
   markers: TimelineMarker[];
   inPointMs: number | null;
   outPointMs: number | null;
+  masterAudio?: MasterAudioConfig;
 }
 
 export interface ExportConfig {
@@ -539,6 +608,18 @@ export interface ExportProgressEvent {
   error?: string;
 }
 
+export interface ExportSizeProbeResult {
+  ok: boolean;
+  measuredTotalBytes: number;
+  sampleBytes: number;
+  sampleDurationSec: number;
+  totalDurationSec: number;
+  isExactFullEncode: boolean;
+  measuredBitrateKbps: number;
+  encoderUsed?: string;
+  error?: string;
+}
+
 export interface SystemCapabilities {
   ffmpegAvailable: boolean;
   ffprobeAvailable: boolean;
@@ -624,6 +705,17 @@ export const DEFAULT_AUDIO_FX: ClipAudioFx = {
   compressor: false,
 };
 
+export const DEFAULT_MASTER_AUDIO: MasterAudioConfig = {
+  enabled: true,
+  normalizeLufs: false,
+  targetLufs: -14,
+  truePeakLimiter: true,
+  eqSubBass: 0,
+  eqPresence: 0,
+  eqAir: 0,
+  masterVolume: 1,
+};
+
 export const DEFAULT_MASK: ClipMask = {
   shape: 'none',
   x: 0,
@@ -683,14 +775,29 @@ export interface McpRpcResponse {
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
-  probeMediaFile: (filePath: string, options?: { lightweight?: boolean }) => Promise<MediaAsset>;
-  createPreviewProxy: (filePath: string) => Promise<{ previewUrl: string; proxyPath: string }>;
+  probeMediaFile: (
+    filePath: string,
+    options?: { lightweight?: boolean; autoProxy4k?: boolean }
+  ) => Promise<MediaAsset>;
+  createPreviewProxy: (
+    filePath: string,
+    options?: { isHdr?: boolean; colorTransfer?: string }
+  ) => Promise<{ previewUrl: string; proxyPath: string }>;
+  prepareTimelinePreviewProxy: (
+    filePath: string,
+    sourceStartMs: number
+  ) => Promise<{ previewUrl: string; proxyPath: string } | null>;
+  checkMissingMedia?: (filePaths: string[]) => Promise<string[]>;
+  pickRelinkFile?: (missingFilePath: string) => Promise<string | null>;
+  scanFolderForMissing?: (missingFilePaths: string[]) => Promise<Record<string, string>>;
   detectSilence: (
     filePath: string,
     options: { thresholdDb: number; minSilenceMs: number; paddingMs?: number }
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
   syncAudioClips: (req: AudioSyncRequest) => Promise<AudioSyncResult>;
   detectBeats: (req: BeatDetectRequest) => Promise<BeatDetectResult>;
+  splitAudioStems: (req: StemSplitRequest) => Promise<StemSplitResult>;
+  generateImpactSfx?: (sfxId: ImpactSfxId) => Promise<{ ok: boolean; asset?: MediaAsset; error?: string }>;
   stabilizeVideoClip: (req: StabilizeVideoRequest) => Promise<StabilizeVideoResult>;
   transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
   translateCaptionsGroq: (req: GroqTranslateRequest) => Promise<GroqTranslateResult>;
@@ -710,6 +817,8 @@ export interface ShutDaCutBridge {
   onNgxInstallProgress: (cb: (event: NgxInstallProgressEvent) => void) => () => void;
   generateSampleMedia: () => Promise<MediaAsset[]>;
   pickExportPath: (defaultFileName: string) => Promise<string | null>;
+  pickExportFolder?: () => Promise<string | null>;
+  probeExportSize?: (project: ProjectPayload, config: ExportConfig) => Promise<ExportSizeProbeResult>;
   startExport: (project: ProjectPayload, config: ExportConfig) => Promise<{ ok: boolean; outputPath?: string; error?: string }>;
   cancelExport: () => Promise<void>;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
@@ -750,6 +859,12 @@ export interface ShutDaCutBridge {
   readAutosave: () => Promise<{ filePath: string; json: string; updatedAt: number } | null>;
   clearAutosave: () => Promise<void>;
   saveSnapshotDirect: (dataUrl: string, fileName?: string) => Promise<string>;
+  renderFrameFallbackFfmpeg?: (req: {
+    filePath: string;
+    timeSec: number;
+    width: number;
+    height: number;
+  }) => Promise<{ ok: boolean; dataUrl?: string; width?: number; height?: number; error?: string }>;
   saveProjectDirect: (json: string, projectName: string, explicitPath?: string) => Promise<string>;
   getMcpStatus: () => Promise<McpBridgeStatus>;
   setMcpEnabled: (enabled: boolean) => Promise<McpBridgeStatus>;

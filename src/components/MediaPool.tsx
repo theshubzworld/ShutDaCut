@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Film,
   Folder,
+  FolderSearch,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Music,
   Plus,
@@ -12,8 +15,9 @@ import {
   Type,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
-import type { MediaKind } from '../../shared/types';
+import type { MediaAsset, MediaKind } from '../../shared/types';
 import { importMediaPathsBatched, type BatchImportProgress } from '../engine/batchImport';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
@@ -28,8 +32,136 @@ function formatDur(ms: number): string {
 }
 
 export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
-  const { assets, addAssets, removeAsset, addAssetToTimeline, addTextClip, pushToast } = useEditorStore();
+  const {
+    assets,
+    addAssets,
+    removeAsset,
+    addAssetToTimeline,
+    addTextClip,
+    pushToast,
+    autoProxy4k,
+    setAutoProxy4k,
+    updateAssetPreviewUrl,
+    relinkAssetFiles,
+  } = useEditorStore();
   const [poolTab, setPoolTab] = useState<'media' | 'titles' | 'effects'>('media');
+  const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
+  const [buildingProxies, setBuildingProxies] = useState(false);
+  const [relinking, setRelinking] = useState(false);
+
+  // Check for offline/moved media whenever assets list changes (e.g. opening a saved project)
+  useEffect(() => {
+    let cancelled = false;
+    const paths = Array.from(new Set(assets.map((a) => a.filePath).filter(Boolean)));
+    if (paths.length === 0 || !window.shutdacut?.checkMissingMedia) {
+      setMissingPaths(new Set());
+      return;
+    }
+    window.shutdacut
+      .checkMissingMedia(paths)
+      .then((missing) => {
+        if (!cancelled) setMissingPaths(new Set(missing));
+      })
+      .catch(() => {
+        if (!cancelled) setMissingPaths(new Set());
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [assets]);
+
+  const unproxiedHeavyVideos = useMemo(
+    () =>
+      assets.filter(
+        (a) =>
+          a.kind === 'video' &&
+          !a.isProxied &&
+          !missingPaths.has(a.filePath) &&
+          (Math.max(a.width || 0, a.height || 0) >= 2560 || (a.fps || 0) >= 90 || a.isHdr)
+      ),
+    [assets, missingPaths]
+  );
+
+  const missingAssets = useMemo(
+    () => assets.filter((a) => missingPaths.has(a.filePath)),
+    [assets, missingPaths]
+  );
+
+  const handleBuildMissingProxies = async () => {
+    if (!window.shutdacut || buildingProxies || unproxiedHeavyVideos.length === 0) return;
+    setBuildingProxies(true);
+    let built = 0;
+    try {
+      for (const asset of unproxiedHeavyVideos) {
+        try {
+          const res = await window.shutdacut.createPreviewProxy(asset.filePath, {
+            isHdr: asset.isHdr,
+            colorTransfer: asset.colorTransfer,
+          });
+          if (res?.previewUrl) {
+            updateAssetPreviewUrl(asset.id, res.previewUrl);
+            built += 1;
+          }
+        } catch {
+          // continue remaining
+        }
+      }
+      if (built > 0) {
+        pushToast(`Built ${built} fast 720p NVENC edit prox${built === 1 ? 'y' : 'ies'}`, 'success');
+      }
+    } finally {
+      setBuildingProxies(false);
+    }
+  };
+
+  const handleRelinkSingle = async (asset: MediaAsset) => {
+    if (!window.shutdacut?.pickRelinkFile || relinking) return;
+    setRelinking(true);
+    try {
+      const picked = await window.shutdacut.pickRelinkFile(asset.filePath);
+      if (!picked) return;
+      const fresh = await window.shutdacut.probeMediaFile(picked, { autoProxy4k });
+      relinkAssetFiles({ [asset.id]: fresh });
+      pushToast(`Relinked ${asset.name}`, 'success');
+    } catch (err) {
+      pushToast(`Relink failed: ${String(err)}`, 'error');
+    } finally {
+      setRelinking(false);
+    }
+  };
+
+  const handleScanFolderRelink = async () => {
+    if (!window.shutdacut?.scanFolderForMissing || missingAssets.length === 0 || relinking) return;
+    setRelinking(true);
+    try {
+      const matchedByOldPath = await window.shutdacut.scanFolderForMissing(
+        missingAssets.map((a) => a.filePath)
+      );
+      const entries = Object.entries(matchedByOldPath || {});
+      if (entries.length === 0) {
+        pushToast('No matching filenames found in that folder', 'info');
+        return;
+      }
+      const relinkedMap: Record<string, MediaAsset> = {};
+      for (const asset of missingAssets) {
+        const newPath = matchedByOldPath[asset.filePath];
+        if (!newPath) continue;
+        try {
+          relinkedMap[asset.id] = await window.shutdacut.probeMediaFile(newPath, { autoProxy4k });
+        } catch {
+          // skip unreadable
+        }
+      }
+      const count = relinkAssetFiles(relinkedMap);
+      if (count > 0) {
+        pushToast(`Auto-relinked ${count} offline file${count === 1 ? '' : 's'}`, 'success');
+      }
+    } catch (err) {
+      pushToast(`Folder relink error: ${String(err)}`, 'error');
+    } finally {
+      setRelinking(false);
+    }
+  };
 
   useEffect(() => {
     const onOpenTitles = () => setPoolTab('titles');
@@ -43,6 +175,12 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
   const importAbortRef = useRef<AbortController | null>(null);
   const [generating, setGenerating] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const dragDepthRef = useRef(0);
+
+  const isExternalFileDrag = (e: React.DragEvent): boolean => {
+    const types = Array.from(e.dataTransfer?.types || []);
+    return types.includes('Files') && !types.includes('application/x-shutdacut-asset');
+  };
 
   const counts = useMemo(
     () => ({
@@ -144,8 +282,9 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
 
   const handleDrop = async (e: React.DragEvent) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDragOver(false);
-    if (!window.shutdacut || e.dataTransfer.files.length === 0) return;
+    if (!window.shutdacut || !isExternalFileDrag(e) || e.dataTransfer.files.length === 0) return;
     const paths = Array.from(e.dataTransfer.files)
       .map((f) => window.shutdacut!.getPathForFile(f))
       .filter(Boolean);
@@ -155,16 +294,38 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
   return (
     <aside
       style={{ width }}
-      onDragOver={(e) => {
+      onDragEnter={(e) => {
+        if (!isExternalFileDrag(e)) return;
         e.preventDefault();
+        dragDepthRef.current += 1;
         if (!dragOver) setDragOver(true);
       }}
-      onDragLeave={() => setDragOver(false)}
+      onDragOver={(e) => {
+        if (!isExternalFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!isExternalFileDrag(e)) return;
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+        const related = e.relatedTarget as Node | null;
+        if (dragDepthRef.current === 0 || (related && !e.currentTarget.contains(related))) {
+          dragDepthRef.current = 0;
+          setDragOver(false);
+        }
+      }}
       onDrop={handleDrop}
-      className={`h-full shrink-0 studio-panel flex flex-col transition-colors ${
+      className={`relative h-full shrink-0 studio-panel flex flex-col transition-colors ${
         dragOver ? 'ring-1 ring-inset ring-signal-500 bg-signal-500/5' : ''
       }`}
     >
+      {dragOver && (
+        <div className="pointer-events-none absolute inset-2 z-30 rounded-lg border-2 border-dashed border-signal-500 bg-carbon-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2 text-signal-400 shadow-lg">
+          <Upload className="w-6 h-6" />
+          <span className="text-xs font-semibold">Drop files to import</span>
+        </div>
+      )}
       {/* Header — Clean Full-Width 3-Tab Segmented Switcher */}
       <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center shrink-0">
         <div className="w-full grid grid-cols-3 gap-0.5 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
@@ -293,6 +454,71 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           />
         </div>
 
+        <div className="flex items-center justify-between gap-1.5 pt-0.5">
+          <button
+            type="button"
+            onClick={() => setAutoProxy4k(!autoProxy4k)}
+            className={`h-6 px-2 rounded border text-[9.5px] font-medium flex items-center gap-1 transition-colors ${
+              autoProxy4k
+                ? 'bg-signal-500/15 border-signal-500/50 text-signal-400'
+                : 'bg-carbon-900 border-[var(--hairline)] text-[#8A919E] hover:text-[#F1F3F5]'
+            }`}
+            title="Automatically prepare edit proxies for high-resolution, high-frame-rate, and hard-to-seek video. Exports use the original media."
+          >
+            <Zap className="w-2.5 h-2.5" />
+            <span>Auto Proxy: {autoProxy4k ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {unproxiedHeavyVideos.length > 0 && (
+            <button
+              type="button"
+              onClick={handleBuildMissingProxies}
+              disabled={buildingProxies}
+              className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/40 text-[9.5px] font-medium text-signal-400 flex items-center gap-1 transition-colors disabled:opacity-60"
+              title="Build fast 720p edit proxies for unproxied 4K/5K/120fps/HDR clips now"
+            >
+              {buildingProxies ? (
+                <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              ) : (
+                <Zap className="w-2.5 h-2.5" />
+              )}
+              <span>Build ({unproxiedHeavyVideos.length})</span>
+            </button>
+          )}
+        </div>
+
+        {missingAssets.length > 0 && (
+          <div className="p-2 rounded bg-amber-500/10 border border-amber-500/40 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <span className="truncate">
+                {missingAssets.length} Offline Media File{missingAssets.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handleScanFolderRelink}
+                disabled={relinking}
+                className="flex-1 h-6 px-2 rounded bg-amber-500 hover:bg-amber-400 text-[#0C0D0F] text-[9.5px] font-bold flex items-center justify-center gap-1 disabled:opacity-60"
+              >
+                {relinking ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderSearch className="w-3 h-3" />}
+                <span>Locate Folder</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRelinkSingle(missingAssets[0])}
+                disabled={relinking}
+                className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-amber-500/40 text-[9.5px] text-amber-200 flex items-center gap-1 disabled:opacity-60"
+                title={`Relink ${missingAssets[0]?.name}`}
+              >
+                <Link2 className="w-3 h-3" />
+                <span>Pick</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-4 gap-1 text-[10px]">
           {(
             [
@@ -327,13 +553,6 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
 
       {/* Scrollable Asset Grid (drop files anywhere on sidebar) */}
       <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-2.5">
-        {dragOver && (
-          <div className="py-3 px-3 rounded border border-dashed border-signal-500 bg-signal-500/15 text-signal-500 text-[11px] font-semibold flex items-center justify-center gap-2">
-            <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>Drop files to import</span>
-          </div>
-        )}
-
         {filtered.length === 0 ? (
           <button
             type="button"
@@ -384,11 +603,23 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                     <ImageIcon className="w-5 h-5 text-[#636976]" />
                   )}
 
-                  {asset.isProxied && (
+                  {missingPaths.has(asset.filePath) ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRelinkSingle(asset);
+                      }}
+                      className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-rose-600/95 hover:bg-rose-500 text-[8px] font-mono font-bold text-white uppercase flex items-center gap-0.5 shadow"
+                      title="File moved or missing — click to relink"
+                    >
+                      <Link2 className="w-2.5 h-2.5" /> Offline
+                    </button>
+                  ) : asset.isProxied ? (
                     <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/80 text-[8px] font-mono text-signal-400 uppercase">
-                      Proxy
+                      {autoProxy4k ? 'Proxy' : 'Orig'}
                     </span>
-                  )}
+                  ) : null}
 
                   <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-white tabular-nums">
                     {formatDur(asset.durationMs)}

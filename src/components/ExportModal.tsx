@@ -12,10 +12,12 @@ import {
   FolderOpen,
   Gauge,
   HardDrive,
+  Layers,
   Loader2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Target,
   Timer,
   Volume2,
   X,
@@ -27,6 +29,8 @@ import {
   type ExportConfig,
   type ExportPresetId,
   type ExportProgressEvent,
+  type ExportSizeProbeResult,
+  type ProjectPayload,
   type UpscaleCapabilities,
 } from '../../shared/types';
 import { renderTitleOverlaysForExport } from '../engine/titleExporter';
@@ -277,8 +281,15 @@ export const ExportModal: React.FC = () => {
   const [copiedPath, setCopiedPath] = useState(false);
   const [liveWallSec, setLiveWallSec] = useState(0);
   const [finalElapsedSec, setFinalElapsedSec] = useState<number | null>(null);
+  const [sizeProbe, setSizeProbe] = useState<ExportSizeProbeResult | null>(null);
+  const [probingSize, setProbingSize] = useState(false);
+  const [targetSizeMb, setTargetSizeMb] = useState<number | null>(null);
+  const [customTargetInput, setCustomTargetInput] = useState('50');
+  const [batchStatus, setBatchStatus] = useState<string | null>(null);
 
   const exportStartRef = useRef<number | null>(null);
+  const sizeProbeSeqRef = useRef(0);
+  const batchRunningRef = useRef(false);
   const openFolderRef = useRef(openFolderOnDone);
   const chimeRef = useRef(chimeOnDone);
   openFolderRef.current = openFolderOnDone;
@@ -321,6 +332,8 @@ export const ExportModal: React.FC = () => {
     setProgress(null);
     setLiveWallSec(0);
     setFinalElapsedSec(null);
+    setTargetSizeMb(null);
+    setBatchStatus(null);
     exportStartRef.current = null;
     window.shutdacut?.getUpscaleCapabilities().then(setNgxCaps).catch(() => {});
 
@@ -345,6 +358,78 @@ export const ExportModal: React.FC = () => {
       cancelled = true;
     };
   }, [exportModalOpen, sourceW, sourceH, projectFps, hasValidRange]);
+
+  // Debounced Real Encoded Size Probe (encodes a genuine sample via FFmpeg/NVENC — zero guessed heuristics!)
+  useEffect(() => {
+    if (!exportModalOpen || exporting || manifest.durSec <= 0.1 || !window.shutdacut?.probeExportSize) {
+      return;
+    }
+    const seq = ++sizeProbeSeqRef.current;
+    setProbingSize(true);
+    const timer = window.setTimeout(() => {
+      const payload = getProjectPayload();
+      const cleanW = Math.max(128, width - (width % 2));
+      const cleanH = Math.max(128, height - (height % 2));
+      const probeCfg: ExportConfig = {
+        outputPath: '',
+        width: cleanW,
+        height: cleanH,
+        fps,
+        preset,
+        encoder,
+        codec,
+        quality,
+        rateControl,
+        targetBitrateMbps: rateControl === 'vbr' ? targetBitrateMbps : undefined,
+        maxBitrateMbps: rateControl === 'vbr' ? Math.max(targetBitrateMbps, maxBitrateMbps) : undefined,
+        gopFrames,
+        audioSampleRate,
+        audioBitrateKbps,
+        audioVoicePolish,
+        audioDuckMusic,
+        useInOutRange: hasValidRange && useInOutRange,
+        aiEnhance: 'none',
+        performanceMode: 'smooth',
+      };
+      window.shutdacut!
+        .probeExportSize!(payload, probeCfg)
+        .then((res) => {
+          if (sizeProbeSeqRef.current !== seq) return;
+          setSizeProbe(res);
+          setProbingSize(false);
+        })
+        .catch(() => {
+          if (sizeProbeSeqRef.current !== seq) return;
+          setProbingSize(false);
+        });
+    }, 550);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    exportModalOpen,
+    exporting,
+    manifest.durSec,
+    width,
+    height,
+    fps,
+    preset,
+    encoder,
+    codec,
+    quality,
+    rateControl,
+    targetBitrateMbps,
+    maxBitrateMbps,
+    gopFrames,
+    audioSampleRate,
+    audioBitrateKbps,
+    audioVoicePolish,
+    audioDuckMusic,
+    hasValidRange,
+    useInOutRange,
+    getProjectPayload,
+  ]);
 
   // Single monotonic wall-clock ticker for Time Elapsed (never jumps backward!)
   useEffect(() => {
@@ -381,6 +466,9 @@ export const ExportModal: React.FC = () => {
         };
       });
       if (ev.stage === 'done' || ev.stage === 'error' || ev.stage === 'cancelled') {
+        if (batchRunningRef.current && ev.stage === 'done') {
+          return;
+        }
         if (exportStartRef.current) {
           const totalSec = (Date.now() - exportStartRef.current) / 1000;
           setLiveWallSec(totalSec);
@@ -405,6 +493,7 @@ export const ExportModal: React.FC = () => {
   const applyPreset = (id: ExportPresetId) => {
     const p = presetCards.find((c) => c.id === id);
     if (!p) return;
+    setTargetSizeMb(null);
     setPreset(id);
     setWidth(p.width);
     setHeight(p.height);
@@ -416,6 +505,169 @@ export const ExportModal: React.FC = () => {
     setAudioSampleRate(p.audioSampleRate);
     setAudioBitrateKbps(p.audioBitrateKbps);
     setQuality(p.quality);
+  };
+
+  const applyTargetSizeAutoFit = (mb: number) => {
+    const cleanMb = Math.max(2, Math.min(4096, Number(mb) || 50));
+    const durSec = Math.max(0.5, manifest.durSec);
+    // Reserve AAC audio budget + 8% MP4 mux/VBR headroom
+    const totalBitsPerSec = (cleanMb * 1024 * 1024 * 8) / durSec;
+    const effectiveAudioKbps = cleanMb <= 25 && durSec > 60 ? 128 : audioBitrateKbps;
+    if (effectiveAudioKbps !== audioBitrateKbps) {
+      setAudioBitrateKbps(effectiveAudioKbps as 128 | 192 | 256 | 320);
+    }
+    const videoBps = Math.max(350_000, (totalBitsPerSec - effectiveAudioKbps * 1000) * 0.92);
+    const vbrMbps = Math.max(0.4, Math.min(180, Math.round((videoBps / 1_000_000) * 10) / 10));
+    setTargetSizeMb(cleanMb);
+    setCustomTargetInput(String(cleanMb));
+    setRateControl('vbr');
+    setTargetBitrateMbps(vbrMbps);
+    setMaxBitrateMbps(Math.round(vbrMbps * 1.2 * 10) / 10);
+  };
+
+  const tightenTargetSizeFit = () => {
+    if (!targetSizeMb || !sizeProbe?.ok || sizeProbe.measuredTotalBytes <= 0) return;
+    const targetBytes = targetSizeMb * 1024 * 1024;
+    const ratio = (targetBytes / sizeProbe.measuredTotalBytes) * 0.92;
+    const nextMbps = Math.max(0.35, Math.min(180, Math.round(targetBitrateMbps * ratio * 10) / 10));
+    setRateControl('vbr');
+    setTargetBitrateMbps(nextMbps);
+    setMaxBitrateMbps(Math.round(nextMbps * 1.15 * 10) / 10);
+  };
+
+  const buildPayloadForAspect = (basePayload: ProjectPayload, targetW: number, targetH: number): ProjectPayload => {
+    const targetAspect = targetW >= targetH ? '16:9' : '9:16';
+    const baseIsLandscape = sourceW >= sourceH;
+    const targetIsLandscape = targetW >= targetH;
+    if (baseIsLandscape === targetIsLandscape) {
+      return { ...basePayload, aspectRatio: targetAspect };
+    }
+    // Companion aspect pass: auto-enable clean contain + blurred-bg framing on mismatched visual clips
+    return {
+      ...basePayload,
+      aspectRatio: targetAspect,
+      clips: basePayload.clips.map((c) => {
+        if (c.kind !== 'video' && c.kind !== 'image') return c;
+        return {
+          ...c,
+          transform: {
+            ...c.transform,
+            fit: 'contain',
+            x: 0,
+            y: 0,
+            scale: 1,
+          },
+          videoFx: {
+            ...c.videoFx,
+            blurBg: true,
+            blurBgStrength: c.videoFx?.blurBgStrength ?? 0.65,
+          },
+        };
+      }),
+    };
+  };
+
+  const handleBatchMultiAspectExport = async () => {
+    if (!window.shutdacut?.pickExportFolder) {
+      pushToast('Batch Multi-Aspect export runs inside Electron desktop', 'info');
+      return;
+    }
+    const basePayload = getProjectPayload();
+    if (basePayload.clips.length === 0) {
+      pushToast('Timeline is empty — add a clip first', 'info');
+      return;
+    }
+    setIsPlaying(false);
+    const outDir = await window.shutdacut.pickExportFolder();
+    if (!outDir) return;
+
+    const safeBase = projectName.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'ShutDaCut-Export';
+    const sep = outDir.includes('\\') ? '\\' : '/';
+    const cleanDir = outDir.replace(/[\\/]+$/, '');
+    const passes: Array<{ label: string; w: number; h: number; file: string }> = [
+      { label: '16:9 Landscape', w: 1920, h: 1080, file: `${cleanDir}${sep}${safeBase}_16x9.mp4` },
+      { label: '9:16 Reels / Shorts', w: 1080, h: 1920, file: `${cleanDir}${sep}${safeBase}_9x16.mp4` },
+    ];
+
+    exportStartRef.current = Date.now();
+    batchRunningRef.current = true;
+    setLiveWallSec(0);
+    setFinalElapsedSec(null);
+    setExporting(true);
+    setIsExporting(true);
+
+    let exportedCount = 0;
+    let lastOutputPath = '';
+    try {
+      for (let i = 0; i < passes.length; i++) {
+        const pass = passes[i];
+        setBatchStatus(`Batch ${i + 1}/${passes.length}: ${pass.label}`);
+        const passPayload = buildPayloadForAspect(basePayload, pass.w, pass.h);
+        const cfg: ExportConfig = {
+          outputPath: pass.file,
+          width: pass.w,
+          height: pass.h,
+          fps,
+          preset: pass.w >= pass.h ? 'youtube_1080' : 'reels',
+          encoder,
+          codec,
+          quality,
+          rateControl,
+          targetBitrateMbps: rateControl === 'vbr' ? targetBitrateMbps : undefined,
+          maxBitrateMbps: rateControl === 'vbr' ? Math.max(targetBitrateMbps, maxBitrateMbps) : undefined,
+          gopFrames,
+          audioSampleRate,
+          audioBitrateKbps,
+          audioVoicePolish,
+          audioDuckMusic,
+          useInOutRange: hasValidRange && useInOutRange,
+          aiEnhance: 'none',
+          performanceMode: 'smooth',
+        };
+
+        let createdTitleFiles: string[] = [];
+        try {
+          const renderedTitles = await renderTitleOverlaysForExport(passPayload, cfg, (msg, pct) => {
+            setProgress({
+              stage: 'preparing',
+              percent: pct,
+              elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
+              totalSec: manifest.durSec,
+              message: `[${i + 1}/2 ${pass.label}] ${msg}`,
+            });
+          });
+          createdTitleFiles = renderedTitles.createdFiles;
+          if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
+            cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
+          }
+          const res = await window.shutdacut.startExport(passPayload, cfg);
+          if (!res.ok) {
+            if (res.error && res.error !== 'Export cancelled') {
+              pushToast(`Batch ${pass.label} failed: ${res.error}`, 'error');
+            }
+            break;
+          }
+          exportedCount += 1;
+          lastOutputPath = res.outputPath || pass.file;
+        } finally {
+          if (createdTitleFiles.length > 0) {
+            window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
+          }
+        }
+      }
+      if (exportedCount === 2) {
+        pushToast('Batch exported 16:9 + 9:16 MP4s!', 'success');
+        if (chimeRef.current) playCompletionChime();
+        if (lastOutputPath && openFolderRef.current) {
+          window.shutdacut.revealInFolder(lastOutputPath);
+        }
+      }
+    } finally {
+      batchRunningRef.current = false;
+      setBatchStatus(null);
+      setIsExporting(false);
+      setExporting(false);
+    }
   };
 
   const handleStartExport = async () => {
@@ -755,20 +1007,86 @@ export const ExportModal: React.FC = () => {
                   </div>
                   <input
                     type="range"
-                    min={4}
+                    min={0.5}
                     max={100}
-                    step={2}
+                    step={0.5}
                     disabled={exporting}
                     value={targetBitrateMbps}
                     onChange={(e) => {
                       const v = Number(e.target.value);
+                      setTargetSizeMb(null);
                       setTargetBitrateMbps(v);
-                      setMaxBitrateMbps(Math.round(v * 1.25));
+                      setMaxBitrateMbps(Math.round(v * 1.25 * 10) / 10);
                     }}
                     className="w-full accent-signal-500"
                   />
                 </div>
               )}
+
+              {/* Target-Size Auto-Fit (verified by real FFmpeg encode probe!) */}
+              <div className="pt-2.5 border-t border-[var(--hairline)] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
+                    <Target className="w-3.5 h-3.5 text-signal-400" />
+                    <span>Target-Size Auto-Fit</span>
+                  </span>
+                  {targetSizeMb !== null && (
+                    <button
+                      type="button"
+                      disabled={exporting}
+                      onClick={() => {
+                        setTargetSizeMb(null);
+                        setRateControl('cq');
+                      }}
+                      className="text-[10px] font-mono text-[#636976] hover:text-[#F1F3F5]"
+                    >
+                      Reset CQ
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { mb: 16, label: '16 MB WhatsApp' },
+                    { mb: 25, label: '25 MB Discord' },
+                    { mb: 50, label: '50 MB Fiverr' },
+                    { mb: 100, label: '100 MB' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.mb}
+                      type="button"
+                      disabled={exporting || manifest.durSec <= 0.1}
+                      onClick={() => applyTargetSizeAutoFit(opt.mb)}
+                      className={`h-6 px-2 rounded border text-[10px] font-mono transition-colors ${
+                        targetSizeMb === opt.mb
+                          ? 'bg-signal-500/20 border-signal-500 text-signal-400 font-semibold'
+                          : 'bg-carbon-850 border-[var(--hairline-strong)] text-[#9AA0AC] hover:text-[#F1F3F5]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1 ml-auto">
+                    <input
+                      type="number"
+                      min={2}
+                      max={4096}
+                      disabled={exporting}
+                      value={customTargetInput}
+                      onChange={(e) => setCustomTargetInput(e.target.value)}
+                      className="w-14 h-6 px-1.5 rounded bg-carbon-850 border border-[var(--hairline-strong)] text-[10px] font-mono text-[#F1F3F5] outline-none"
+                      title="Custom target size in MB"
+                    />
+                    <button
+                      type="button"
+                      disabled={exporting || manifest.durSec <= 0.1}
+                      onClick={() => applyTargetSizeAutoFit(Number(customTargetInput))}
+                      className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/40 text-[10px] font-medium text-signal-400"
+                    >
+                      Fit MB
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Audio & GPU Performance Panel */}
@@ -977,12 +1295,44 @@ export const ExportModal: React.FC = () => {
                     </div>
                   </div>
                   <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
-                    <div className="text-[10px] text-[#636976]">Bitrate / Tier</div>
-                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5">
-                      {rateControl === 'vbr'
-                        ? `${targetBitrateMbps}M VBR`
-                        : `${autoBitrateMbps}M · ${quality === 'high' ? 'Master' : quality === 'fast' ? 'Draft' : 'Balanced'}`}
+                    <div className="flex items-center justify-between text-[10px] text-[#636976]">
+                      <span>Measured Size</span>
+                      {probingSize && <Loader2 className="w-2.5 h-2.5 animate-spin text-signal-400" />}
                     </div>
+                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5 flex items-center justify-between gap-1">
+                      <span>
+                        {probingSize
+                          ? 'Measuring…'
+                          : sizeProbe?.ok
+                            ? formatBytes(sizeProbe.measuredTotalBytes)
+                            : rateControl === 'vbr'
+                              ? `${targetBitrateMbps}M VBR`
+                              : `${autoBitrateMbps}M · ${quality === 'high' ? 'Master' : quality === 'fast' ? 'Draft' : 'Balanced'}`}
+                      </span>
+                      {targetSizeMb !== null && sizeProbe?.ok && !probingSize && (
+                        sizeProbe.measuredTotalBytes <= targetSizeMb * 1024 * 1024 * 1.04 ? (
+                          <span className="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-400">
+                            ≤ {targetSizeMb}M
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={tightenTargetSizeFit}
+                            className="text-[9px] px-1 rounded bg-amber-500/25 text-amber-300 hover:bg-amber-500/40"
+                            title="Measured encode exceeded target MB — click to tighten VBR"
+                          >
+                            Tighten
+                          </button>
+                        )
+                      )}
+                    </div>
+                    {sizeProbe?.ok && !probingSize && (
+                      <div className="text-[9px] font-mono text-[#636976] truncate mt-0.5">
+                        {sizeProbe.isExactFullEncode
+                          ? `Exact real encode · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`
+                          : `Real ${sizeProbe.sampleDurationSec.toFixed(1)}s probe · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1182,6 +1532,15 @@ export const ExportModal: React.FC = () => {
               className="h-8 px-4 rounded-lg bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-xs font-medium text-[#F1F3F5] transition-colors"
             >
               {exporting ? 'Cancel Render' : 'Close'}
+            </button>
+            <button
+              onClick={handleBatchMultiAspectExport}
+              disabled={exporting}
+              className="h-8 px-3 rounded-lg bg-carbon-800 hover:bg-carbon-750 disabled:opacity-50 border border-signal-500/45 text-xs font-semibold text-signal-400 flex items-center gap-1.5 transition-colors"
+              title="Export both 16:9 Landscape (1920×1080) and 9:16 Reels/Shorts (1080×1920) MP4s in one click"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{batchStatus || 'Batch 16:9 + 9:16'}</span>
             </button>
             <button
               onClick={handleStartExport}

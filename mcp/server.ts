@@ -270,6 +270,10 @@ server.tool(
     assetId: z.string().min(1).describe('Asset ID from get_timeline_state or import_media'),
     trackId: z.string().optional().describe('Target track ID (e.g. "track-v1", "track-a2")'),
     startMs: z.number().min(0).optional().describe('Start time on timeline in milliseconds'),
+    sourceInMs: z.number().min(0).optional().describe('Direct source trim in-point (ms)'),
+    sourceOutMs: z.number().min(50).optional().describe('Direct source trim out-point (ms)'),
+    durationMs: z.number().min(50).optional().describe('Optional explicit timeline duration (ms)'),
+    speed: z.number().min(0.25).max(8).optional().describe('Optional playback speed multiplier'),
   },
   async (args) => {
     try {
@@ -288,8 +292,11 @@ server.tool(
     startMs: z.number().min(0).optional().describe('Move clip to this timeline start time (ms)'),
     trackId: z.string().optional().describe('Move clip to this track ID'),
     trimLeftStartMs: z.number().min(0).optional().describe('Trim left edge to this timeline timestamp (ms)'),
+    sourceInMs: z.number().min(0).optional().describe('Direct source trim in-point (ms)'),
+    sourceOutMs: z.number().min(50).optional().describe('Direct source trim out-point (ms)'),
     durationMs: z.number().min(50).optional().describe('Set new clip duration by trimming right edge (ms)'),
     speed: z.number().min(0.25).max(8).optional().describe('Playback speed multiplier (e.g. 1.25, 0.5)'),
+    pitchLock: z.boolean().optional().describe('Keep audio pitch locked when speed != 1 (default true)'),
     volume: z.number().min(0).max(2).optional().describe('Audio gain multiplier (0..2, 1 = 100%)'),
     fadeInMs: z.number().min(0).optional().describe('Fade-in duration (ms)'),
     fadeOutMs: z.number().min(0).optional().describe('Fade-out duration (ms)'),
@@ -614,6 +621,133 @@ server.tool(
   async (args) => {
     try {
       return jsonText(await callBridge('export_video', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'add_track',
+  'Dynamically add a new Video, Text, Music, SFX, or Dialogue track to the timeline.',
+  {
+    type: z.enum(['video', 'text', 'audio']).default('audio'),
+    role: z.enum(['video', 'overlay', 'text', 'dialogue', 'music', 'sfx']).optional(),
+    name: z.string().optional().describe('Optional display name for the new track'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('add_track', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'remove_track',
+  'Remove an extra track (and its clips) from the timeline with full Undo support.',
+  {
+    trackId: z.string().min(1).describe('Track ID from get_timeline_state'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('remove_track', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'reorder_tracks',
+  'Drag-reorder a track up or down to change video layer z-order or audio grouping.',
+  {
+    fromIndex: z.number().int().min(0),
+    toIndex: z.number().int().min(0),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('reorder_tracks', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'analyze_audio',
+  'Analyze a clip’s audio to return BPM, beat timestamps, downbeats, silence ranges, and a loudness envelope curve.',
+  {
+    clipId: z.string().optional().describe('Target audio or video clip ID'),
+    sensitivity: z.number().min(0.2).max(1).default(0.55),
+    thresholdDb: z.number().min(-60).max(-10).default(-35),
+    minSilenceMs: z.number().min(150).max(5000).default(500),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('analyze_audio', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'set_grid_layout',
+  'Arrange selected or specified video clips into a gapless 2-Up Split, 3-Up 9:16 Triptych, 4-Up Quad, or PiP layout.',
+  {
+    preset: z.enum(['2_side', '2_stack', '3_triptych', '3_grid', '4_grid', 'pip_br', 'pip_tr']).default('3_triptych'),
+    clipIds: z.array(z.string()).optional().describe('Optional clip IDs to include in the grid'),
+    faceAwareBias: z.boolean().default(true).describe('Shift vertical crop upward toward faces/eyes'),
+    borderWidth: z.number().min(0).max(24).optional().describe('Divider/border stroke width in px'),
+    borderColor: z.string().optional().describe('Divider/border hex color'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('set_grid_layout', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'batch_edit_timeline',
+  'Atomically apply moves, sourceInMs/sourceOutMs trims, speed, volume, or transform edits across 30+ clips in one transaction with configurable collision handling.',
+  {
+    collisionMode: z.enum(['overwrite', 'ripple', 'shift']).default('overwrite'),
+    operations: z
+      .array(
+        z.object({
+          clipId: z.string().min(1),
+          trackId: z.string().optional(),
+          startMs: z.number().min(0).optional(),
+          sourceInMs: z.number().min(0).optional(),
+          sourceOutMs: z.number().min(50).optional(),
+          durationMs: z.number().min(50).optional(),
+          speed: z.number().min(0.25).max(8).optional(),
+          pitchLock: z.boolean().optional(),
+          volume: z.number().min(0).max(2).optional(),
+          disabled: z.boolean().optional(),
+          fadeInMs: z.number().min(0).optional(),
+          fadeOutMs: z.number().min(0).optional(),
+          transform: z
+            .object({
+              x: z.number().optional(),
+              y: z.number().optional(),
+              scale: z.number().optional(),
+              rotation: z.number().optional(),
+              opacity: z.number().optional(),
+            })
+            .optional(),
+        })
+      )
+      .min(1),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('batch_edit_timeline', args));
     } catch (err) {
       return errorResult(err);
     }

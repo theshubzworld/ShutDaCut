@@ -722,8 +722,30 @@ function drawVisualClip(
   const finalCy = cy + anim.dyNorm * canvasH;
   const finalRot = rotation + anim.rotDeg;
   const finalScaleMul = trScaleMul * anim.scaleMul;
-  ctx.translate(finalCx, finalCy);
-  if (Math.abs(finalRot) > 0.1) ctx.rotate((finalRot * Math.PI) / 180);
+  // P2 Beat-Synced Impact Shake & Directional Whip-Pan Entry Blur
+  let impactDx = 0;
+  let impactDy = 0;
+  let impactRot = 0;
+  let whipBlurPx = 0;
+  if (!rawBeforeMode && clip.videoFx) {
+    const localMs = Math.max(0, timeMs - clip.timelineStartMs);
+    if ((clip.videoFx.impactShake ?? 0) > 0.02 && localMs < 420) {
+      const k = Math.min(1, clip.videoFx.impactShake || 0);
+      const decay = Math.exp(-localMs / 135);
+      const tSec = localMs / 1000;
+      impactDx = Math.sin(tSec * 72) * canvasW * 0.018 * k * decay;
+      impactDy = Math.cos(tSec * 58) * canvasH * 0.014 * k * decay;
+      impactRot = Math.sin(tSec * 64) * 2.4 * k * decay;
+    }
+    if ((clip.videoFx.whipBlur ?? 0) > 0.02 && localMs < 240) {
+      const k = Math.min(1, clip.videoFx.whipBlur || 0);
+      const decay = 1 - localMs / 240;
+      whipBlurPx = 14 * k * decay * decay;
+    }
+  }
+
+  ctx.translate(finalCx + impactDx, finalCy + impactDy);
+  if (Math.abs(finalRot + impactRot) > 0.1) ctx.rotate(((finalRot + impactRot) * Math.PI) / 180);
   if (finalScaleMul !== 1) ctx.scale(finalScaleMul, finalScaleMul);
   if (flipH || flipV) ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
 
@@ -753,7 +775,8 @@ function drawVisualClip(
   }
 
   const baseColorFilter = rawBeforeMode ? 'none' : cssFilterForColor(clip.color);
-  const animBlurFilter = anim.blurPx > 0.4 ? `blur(${anim.blurPx.toFixed(1)}px)` : '';
+  const totalBlurPx = Math.max(anim.blurPx, whipBlurPx);
+  const animBlurFilter = totalBlurPx > 0.4 ? `blur(${totalBlurPx.toFixed(1)}px)` : '';
   ctx.filter =
     animBlurFilter && baseColorFilter !== 'none'
       ? `${baseColorFilter} ${animBlurFilter}`
@@ -790,7 +813,8 @@ function drawVisualClip(
       sx = effSrcX + (effSrcW - sw) / 2;
     } else {
       sh = effSrcW / boxAspect;
-      sy = effSrcY + (effSrcH - sh) / 2;
+      const faceBias = Math.max(-0.35, Math.min(0.35, evalT.faceCropBias || 0));
+      sy = effSrcY + (effSrcH - sh) * (0.5 - faceBias);
     }
     const asx = sx * keyScaleX;
     const asy = sy * keyScaleY;
@@ -904,6 +928,16 @@ function drawVisualClip(
     ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
   }
 
+  // P2 Optional Per-Clip Border Stroke / Grid Divider (clean rounded stroke)
+  if ((evalT.borderWidth ?? 0) > 0.3) {
+    const bw = Math.max(1, ((evalT.borderWidth || 0) / 1080) * canvasW);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.strokeStyle = evalT.borderColor || '#0C0D0F';
+    ctx.lineWidth = bw * 2;
+    drawRoundedRectPath(ctx, -clipW / 2, -clipH / 2, clipW, clipH, scaledRadius);
+    ctx.stroke();
+  }
+
   ctx.restore();
 
   return {
@@ -930,7 +964,7 @@ function drawTextClip(
 
   const evalT = evaluateClipTransform(clip, timeMs);
   const cx = canvasW * (0.5 + evalT.x * 0.5);
-  const cy = canvasH * st.yPos;
+  const cy = canvasH * Math.max(0.04, Math.min(0.96, st.yPos + evalT.y * 0.5));
   // Vertical/narrow aspect scaling (Recordme pattern) so captions never clip on 9:16 reels
   const narrowFactor = canvasW < canvasH ? Math.max(0.72, canvasW / (canvasH * 0.72)) : 1;
   const fontSize = Math.max(
@@ -960,13 +994,14 @@ function drawTextClip(
   const textAnim = evaluateClipAnimation(clip.animation, timeMs - clip.timelineStartMs, clip.durationMs);
 
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, textAnim.alphaMul));
+  ctx.globalAlpha = Math.max(0, Math.min(1, (evalT.opacity ?? 1) * textAnim.alphaMul));
   if (textAnim.blurPx > 0.4) {
     ctx.filter = `blur(${textAnim.blurPx.toFixed(1)}px)`;
   }
   ctx.translate(cx + textAnim.dxNorm * canvasW, cy + textAnim.dyNorm * canvasH);
-  if (Math.abs(textAnim.rotDeg) > 0.1) {
-    ctx.rotate((textAnim.rotDeg * Math.PI) / 180);
+  const totalTextRot = (evalT.rotation || 0) + textAnim.rotDeg;
+  if (Math.abs(totalTextRot) > 0.1) {
+    ctx.rotate((totalTextRot * Math.PI) / 180);
   }
   const baseTextScale = st.preset === 'hormozi' || st.preset === 'karaoke' ? popScale : 1;
   const totalTextScale = baseTextScale * textAnim.scaleMul;
@@ -1000,17 +1035,32 @@ function drawTextClip(
   }
   if (curLine.length > 0) lines.push(curLine);
 
-  const lineHeight = fontSize * 1.28;
+  const lineHeight = fontSize * (st.lineHeight ?? 1.28);
   const totalH = lines.length * lineHeight;
   const lineWidths = lines.map(
     (ln) => ln.reduce((acc, w) => acc + w.width, 0) + spaceW * Math.max(0, ln.length - 1)
   );
   const widest = Math.max(...lineWidths, fontSize * 2);
 
-  const padX = fontSize * 0.44;
-  const padY = fontSize * 0.24;
+  const padX = st.backdropEnabled ? (st.backdropPadding ?? 20) * (canvasW / 1080) : fontSize * 0.44;
+  const padY = st.backdropEnabled ? (st.backdropPadding ?? 20) * 0.65 * (canvasW / 1080) : fontSize * 0.24;
 
-  if (st.bgColor && st.bgColor !== 'transparent') {
+  if (st.backdropEnabled) {
+    const rad = (st.backdropRadius ?? 18) * (canvasW / 1080);
+    ctx.save();
+    ctx.globalAlpha *= st.backdropOpacity ?? 0.72;
+    ctx.fillStyle = st.backdropColor || '#0C0D0F';
+    drawRoundedRectPath(
+      ctx,
+      -widest / 2 - padX,
+      -totalH / 2 - padY,
+      widest + padX * 2,
+      totalH + padY * 2,
+      rad
+    );
+    ctx.fill();
+    ctx.restore();
+  } else if (st.bgColor && st.bgColor !== 'transparent') {
     ctx.fillStyle = st.bgColor;
     drawRoundedRectPath(
       ctx,
@@ -1048,12 +1098,22 @@ function drawTextClip(
       }
       ctx.textAlign = 'left';
 
+      if (st.strokeWidth && st.strokeWidth > 0.2) {
+        ctx.lineWidth = Math.max(1, st.strokeWidth * (canvasW / 1080) * 2);
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = st.strokeColor || '#0C0D0F';
+        ctx.strokeText(w.word, wx, ly);
+      }
       if (st.preset === 'neon') {
         ctx.shadowColor = st.accentColor;
         ctx.shadowBlur = fontSize * 0.4;
         ctx.lineWidth = Math.max(2, fontSize * 0.08);
         ctx.strokeStyle = st.accentColor;
         ctx.strokeText(w.word, wx, ly);
+      } else if (st.shadowOpacity !== undefined || st.shadowBlur !== undefined) {
+        ctx.shadowColor = st.shadowColor || `rgba(0,0,0,${st.shadowOpacity ?? 0.72})`;
+        ctx.shadowBlur = (st.shadowBlur ?? 10) * (canvasW / 1080);
+        ctx.shadowOffsetY = (st.shadowOffsetY ?? 4) * (canvasW / 1080);
       } else if (st.bgColor === 'transparent') {
         ctx.shadowColor = 'rgba(0,0,0,0.78)';
         ctx.shadowBlur = fontSize * 0.2;
@@ -1139,6 +1199,37 @@ function drawOverlays(
   }
 }
 
+let cachedCompClipsRef: TimelineClip[] | null = null;
+let cachedCompOutgoingMap = new Map<string, OutgoingTransitionTail>();
+let cachedCompPrevSet = new Set<string>();
+let cachedCompClipIndexMap = new Map<string, number>();
+
+function getMemoizedClipAdjacency(clips: TimelineClip[]) {
+  if (cachedCompClipsRef === clips) {
+    return {
+      outgoingTailMap: cachedCompOutgoingMap,
+      adjacentPrevSet: cachedCompPrevSet,
+      clipIndexMap: cachedCompClipIndexMap,
+    };
+  }
+  const outgoingTailMap = new Map<string, OutgoingTransitionTail>();
+  const adjacentPrevSet = new Set<string>();
+  const clipIndexMap = new Map<string, number>();
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i];
+    clipIndexMap.set(c.id, i);
+    if (c.disabled || (c.kind !== 'video' && c.kind !== 'image')) continue;
+    const tail = findOutgoingTransitionTail(c, clips);
+    if (tail) outgoingTailMap.set(c.id, tail);
+    if (findAdjacentPrevClip(c, clips)) adjacentPrevSet.add(c.id);
+  }
+  cachedCompClipsRef = clips;
+  cachedCompOutgoingMap = outgoingTailMap;
+  cachedCompPrevSet = adjacentPrevSet;
+  cachedCompClipIndexMap = clipIndexMap;
+  return { outgoingTailMap, adjacentPrevSet, clipIndexMap };
+}
+
 export function renderCompositeFrame(params: RenderFrameParams): {
   selectedRect: ClipOverlayRect | null;
 } {
@@ -1173,15 +1264,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
   ctx.fillRect(0, 0, width, height);
 
   const trackOrder = new Map(tracks.map((t, idx) => [t.id, { track: t, idx }]));
-
-  const clipIndexMap = new Map(clips.map((c, idx) => [c.id, idx]));
-
-  const outgoingTailMap = new Map<string, OutgoingTransitionTail>();
-  for (const c of clips) {
-    if (c.disabled || (c.kind !== 'video' && c.kind !== 'image')) continue;
-    const tail = findOutgoingTransitionTail(c, clips);
-    if (tail) outgoingTailMap.set(c.id, tail);
-  }
+  const { outgoingTailMap, adjacentPrevSet, clipIndexMap } = getMemoizedClipAdjacency(clips);
 
   const visibleNow = clips
     .filter((c) => {
@@ -1383,12 +1466,12 @@ export function renderCompositeFrame(params: RenderFrameParams): {
         let source: HTMLVideoElement | HTMLCanvasElement | null = null;
         if (rawBefore && clip.originalAssetId && beforeVideoElements) {
           const bvid = beforeVideoElements.get(clip.id);
-          const readyB = bvid && bvid.readyState >= 2 && bvid.videoWidth > 0 ? bvid : null;
+          const readyB = bvid && !bvid.seeking && bvid.readyState >= 2 && bvid.videoWidth > 0 ? bvid : null;
           source = readyB || beforeFrameCache?.get(clip.id) || null;
         }
         if (!source) {
           const vid = videoElements.get(clip.id);
-          const readyVid = vid && vid.readyState >= 2 && vid.videoWidth > 0 ? vid : null;
+          const readyVid = vid && !vid.seeking && vid.readyState >= 2 && vid.videoWidth > 0 ? vid : null;
           source = readyVid || frameCache.get(clip.id) || null;
         }
         if (source) {
@@ -1408,7 +1491,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.effTimeMs,
             rawBefore,
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
-            ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
+            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id)
           );
           if (mctx && maskLayer && ov.clip.mask) {
             applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
@@ -1438,7 +1521,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.effTimeMs,
             rawBefore,
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
-            ov.forceNoAdjacent ? false : Boolean(findAdjacentPrevClip(clip, clips))
+            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id)
           );
           if (mctx && maskLayer && ov.clip.mask) {
             applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);

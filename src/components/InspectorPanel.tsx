@@ -41,6 +41,7 @@ import {
   DEFAULT_CHROMA_KEY,
   DEFAULT_COLOR,
   DEFAULT_MASK,
+  DEFAULT_MASTER_AUDIO,
   DEFAULT_TRANSFORM,
   type AiUpscaleProgressEvent,
   type AiUpscaleTask,
@@ -269,6 +270,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const {
     assets,
     clips,
+    masterAudio,
+    updateMasterAudio,
+    placeStemAssetsForClip,
+    applySplitScreenLayout,
+    addEffectAssetToTimeline,
     selectedClipId,
     selectedClipIds,
     inspectorTab,
@@ -312,6 +318,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   } = useEditorStore();
 
   const [scanningSilence, setScanningSilence] = useState(false);
+  const [splittingStems, setSplittingStems] = useState(false);
   const [silenceDb, setSilenceDb] = useState(-35);
   const [minPauseMs, setMinPauseMs] = useState(550);
   const [quickCaptionText, setQuickCaptionText] = useState('New Caption');
@@ -801,6 +808,59 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onStart={commitHistorySnapshot}
                     onChange={(borderRadius) => updateSelectedTransform({ borderRadius })}
                   />
+                  <ProSliderRow
+                    label="Border Stroke"
+                    value={visualClip.transform.borderWidth ?? 0}
+                    min={0}
+                    max={24}
+                    step={1}
+                    display={`${Math.round(visualClip.transform.borderWidth ?? 0)}px`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(borderWidth) => updateSelectedTransform({ borderWidth })}
+                  />
+                  <ProSliderRow
+                    label="Face Bias"
+                    value={visualClip.transform.faceCropBias ?? 0}
+                    min={-0.35}
+                    max={0.35}
+                    step={0.02}
+                    display={`${Math.round((visualClip.transform.faceCropBias ?? 0) * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(faceCropBias) => updateSelectedTransform({ faceCropBias })}
+                  />
+                  <div className="pt-1.5 border-t border-[var(--hairline)] space-y-1">
+                    <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976]">
+                      1-Click Grid Composer (Face-Aware)
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: '2_side', label: '2-Up Split' },
+                          { id: '3_triptych', label: '3-Up 9:16' },
+                          { id: '4_grid', label: '4-Up Quad' },
+                          { id: '2_stack', label: '2-Stack' },
+                          { id: '3_grid', label: '3-Grid' },
+                          { id: 'pip_br', label: 'PiP Corner' },
+                        ] as const
+                      ).map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() =>
+                            applySplitScreenLayout(g.id, {
+                              faceAwareBias: true,
+                              borderWidth: 4,
+                              borderColor: '#0C0D0F',
+                            })
+                          }
+                          className="h-6 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] text-[9.5px] font-mono text-[#D5D9E2]"
+                          title={`Arrange selected/stacked clips into ${g.label} with face-aware vertical crop bias`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                     <span className="text-[11px] text-[#9AA0AC] truncate">Blend Mode</span>
                     <select
@@ -1388,6 +1448,26 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       display={`${Math.round((visualClip.videoFx?.cinemaBars ?? 0) * 100)}%`}
                       onStart={commitHistorySnapshot}
                       onChange={(cinemaBars) => updateSelectedVideoFx({ cinemaBars })}
+                    />
+                    <ProSliderRow
+                      label="Impact Shake"
+                      value={visualClip.videoFx?.impactShake ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.impactShake ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(impactShake) => updateSelectedVideoFx({ impactShake })}
+                    />
+                    <ProSliderRow
+                      label="Whip Blur"
+                      value={visualClip.videoFx?.whipBlur ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.whipBlur ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(whipBlur) => updateSelectedVideoFx({ whipBlur })}
                     />
                   </div>
                 </Accordion>
@@ -2794,6 +2874,40 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     onStart={commitHistorySnapshot}
                     onChange={(fadeOutMs) => updateSelectedClips({ fadeOutMs }, false)}
                   />
+                  <div className="pt-1.5 border-t border-[var(--hairline)] space-y-2">
+                    <ProSliderRow
+                      label="Audio Pace"
+                      value={audioClip.speed}
+                      min={0.25}
+                      max={4}
+                      step={0.05}
+                      display={`${audioClip.speed.toFixed(2)}×`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(speed) => {
+                        const clamped = Math.max(0.25, Math.min(4, Number(speed.toFixed(2))));
+                        const nextDur = Math.max(
+                          60,
+                          Math.round((audioClip.durationMs * audioClip.speed) / clamped)
+                        );
+                        updateSelectedClips({ speed: clamped, durationMs: nextDur }, false);
+                      }}
+                    />
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <div>
+                        <div className="text-[11px] font-medium text-[#F1F3F5]">Pitch Lock (Rubberband)</div>
+                        <div className="text-[10px] text-[#636976]">
+                          Keep voice &amp; music key natural at 0.25×–4×
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateSelectedClips({ pitchLock: !(audioClip.pitchLock !== false) })}
+                        className={`pro-switch ${audioClip.pitchLock !== false ? 'is-on' : ''}`}
+                      >
+                        <span className="pro-switch-thumb" />
+                      </button>
+                    </label>
+                  </div>
                   {audioClip.kind === 'audio' && (
                     <div className="pt-1 space-y-1">
                       <div className="text-[10px] font-semibold text-[#9AA0AC]">Audio Stretch / Fit to Timeline</div>
@@ -2955,6 +3069,247 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 </Accordion>
               </>
             )}
+
+            {audioClip && (
+              <Accordion title="Vocal / Instrumental Stem Splitter" defaultOpen={false}>
+                <div className="text-[10px] text-[#9AA0AC] leading-relaxed">
+                  Split any song or dialogue track locally into separate{' '}
+                  <span className="text-[#F1F3F5] font-medium">Vocals</span> and{' '}
+                  <span className="text-[#F1F3F5] font-medium">Instrumental (NoVocals)</span> tracks right on your timeline.
+                </div>
+                <button
+                  type="button"
+                  disabled={splittingStems || !audioClip.assetId}
+                  onClick={async () => {
+                    const srcAsset = assets.find((a) => a.id === audioClip.assetId);
+                    if (!srcAsset || !window.shutdacut?.splitAudioStems) {
+                      pushToast('Stem splitter requires a desktop audio/video file', 'error');
+                      return;
+                    }
+                    setSplittingStems(true);
+                    pushToast(`Splitting Vocals & Instrumental for "${srcAsset.name}"…`, 'info');
+                    try {
+                      const res = await window.shutdacut.splitAudioStems({
+                        filePath: srcAsset.filePath,
+                        mode: 'ai_or_dsp',
+                      });
+                      if (res.ok && res.vocalsAsset && res.instrumentalAsset) {
+                        placeStemAssetsForClip(audioClip.id, res.vocalsAsset, res.instrumentalAsset);
+                      } else {
+                        pushToast(res.error || 'Stem split failed', 'error');
+                      }
+                    } catch (err) {
+                      pushToast(err instanceof Error ? err.message : 'Stem split error', 'error');
+                    } finally {
+                      setSplittingStems(false);
+                    }
+                  }}
+                  className="w-full h-7 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-[11px] font-bold flex items-center justify-center gap-1.5"
+                >
+                  {splittingStems ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{splittingStems ? 'Splitting Stems…' : 'Split Vocals / Instrumental'}</span>
+                </button>
+              </Accordion>
+            )}
+
+            <Accordion
+              title="Master Audio Mastering Strip"
+              defaultOpen={!audioClip}
+              rightSlot={
+                <button
+                  type="button"
+                  onClick={() => updateMasterAudio({ enabled: !masterAudio.enabled })}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono border ${
+                    masterAudio.enabled
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-carbon-900 text-[#636976] border-[var(--hairline)]'
+                  }`}
+                >
+                  {masterAudio.enabled ? 'ON' : 'BYPASS'}
+                </button>
+              }
+            >
+              <div className="grid grid-cols-4 gap-1">
+                {[
+                  {
+                    label: '-14 LUFS',
+                    apply: () =>
+                      updateMasterAudio({
+                        enabled: true,
+                        normalizeLufs: true,
+                        targetLufs: -14,
+                        truePeakLimiter: true,
+                        eqSubBass: 0,
+                        eqPresence: 1.5,
+                        eqAir: 1,
+                        masterVolume: 1,
+                      }),
+                  },
+                  {
+                    label: 'Reels',
+                    apply: () =>
+                      updateMasterAudio({
+                        enabled: true,
+                        normalizeLufs: true,
+                        targetLufs: -12,
+                        truePeakLimiter: true,
+                        eqSubBass: 2.5,
+                        eqPresence: 2,
+                        eqAir: 1.5,
+                        masterVolume: 1,
+                      }),
+                  },
+                  {
+                    label: 'Cinema',
+                    apply: () =>
+                      updateMasterAudio({
+                        enabled: true,
+                        normalizeLufs: true,
+                        targetLufs: -16,
+                        truePeakLimiter: true,
+                        eqSubBass: 2,
+                        eqPresence: 0.5,
+                        eqAir: 1,
+                        masterVolume: 1,
+                      }),
+                  },
+                  {
+                    label: 'Flat',
+                    apply: () => updateMasterAudio({ ...DEFAULT_MASTER_AUDIO }),
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={preset.apply}
+                    className="h-6 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#D5D9E2]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <label className="flex items-center justify-between cursor-pointer pt-1">
+                <div>
+                  <div className="text-[11px] font-medium text-[#F1F3F5]">Loudness Normalize</div>
+                  <div className="text-[10px] text-[#636976]">EBU R128 export target ({masterAudio.targetLufs} LUFS)</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateMasterAudio({ normalizeLufs: !masterAudio.normalizeLufs })}
+                  className={`pro-switch ${masterAudio.normalizeLufs ? 'is-on' : ''}`}
+                >
+                  <span className="pro-switch-thumb" />
+                </button>
+              </label>
+
+              {masterAudio.normalizeLufs && (
+                <ProSliderRow
+                  label="Target LUFS"
+                  value={masterAudio.targetLufs}
+                  min={-22}
+                  max={-9}
+                  step={1}
+                  display={`${masterAudio.targetLufs} LUFS`}
+                  onChange={(targetLufs) => updateMasterAudio({ targetLufs })}
+                />
+              )}
+
+              <label className="flex items-center justify-between cursor-pointer">
+                <div>
+                  <div className="text-[11px] font-medium text-[#F1F3F5]">True-Peak Limiter (-1 dBTP)</div>
+                  <div className="text-[10px] text-[#636976]">Prevents digital clipping on preview &amp; export</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => updateMasterAudio({ truePeakLimiter: !masterAudio.truePeakLimiter })}
+                  className={`pro-switch ${masterAudio.truePeakLimiter ? 'is-on' : ''}`}
+                >
+                  <span className="pro-switch-thumb" />
+                </button>
+              </label>
+
+              <ProSliderRow
+                label="Sub-Bass"
+                value={masterAudio.eqSubBass}
+                min={-12}
+                max={12}
+                step={0.5}
+                display={`${masterAudio.eqSubBass >= 0 ? '+' : ''}${masterAudio.eqSubBass.toFixed(1)}dB`}
+                onChange={(eqSubBass) => updateMasterAudio({ eqSubBass })}
+              />
+              <ProSliderRow
+                label="Presence"
+                value={masterAudio.eqPresence}
+                min={-12}
+                max={12}
+                step={0.5}
+                display={`${masterAudio.eqPresence >= 0 ? '+' : ''}${masterAudio.eqPresence.toFixed(1)}dB`}
+                onChange={(eqPresence) => updateMasterAudio({ eqPresence })}
+              />
+              <ProSliderRow
+                label="Air (12kHz)"
+                value={masterAudio.eqAir}
+                min={-12}
+                max={12}
+                step={0.5}
+                display={`${masterAudio.eqAir >= 0 ? '+' : ''}${masterAudio.eqAir.toFixed(1)}dB`}
+                onChange={(eqAir) => updateMasterAudio({ eqAir })}
+              />
+              <ProSliderRow
+                label="Master Gain"
+                value={masterAudio.masterVolume}
+                min={0}
+                max={2}
+                step={0.05}
+                display={`${Math.round(masterAudio.masterVolume * 100)}%`}
+                onChange={(masterVolume) => updateMasterAudio({ masterVolume })}
+              />
+            </Accordion>
+
+            <Accordion title="Built-In Impact SFX Generator" defaultOpen={false}>
+              <div className="text-[10px] text-[#9AA0AC] leading-relaxed">
+                Drop synthesized studio transitions &amp; beat impacts directly at the playhead onto an SFX track.
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { id: 'whoosh', label: 'Whoosh' },
+                    { id: 'riser', label: 'Cinema Riser' },
+                    { id: 'sub_drop', label: '808 Sub Drop' },
+                    { id: 'camera_flash', label: 'Camera Flash' },
+                    { id: 'impact_hit', label: 'Impact Boom' },
+                  ] as const
+                ).map((sfx) => (
+                  <button
+                    key={sfx.id}
+                    type="button"
+                    onClick={async () => {
+                      if (!window.shutdacut?.generateImpactSfx) {
+                        pushToast('Impact SFX requires desktop FFmpeg', 'error');
+                        return;
+                      }
+                      const res = await window.shutdacut.generateImpactSfx(sfx.id);
+                      if (res.ok && res.asset) {
+                        const s = useEditorStore.getState();
+                        let sfxTrack = s.tracks.find((t) => t.type === 'audio' && (t.role === 'sfx' || t.shortLabel.startsWith('SFX')));
+                        const targetTrackId = sfxTrack ? sfxTrack.id : s.addTrack('audio', 'sfx');
+                        addEffectAssetToTimeline(res.asset, { trackId: targetTrackId });
+                      } else {
+                        pushToast(res.error || 'SFX generation failed', 'error');
+                      }
+                    }}
+                    className="h-7 rounded bg-carbon-900 hover:bg-purple-500/20 border border-[var(--hairline)] hover:border-purple-400/50 text-[10.5px] font-medium text-[#F1F3F5]"
+                  >
+                    + {sfx.label}
+                  </button>
+                ))}
+              </div>
+            </Accordion>
 
             <Accordion title="Cut Da Silence (FFmpeg)" defaultOpen={false}>
               <ProSliderRow
@@ -3211,8 +3566,170 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                 step={0.01}
                 display={`${Math.round(textClip.textStyle.yPos * 100)}%`}
                 onStart={commitHistorySnapshot}
-                onChange={(yPos) => updateSelectedTextStyle({ yPos })}
+                onChange={(yPos) => {
+                  updateSelectedTransform({ y: 0 });
+                  updateSelectedTextStyle({ yPos });
+                }}
               />
+
+              {/* P1 3×3 Alignment & Anchor Grid (Works on ALL 100 templates + captions!) */}
+              <div className="pt-1.5 border-t border-[var(--hairline)] space-y-2">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[11px] font-medium text-[#F1F3F5]">3×3 Anchor &amp; Alignment</div>
+                    <div className="text-[9.5px] text-[#636976]">Snap any template (incl. Lower Thirds) to 9 zones</div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-0.5 p-0.5 rounded bg-carbon-900 border border-[var(--hairline)]">
+                    {(
+                      [
+                        { ax: 'left', ay: 'top', x: -0.78, y: 0.14, lbl: 'TL' },
+                        { ax: 'center', ay: 'top', x: 0, y: 0.14, lbl: 'TC' },
+                        { ax: 'right', ay: 'top', x: 0.78, y: 0.14, lbl: 'TR' },
+                        { ax: 'left', ay: 'middle', x: -0.78, y: 0.5, lbl: 'ML' },
+                        { ax: 'center', ay: 'middle', x: 0, y: 0.5, lbl: 'MC' },
+                        { ax: 'right', ay: 'middle', x: 0.78, y: 0.5, lbl: 'MR' },
+                        { ax: 'left', ay: 'bottom', x: -0.78, y: 0.84, lbl: 'BL' },
+                        { ax: 'center', ay: 'bottom', x: 0, y: 0.84, lbl: 'BC' },
+                        { ax: 'right', ay: 'bottom', x: 0.78, y: 0.84, lbl: 'BR' },
+                      ] as const
+                    ).map((cell) => {
+                      const isActive =
+                        (textClip.textStyle?.anchorX || textClip.textStyle?.align) === cell.ax &&
+                        Math.abs((textClip.textStyle?.yPos ?? 0.5) - cell.y) < 0.08;
+                      return (
+                        <button
+                          key={cell.lbl}
+                          type="button"
+                          onClick={() => {
+                            commitHistorySnapshot();
+                            updateSelectedTransform({ x: cell.x, y: 0 });
+                            updateSelectedTextStyle({
+                              align: cell.ax,
+                              anchorX: cell.ax,
+                              anchorY: cell.ay,
+                              yPos: cell.y,
+                            });
+                          }}
+                          className={`w-5 h-4 rounded-[2px] text-[8px] font-mono transition-colors ${
+                            isActive
+                              ? 'bg-signal-500 text-[#0C0D0F] font-bold'
+                              : 'bg-carbon-850 text-[#636976] hover:bg-carbon-750 hover:text-[#F1F3F5]'
+                          }`}
+                          title={`Snap to ${cell.ay} ${cell.ax}`}
+                        >
+                          ·
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <ProSliderRow
+                  label="Line Height"
+                  value={textClip.textStyle.lineHeight ?? 1.25}
+                  min={0.9}
+                  max={2.0}
+                  step={0.05}
+                  display={`${(textClip.textStyle.lineHeight ?? 1.25).toFixed(2)}×`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(lineHeight) => updateSelectedTextStyle({ lineHeight })}
+                />
+
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 cursor-pointer text-[10.5px] text-[#D5D9E2]">
+                    <input
+                      type="checkbox"
+                      checked={textClip.textStyle.autoFit !== false}
+                      onChange={(e) => updateSelectedTextStyle({ autoFit: e.target.checked })}
+                      className="accent-signal-500"
+                    />
+                    <span>Auto-Fit Overflow</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer text-[10.5px] text-[#D5D9E2]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(textClip.textStyle.gradientText)}
+                      onChange={(e) => updateSelectedTextStyle({ gradientText: e.target.checked })}
+                      className="accent-signal-500"
+                    />
+                    <span>Gradient Fill</span>
+                  </label>
+                </div>
+
+                {/* Readability Toolkit: Outline Stroke, Shadow & Frosted Pill Backdrop */}
+                <div className="pt-1.5 border-t border-[var(--hairline)] space-y-1.5">
+                  <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[#636976]">
+                    Readability Toolkit
+                  </div>
+                  <ProSliderRow
+                    label="Outline"
+                    value={textClip.textStyle.strokeWidth ?? 0}
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    display={`${(textClip.textStyle.strokeWidth ?? 0).toFixed(1)}px`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(strokeWidth) => updateSelectedTextStyle({ strokeWidth })}
+                  />
+                  <ProSliderRow
+                    label="Shadow Blur"
+                    value={textClip.textStyle.shadowBlur ?? 12}
+                    min={0}
+                    max={36}
+                    step={1}
+                    display={`${Math.round(textClip.textStyle.shadowBlur ?? 12)}px`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(shadowBlur) => updateSelectedTextStyle({ shadowBlur })}
+                  />
+                  <ProSliderRow
+                    label="Shadow Opac."
+                    value={textClip.textStyle.shadowOpacity ?? 0.65}
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    display={`${Math.round((textClip.textStyle.shadowOpacity ?? 0.65) * 100)}%`}
+                    onStart={commitHistorySnapshot}
+                    onChange={(shadowOpacity) => updateSelectedTextStyle({ shadowOpacity })}
+                  />
+                  <label className="flex items-center justify-between cursor-pointer pt-0.5">
+                    <div>
+                      <div className="text-[11px] font-medium text-[#F1F3F5]">Frosted Backdrop Pill</div>
+                      <div className="text-[9.5px] text-[#636976]">High-contrast card behind any title</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => updateSelectedTextStyle({ backdropEnabled: !textClip.textStyle?.backdropEnabled })}
+                      className={`pro-switch ${textClip.textStyle.backdropEnabled ? 'is-on' : ''}`}
+                    >
+                      <span className="pro-switch-thumb" />
+                    </button>
+                  </label>
+                  {textClip.textStyle.backdropEnabled && (
+                    <>
+                      <ProSliderRow
+                        label="Pill Opacity"
+                        value={textClip.textStyle.backdropOpacity ?? 0.68}
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        display={`${Math.round((textClip.textStyle.backdropOpacity ?? 0.68) * 100)}%`}
+                        onStart={commitHistorySnapshot}
+                        onChange={(backdropOpacity) => updateSelectedTextStyle({ backdropOpacity })}
+                      />
+                      <ProSliderRow
+                        label="Pill Radius"
+                        value={textClip.textStyle.backdropRadius ?? 18}
+                        min={0}
+                        max={48}
+                        step={2}
+                        display={`${Math.round(textClip.textStyle.backdropRadius ?? 18)}px`}
+                        onStart={commitHistorySnapshot}
+                        onChange={(backdropRadius) => updateSelectedTextStyle({ backdropRadius })}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
               {textClip.textStyle.titleTemplate && (
                 <>
                   <ProSliderRow

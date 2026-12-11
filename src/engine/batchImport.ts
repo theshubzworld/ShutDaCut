@@ -89,7 +89,8 @@ export async function importMediaPathsBatched(
       const idx = cursor++;
       const filePath = uniquePaths[idx];
       try {
-        const asset = await window.shutdacut!.probeMediaFile(filePath, { lightweight });
+        const autoProxy4k = useEditorStore.getState().autoProxy4k;
+        const asset = await window.shutdacut!.probeMediaFile(filePath, { lightweight, autoProxy4k });
         imported.push(asset);
         pendingCommit.push(asset);
         if (pendingCommit.length >= 4) {

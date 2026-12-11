@@ -13,8 +13,8 @@ export function getPlayheadMs(): number {
 }
 
 export function setPlayheadClock(ms: number): void {
-  const clamped = Math.max(0, Math.round(ms));
-  if (clamped === currentMs) return;
+  const clamped = Math.max(0, ms);
+  if (Math.abs(clamped - currentMs) < 0.01) return;
   currentMs = clamped;
   for (const cb of listeners) {
     cb(clamped);
