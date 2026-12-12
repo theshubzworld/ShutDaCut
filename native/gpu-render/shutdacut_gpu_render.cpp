@@ -1938,6 +1938,14 @@ static int runRender(const RenderJob& job) {
         return 11;
     }
 
+    // The Media Foundation encoder can consume a shared surface on a separate GPU queue.
+    // Reference counts alone don't tell us when the video processor has finished writing it.
+    D3D11_QUERY_DESC readyDesc = { D3D11_QUERY_EVENT, 0 };
+    ComPtr<ID3D11Query> frameReady;
+    if (FAILED(dev->CreateQuery(&readyDesc, &frameReady))) {
+        fprintf(stderr, "ERROR: Cannot synchronize hardware encoder surfaces\n");
+        return 18;
+    }
     constexpr int RING_N = 12;
     ComPtr<ID3D11Texture2D> outNv12Ring[RING_N];
     ComPtr<ID3D11VideoProcessorOutputView> vpOutViews[RING_N];
@@ -2573,7 +2581,11 @@ static int runRender(const RenderJob& job) {
         int ringIdx = f % RING_N;
         {
             int waitMs = 0;
-            while (getRefCount(outNv12Ring[ringIdx].Get()) > ringBaseRef[ringIdx] && waitMs < 4000) {
+            while (getRefCount(outNv12Ring[ringIdx].Get()) > ringBaseRef[ringIdx]) {
+                if (waitMs >= 4000) {
+                    fprintf(stderr, "ERROR: Encoder surface busy at frame %d\n", f);
+                    return 18;
+                }
                 Sleep(1);
                 ++waitMs;
             }
@@ -2581,7 +2593,25 @@ static int runRender(const RenderJob& job) {
         D3D11_VIDEO_PROCESSOR_STREAM stream = {};
         stream.Enable = TRUE;
         stream.pInputSurface = vpInView.Get();
-        vctx->VideoProcessorBlt(vp.Get(), vpOutViews[ringIdx].Get(), (UINT)f, 1, &stream);
+        HRESULT blt = vctx->VideoProcessorBlt(vp.Get(), vpOutViews[ringIdx].Get(), (UINT)f, 1, &stream);
+        if (FAILED(blt)) {
+            fprintf(stderr, "ERROR: Video conversion failed at frame %d (hr=0x%08X)\n", f, (unsigned)blt);
+            return 18;
+        }
+        ctx->End(frameReady.Get());
+        ctx->Flush();
+        const auto waitStart = std::chrono::steady_clock::now();
+        for (;;) {
+            const HRESULT ready = ctx->GetData(frameReady.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (ready == S_OK) break;
+            const auto waited = std::chrono::steady_clock::now() - waitStart;
+            if (FAILED(ready) || waited >= std::chrono::seconds(5)) {
+                fprintf(stderr, "ERROR: GPU frame %d did not complete (hr=0x%08X)\n", f, (unsigned)ready);
+                return 18;
+            }
+            if (waited < std::chrono::milliseconds(1)) SwitchToThread();
+            else Sleep(1);
+        }
 
         // Pass 5: Zero-Copy WriteSample to Hardware NVENC MFT straight from VRAM!
         ComPtr<IMFMediaBuffer> outBuf;

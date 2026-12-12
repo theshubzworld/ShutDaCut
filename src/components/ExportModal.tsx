@@ -33,6 +33,7 @@ import {
   type ProjectPayload,
   type UpscaleCapabilities,
 } from '../../shared/types';
+import { planExportAi } from '../../shared/exportAi';
 import { renderTitleOverlaysForExport } from '../engine/titleExporter';
 import { useEditorStore } from '../store/editorStore';
 
@@ -269,6 +270,8 @@ export const ExportModal: React.FC = () => {
   const [audioVoicePolish, setAudioVoicePolish] = useState(false);
   const [audioDuckMusic, setAudioDuckMusic] = useState(false);
   const [useInOutRange, setUseInOutRange] = useState(false);
+  const [aiCheck, setAiCheck] = useState<'idle' | 'checking' | 'passed' | 'failed'>('idle');
+  const cancelRequested = useRef(false);
   const [aiEnhance, setAiEnhance] = useState<ExportAiEnhanceId>('none');
   const [openFolderOnDone, setOpenFolderOnDone] = useState(false);
   const [chimeOnDone, setChimeOnDone] = useState(true);
@@ -297,6 +300,12 @@ export const ExportModal: React.FC = () => {
 
   const hasValidRange = inPointMs !== null && outPointMs !== null && outPointMs > inPointMs;
 
+  const aiPlan = planExportAi(aiEnhance, Math.max(128, width - width % 2), Math.max(128, height - height % 2), fps);
+  useEffect(() => {
+    setAiCheck('idle');
+    setProgress(null);
+  }, [aiEnhance, width, height, fps, codec, encoder, useInOutRange, exportModalOpen]);
+
   // Compute exact timeline manifest stats
   const manifest = useMemo(() => {
     const trackMap = new Map(tracks.map((t) => [t.id, t]));
@@ -324,6 +333,7 @@ export const ExportModal: React.FC = () => {
     setHeight(sourceH);
     setFps(projectFps || 30);
     setPreset('source');
+    setAiEnhance('none');
     setRateControl('cq');
     setQuality('high');
     setAudioSampleRate(48000);
@@ -671,6 +681,7 @@ export const ExportModal: React.FC = () => {
   };
 
   const handleStartExport = async () => {
+    if (aiPlan?.problem) return;
     if (!window.shutdacut) {
       pushToast('FFmpeg export runs inside Electron desktop', 'info');
       return;
@@ -715,17 +726,35 @@ export const ExportModal: React.FC = () => {
     exportStartRef.current = Date.now();
     setLiveWallSec(0);
     setFinalElapsedSec(null);
+    cancelRequested.current = false;
     setExporting(true);
     setProgress({
       stage: 'preparing',
       percent: 2,
       elapsedSec: 0,
       totalSec: manifest.durSec,
-      message: 'Preparing Motion Titles & GPU Pipeline…',
+      message: aiPlan ? 'Checking AI on the opening frames...' : 'Preparing Motion Titles & GPU Pipeline…',
     });
 
     let createdTitleFiles: string[] = [];
     try {
+      if (aiPlan) {
+        setAiCheck('checking');
+        setIsExporting(true);
+        await new Promise((r) => window.setTimeout(r, 90));
+        const check = cancelRequested.current ? { ok: false, error: 'Export cancelled' }
+          : await window.shutdacut.checkExportAi(payload, cfg).catch((err: Error) => ({ ok: false, error: err.message }));
+        if (!check.ok || cancelRequested.current) {
+          const cancelled = cancelRequested.current || check.error === 'Export cancelled';
+          setAiCheck(cancelled ? 'idle' : 'failed');
+          setProgress(cancelled
+            ? { stage: 'cancelled', percent: 0, message: 'Export cancelled.' }
+            : { stage: 'error', percent: 0, message: 'AI check failed before rendering', error: check.error });
+          exportStartRef.current = null;
+          return;
+        }
+        setAiCheck('passed');
+      }
       const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
         setProgress({
           stage: 'preparing',
@@ -744,10 +773,15 @@ export const ExportModal: React.FC = () => {
       setIsExporting(true);
       await new Promise((r) => window.setTimeout(r, 90));
 
+      if (cancelRequested.current) {
+        setProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+        return;
+      }
       const res = await window.shutdacut.startExport(payload, cfg);
       setExporting(false);
       if (res.ok) {
-        pushToast('MP4 exported successfully', 'success');
+        if (res.warning) pushToast('Original MP4 saved without AI enhancement', 'info');
+        else pushToast('MP4 exported successfully', 'success');
       } else if (res.error && res.error !== 'Export cancelled') {
         pushToast(`Export failed: ${res.error}`, 'error');
       }
@@ -1287,6 +1321,33 @@ export const ExportModal: React.FC = () => {
                   </span>
                 </div>
 
+                {aiPlan && !batchStatus && progress?.stage !== 'done' && (
+                  <div role="status" className="rounded-lg border border-[var(--hairline-strong)] bg-carbon-850 p-3 text-xs leading-relaxed">
+                    <div className="font-semibold text-[#F1F3F5]">AI export check</div>
+                    {aiPlan.problem ? (
+                      <p className="text-amber-300">{aiPlan.problem}</p>
+                    ) : (
+                      <>
+                        <p className="text-[#C4C9D2]">Base {aiPlan.base} &rarr; AI {aiPlan.output} (H.264)</p>
+                        {aiCheck === 'failed' ? (
+                          <p className="text-amber-300">The sample failed. Your full render hasn't started. Change settings and retry, or turn off AI.</p>
+                        ) : aiCheck === 'checking' ? (
+                          <p className="text-signal-400">Testing up to 2 seconds of your video on the GPU...</p>
+                        ) : (
+                          <p className="text-[#A9AFBC]">
+                            {aiCheck === 'passed' ? 'GPU sample passed.' : 'We test up to 2 seconds of your video first.'}
+                            {' '}If AI fails later, the base MP4 is saved instead.
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {!exporting && (
+                      <button type="button" className="mt-1 font-semibold text-signal-400 hover:underline"
+                        onClick={() => setAiEnhance('none')}>Turn off AI</button>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
                     <div className="text-[10px] text-[#636976]">Frames & Rate</div>
@@ -1296,7 +1357,7 @@ export const ExportModal: React.FC = () => {
                   </div>
                   <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
                     <div className="flex items-center justify-between text-[10px] text-[#636976]">
-                      <span>Measured Size</span>
+                      <span>{aiPlan ? 'Base Size' : 'Measured Size'}</span>
                       {probingSize && <Loader2 className="w-2.5 h-2.5 animate-spin text-signal-400" />}
                     </div>
                     <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5 flex items-center justify-between gap-1">
@@ -1479,6 +1540,11 @@ export const ExportModal: React.FC = () => {
                   </div>
                 )}
 
+                {progress?.warning && (
+                  <p role="status" className="text-xs text-amber-300 break-words bg-amber-500/10 border border-amber-500/25 rounded p-2">
+                    {progress.warning}
+                  </p>
+                )}
                 {progress?.error && (
                   <p className="text-[10px] font-mono text-rose-400 break-all bg-rose-500/10 border border-rose-500/25 rounded p-2">
                     {progress.error}
@@ -1526,7 +1592,10 @@ export const ExportModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               onClick={() => {
-                if (exporting && window.shutdacut) window.shutdacut.cancelExport();
+                if (exporting && window.shutdacut) {
+                  cancelRequested.current = true;
+                  window.shutdacut.cancelExport();
+                }
                 else setExportModalOpen(false);
               }}
               className="h-8 px-4 rounded-lg bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-xs font-medium text-[#F1F3F5] transition-colors"
@@ -1544,11 +1613,11 @@ export const ExportModal: React.FC = () => {
             </button>
             <button
               onClick={handleStartExport}
-              disabled={exporting}
+              disabled={exporting || Boolean(aiPlan?.problem)}
               className="h-8 px-5 rounded-lg bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
             >
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{exporting ? 'Rendering…' : 'Export Master MP4'}</span>
+              <span>{exporting ? (aiCheck === 'checking' ? 'Testing AI...' : 'Rendering...') : aiPlan ? 'Test AI & Export' : 'Export Master MP4'}</span>
             </button>
           </div>
         </div>

@@ -62,6 +62,7 @@ const api: ShutDaCutBridge = {
   pickExportFolder: () => ipcRenderer.invoke('sdc:pick-export-folder'),
   probeExportSize: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:probe-export-size', project, config),
+  checkExportAi: (project, config) => ipcRenderer.invoke('sdc:check-export-ai', project, config),
   startExport: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:start-export', project, config),
   cancelExport: () => ipcRenderer.invoke('sdc:cancel-export'),

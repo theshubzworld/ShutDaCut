@@ -591,6 +591,13 @@ export interface AiUpscaleResult {
   error?: string;
 }
 
+export interface ExportResult {
+  ok: boolean;
+  outputPath?: string;
+  error?: string;
+  warning?: string;
+}
+
 export interface ExportProgressEvent {
   stage: 'preparing' | 'encoding' | 'done' | 'error' | 'cancelled';
   percent: number;
@@ -606,6 +613,7 @@ export interface ExportProgressEvent {
   totalChunks?: number;
   writtenBytes?: number;
   outputBytes?: number;
+  warning?: string;
   outputPath?: string;
   error?: string;
 }
@@ -821,7 +829,8 @@ export interface ShutDaCutBridge {
   pickExportPath: (defaultFileName: string) => Promise<string | null>;
   pickExportFolder?: () => Promise<string | null>;
   probeExportSize?: (project: ProjectPayload, config: ExportConfig) => Promise<ExportSizeProbeResult>;
-  startExport: (project: ProjectPayload, config: ExportConfig) => Promise<{ ok: boolean; outputPath?: string; error?: string }>;
+  checkExportAi: (project: ProjectPayload, config: ExportConfig) => Promise<ExportResult>;
+  startExport: (project: ProjectPayload, config: ExportConfig) => Promise<ExportResult>;
   cancelExport: () => Promise<void>;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
   beginTitleOverlayEncode?: (req: {

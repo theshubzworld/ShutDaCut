@@ -20,7 +20,7 @@ import { detectAudioBeats } from './beatDetect';
 import { generateImpactSfxAsset } from './impactSfx';
 import { splitAudioStems } from './stemSplitter';
 import { stabilizeVideoClip } from './videoStabilize';
-import { cancelActiveExport, probeRealExportSize, runProjectExport } from './exporter';
+import { cancelActiveExport, checkExportAi, probeRealExportSize, runProjectExport } from './exporter';
 import {
   beginTitleOverlayEncode,
   cleanupTitleOverlays,
@@ -593,6 +593,7 @@ function registerIpc(): void {
     return await probeRealExportSize(project, config);
   });
 
+  ipcMain.handle('sdc:check-export-ai', (_ev, project: ProjectPayload, config: ExportConfig) => checkExportAi(project, config));
   ipcMain.handle('sdc:start-export', async (ev, project: ProjectPayload, config: ExportConfig) => {
     return await runProjectExport(project, config, (progress) => {
       if (!ev.sender.isDestroyed()) {

@@ -638,10 +638,10 @@ export async function runAiUpscale(
   const tmpDir = path.join(os.tmpdir(), `shutdacut-ngx-${Date.now()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  const defaultOutDir = getWorkspaceInfo().upscaledDir;
   const outExt = isNgxTask && req.vsrHdr ? '.mkv' : '.mp4';
   let finalDest = req.outputPath;
   if (!finalDest) {
+    const defaultOutDir = getWorkspaceInfo().upscaledDir;
     fs.mkdirSync(defaultOutDir, { recursive: true });
     const stem = path
       .basename(req.filePath, path.extname(req.filePath))

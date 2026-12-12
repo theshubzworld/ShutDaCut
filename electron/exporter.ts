@@ -8,7 +8,7 @@ import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
 import { buildSpeedCurveFfmpegSetpts } from '../shared/speedCurves';
 import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../shared/transitions';
 import type {
-  AiUpscaleRequest,
+  ExportResult,
   ClipColor,
   ClipMask,
   ExportConfig,
@@ -20,7 +20,9 @@ import type {
   TimelineClip,
 } from '../shared/types';
 import { detectCapabilities, resolveFfmpegPath } from './mediaProbe';
-import { cancelActiveUpscale, runAiUpscale } from './upscaler';
+import { cancelActiveUpscale } from './upscaler';
+import { planExportAi } from '../shared/exportAi';
+import { aiError, enhanceAndVerify, finishAiExport } from './exportAi';
 
 const activeExportProcs = new Set<ChildProcess>();
 let exportCancelled = false;
@@ -1638,11 +1640,48 @@ function spawnFfmpegProcess(
   });
 }
 
+// Use the actual timeline and encoder before the full render. Motion title overlays are prepared later.
+export async function checkExportAi(project: ProjectPayload, config: ExportConfig): Promise<ExportResult> {
+  const { width, height, fps } = config;
+  const plan = planExportAi(config.aiEnhance, width, height, fps);
+  if (!plan) return { ok: true };
+  if (plan.problem) return { ok: false, error: plan.problem };
+  exportCancelled = false;
+  // Do not run the export-size estimate alongside the sample on the same GPU.
+  ++activeProbeSeq;
+  activeProbeChild?.kill('SIGKILL');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shutdacut-ai-check-'));
+  const file = path.join(dir, 'sample.mp4');
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    cancelActiveExport();
+  }, 45000);
+  try {
+    const start = config.useInOutRange ? Math.max(0, project.inPointMs ?? 0) : 0;
+    const end = Math.min(start + 2000, config.useInOutRange ? project.outPointMs ?? Infinity : Infinity);
+    const sampleProject = { ...project, inPointMs: start, outPointMs: end };
+    const sample = await runProjectExport(sampleProject,
+      { ...config, aiEnhance: 'none', outputPath: file, useInOutRange: true }, () => {});
+    if (!sample.ok) throw new Error(sample.error || 'Could not render the opening sample.');
+    const result = await enhanceAndVerify(plan, file, path.join(dir, 'check.mp4'), 0, false,
+      () => exportCancelled, () => {});
+    if (!result.ok || exportCancelled) throw new Error('Export cancelled');
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: timedOut ? 'The GPU check timed out after 45 seconds.'
+      : exportCancelled ? 'Export cancelled' : aiError(err) };
+  } finally {
+    clearTimeout(timeout);
+    await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function runProjectExport(
   project: ProjectPayload,
   config: ExportConfig,
   onProgress: (ev: ExportProgressEvent) => void
-): Promise<{ ok: boolean; outputPath?: string; error?: string }> {
+): Promise<ExportResult> {
   exportCancelled = false;
   const caps = await detectCapabilities();
   const ffmpeg = resolveFfmpegPath();
@@ -1721,11 +1760,15 @@ export async function runProjectExport(
 
   const chunks = planExportChunks(rangeStartSec, rangeEndSec, fps, visualClips, textClips, useNvenc || useVulkanGpu);
   const bgHex = (project.bgColor || '#09090D').replace('#', '0x');
+  const aiPlan = planExportAi(config.aiEnhance, outW, outH, fps);
+  if (aiPlan?.problem) {
+    onProgress({ stage: 'error', percent: 0, message: aiPlan.problem, error: aiPlan.problem });
+    return { ok: false, error: aiPlan.problem };
+  }
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shutdacut-exp-'));
-  const hasAiPostPass = Boolean(config.aiEnhance && config.aiEnhance !== 'none');
-  const intermediatePath = hasAiPostPass
-    ? path.join(tempDir, 'pre-ai-master.mp4')
-    : config.outputPath;
+  const hasAiPostPass = Boolean(aiPlan);
+  let stagingDir: string | undefined;
+  let keepStaging = false;
 
   fs.mkdirSync(path.dirname(config.outputPath), { recursive: true });
   const vignettePamCache = new Map<string, string>();
@@ -3894,6 +3937,10 @@ export async function runProjectExport(
     } else {
       muxArgs.push('-map', '0:v:0', '-c:v', 'copy', ...nativeBt709Bsf, '-an');
     }
+    if (aiPlan) {
+      stagingDir = fs.mkdtempSync(path.join(path.dirname(config.outputPath), 'ShutDaCut-render-'));
+    }
+    const intermediatePath = stagingDir ? path.join(stagingDir, 'original.mp4') : config.outputPath;
     muxArgs.push('-movflags', '+faststart', intermediatePath);
 
     const muxRes = await spawnFfmpegProcess(ffmpeg, muxArgs);
@@ -3906,82 +3953,25 @@ export async function runProjectExport(
       return { ok: false, error: muxRes.error || 'MP4 mux failed' };
     }
 
-    // Step 4: Optional Stage 2 NVIDIA NGX AI Post-Enhance Pass
-    if (hasAiPostPass) {
-      const aiReq: AiUpscaleRequest =
-        config.aiEnhance === 'vsr_4x'
-          ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'ngx_vsr', vsrScale: 4, vsrQuality: 4 }
-          : config.aiEnhance === 'dlssg_60'
-            ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 60 }
-            : config.aiEnhance === 'dlssg_120'
-              ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 120 }
-              : config.aiEnhance === 'dlssg_240'
-                ? { filePath: intermediatePath, outputPath: config.outputPath, task: 'dlssg', targetFps: 240 }
-                : config.aiEnhance === 'dlss5_natural'
-                  ? {
-                      filePath: intermediatePath,
-                      outputPath: config.outputPath,
-                      task: 'nr',
-                      nrStyle: 'Natural',
-                      nrIntensity: 0.65,
-                    }
-                  : config.aiEnhance === 'dlss5_cinematic'
-                    ? {
-                        filePath: intermediatePath,
-                        outputPath: config.outputPath,
-                        task: 'nr',
-                        nrStyle: 'Cinematic',
-                        nrIntensity: 0.7,
-                      }
-                    : {
-                        filePath: intermediatePath,
-                        outputPath: config.outputPath,
-                        task: 'ngx_vsr',
-                        vsrScale: 2,
-                        vsrQuality: 4,
-                      };
-
-      onProgress({
-        stage: 'encoding',
-        percent: 50,
-        message: 'Stage 2/2 · Running NVIDIA RTX NGX GPU AI Enhance…',
-      });
-
-      const aiRes = await runAiUpscale(aiReq, (ev) => {
-        const mapped = Math.min(99, 50 + Math.round(ev.percent * 0.49));
-        onProgress({
-          stage: ev.stage === 'error' ? 'error' : ev.stage === 'cancelled' ? 'cancelled' : 'encoding',
-          percent: mapped,
-          message: `Stage 2/2 · ${ev.message}`,
-          error: ev.error,
+    let warning: string | undefined;
+    let aiTag: string | undefined;
+    if (aiPlan) {
+      onProgress({ stage: 'encoding', percent: 50, message: 'Enhancing the rendered MP4…' });
+      const result = await finishAiExport(aiPlan, intermediatePath, config.outputPath, exportDurSec, hasAudioFile,
+        () => exportCancelled, (ev) => {
+          // The post-pass may fail without failing the export. Only publish one terminal event.
+          if (ev.stage === 'error' || ev.stage === 'cancelled' || ev.stage === 'done') return;
+          onProgress({ stage: 'encoding', percent: Math.min(99, 50 + Math.round(ev.percent * 0.49)), message: ev.message });
         });
-      });
-
-      if (aiRes.ok) {
-        const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
-        const finalBytes = fs.existsSync(config.outputPath) ? fs.statSync(config.outputPath).size : 0;
-        onProgress({
-          stage: 'done',
-          percent: 100,
-          elapsedSec: finalElapsed,
-          etaSec: 0,
-          renderedSec: exportDurSec,
-          totalSec: exportDurSec,
-          speed: `${(exportDurSec / finalElapsed).toFixed(2)}x`,
-          fps: Math.round((exportDurSec / finalElapsed) * fps * 10) / 10,
-          completedChunks: chunks.length,
-          totalChunks: chunks.length,
-          outputBytes: finalBytes,
-          writtenBytes: finalBytes,
-          message: `Export complete with ${aiRes.tag || 'NVIDIA NGX AI'}!`,
-          outputPath: config.outputPath,
-        });
-        return { ok: true, outputPath: config.outputPath };
+      if (!result.ok) {
+        keepStaging = result.error !== 'Export cancelled';
+        const message = result.error || 'Export failed';
+        onProgress(keepStaging ? { stage: 'error', percent: 0, message, error: message }
+          : { stage: 'cancelled', percent: 0, message });
+        return result;
       }
-
-      const errMsg = aiRes.error || 'NVIDIA NGX AI Post-Enhance failed';
-      onProgress({ stage: 'error', percent: 0, message: errMsg, error: errMsg });
-      return { ok: false, error: errMsg };
+      warning = result.warning;
+      aiTag = result.tag;
     }
 
     const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
@@ -4005,11 +3995,15 @@ export async function runProjectExport(
         : useNvenc
           ? 'FFmpeg GPU'
           : 'Software CPU',
-      message: `Export complete (${usedNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU'})!`,
+      warning,
+      message: warning ? 'Saved without AI' : aiPlan ? `Export complete with ${aiTag || 'NVIDIA NGX AI'}!` : `Export complete (${usedNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU'})!`,
       outputPath: config.outputPath,
     });
-    return { ok: true, outputPath: config.outputPath };
+    return { ok: true, outputPath: config.outputPath, warning };
   } finally {
+    if (stagingDir && !keepStaging) {
+      await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    }
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {
