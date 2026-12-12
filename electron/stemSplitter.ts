@@ -153,14 +153,14 @@ async function runFfmpegSpectralSplit(
   return { ok: true, vocalsPath, instPath };
 }
 
-export async function splitAudioStems(req: StemSplitRequest): Promise<StemSplitResult> {
+export async function splitAudioStems(req: StemSplitRequest, destination?:string): Promise<StemSplitResult> {
   if (!req?.filePath || !fs.existsSync(req.filePath)) {
     return { ok: false, error: 'Source media file not found on disk.' };
   }
 
   try {
     const ws = getWorkspaceInfo();
-    const stemsDir = path.join(ws.rootDir, 'Stems');
+    const stemsDir = destination ?? path.join(ws.rootDir, 'Stems');
     fs.mkdirSync(stemsDir, { recursive: true });
 
     let vocalsPath: string | undefined;

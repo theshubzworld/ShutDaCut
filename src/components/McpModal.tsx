@@ -6,10 +6,14 @@ import {
   TerminalWindow,
   X,
 } from '@phosphor-icons/react';
+import { applyBatch, currentPreview, discardPreview, subscribePreview } from '../engine/batchEdits';
 import type { McpBridgeStatus } from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
 
 export const McpModal: React.FC = () => {
+  const preview = React.useSyncExternalStore(subscribePreview, currentPreview);
+  const plan = preview?.result.summary;
+  const isExporting = useEditorStore(s => s.isExporting);
   const { mcpModalOpen, setMcpModalOpen, pushToast } = useEditorStore();
   const [status, setStatus] = useState<McpBridgeStatus | null>(null);
   const [configMode, setConfigMode] = useState<'node' | 'bundled'>('node');
@@ -120,7 +124,7 @@ export const McpModal: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11px] text-ink-2 truncate">
-                Let Antigravity, Claude Desktop, or Cursor drive your live timeline with 22 tools, Vision frame inspect &amp; NVENC export.
+                Let Antigravity, Claude Desktop, or Cursor drive your live timeline with 33 tools, Vision frame inspect &amp; NVENC export.
               </p>
             </div>
           </div>
@@ -137,6 +141,33 @@ export const McpModal: React.FC = () => {
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto sidebar-scroll p-5 space-y-4">
+          {preview && plan ? (
+            <section className="p-4 rounded-xl bg-carbon-900 border border-signal-500/40 text-xs space-y-3">
+              <h3 className="font-semibold text-ink">Review edits · {plan.changes.length} changed · {plan.skipped.length} skipped</h3>
+              <p className="text-[#9AA0AC]">Timeline {(plan.beforeDurationMs/1000).toFixed(3)}s → {(plan.expectedDurationMs/1000).toFixed(3)}s · {plan.collisionMode} · No files written</p>
+              <div className="max-h-48 overflow-y-auto sidebar-scroll space-y-2 break-words">
+                {plan.warnings.map((w,i) => <p key={i} className="text-amber-400">{w}</p>)}
+                {plan.skipped.map((clip,i) => <p key={i} className="text-amber-400">{clip.name} · Skipped · {clip.reason}</p>)}
+                {plan.changes.map(clip => <div key={clip.clipId}>
+                  <p className="font-medium text-ink">{clip.name} {clip.indirect && '· Shifted'} <span className="text-[#9AA0AC]">#{clip.clipId.slice(-6)}</span></p>
+                  {clip.fields.map(f => <div key={f.field} className="text-[#9AA0AC]">
+                    {f.field.replace('transform.', '').replace(/([A-Z])/g, ' $1').toLowerCase()} · {String(f.before)} → {String(f.after)}
+                  </div>)}
+                </div>)}
+              </div>
+              <div className="flex gap-2 items-center justify-end">
+                <button className="px-3 py-2 rounded-lg hover:bg-carbon-750 text-ink" onClick={() => discardPreview(preview.id)}>Discard</button>
+                <button disabled={isExporting || !plan.changes.length}
+                  className="px-3 py-2 rounded-lg bg-signal-500 text-black font-semibold disabled:opacity-40"
+                  onClick={() => {
+                    try {
+                      const result = applyBatch({previewId:preview.id});
+                      pushToast(`Updated ${result.applied} clips. Undo once to revert.`, 'success');
+                    } catch (err) { pushToast(String(err), 'error'); }
+                  }}>Apply edits</button>
+              </div>
+            </section>
+          ) : <p className="text-xs text-[#9AA0AC]">Ask your agent to run <code className="text-signal-400">preview_timeline_edits</code> and wait. Review and apply the proposed edits here.</p>}
           {/* Local Bridge Toggle */}
           <div className="p-3.5 rounded-xl bg-carbon-900/80 border border-[var(--hairline)] flex items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">

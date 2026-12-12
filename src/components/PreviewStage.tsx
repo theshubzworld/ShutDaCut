@@ -1,3 +1,6 @@
+import {PlaybackMeter} from '../engine/playbackMeter';
+import {PlaybackStats} from './PlaybackStats';
+import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -190,6 +193,8 @@ export const PreviewStage: React.FC = () => {
   const scrubFillRef = useRef<HTMLDivElement | null>(null);
   const scrubThumbRef = useRef<HTMLDivElement | null>(null);
 
+  const meterRef = useRef<PlaybackMeter|null>(null);
+  const meterProjectId = useEditorStore(s=>s.projectId);
   const videoPoolRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const syncPreviewWindowRef = useRef<((timeMs: number, force?: boolean) => void) | null>(null);
   const clipVideoMapRef = useRef<Map<string, HTMLVideoElement>>(new Map());
@@ -519,7 +524,7 @@ export const PreviewStage: React.FC = () => {
 
   // Keep visible video layers and nearby cuts warm, releasing distant decoders.
   useEffect(() => {
-    const disposeVideoEl = (el: HTMLVideoElement, poolKey?: string) => {
+    const disposeVideoEl = (el: HTMLMediaElement, poolKey?: string) => {
       el.onerror = null;
       el.onloadedmetadata = null;
       el.onloadeddata = null;
@@ -555,6 +560,8 @@ export const PreviewStage: React.FC = () => {
         disposeVideoEl(el, key);
       }
       videoPoolRef.current.clear();
+      for (const [key, el] of audioPoolRef.current) disposeVideoEl(el, key);
+      audioPoolRef.current.clear();
       clipVideoMapRef.current.clear();
 
       for (const [, el] of beforeVideoPoolRef.current.entries()) {
@@ -580,6 +587,8 @@ export const PreviewStage: React.FC = () => {
     const poolKeyMap = buildMediaPoolKeyMap(clips);
     mediaPoolKeyRef.current = poolKeyMap;
     const visibleTracks = new Set(tracks.filter((track) => !track.hidden).map((track) => track.id));
+    const audioWindows = clips.filter(c => c.kind === 'audio' && !c.disabled && c.assetId && assetMap.has(c.assetId))
+      .map(clip => ({ clip, endMs: clip.timelineStartMs + clip.durationMs + (findOutgoingTransitionTail(clip, clips)?.durationMs ?? 0) }));
     const videoWindows = clips.filter((clip) => (
       clip.kind === 'video' && !clip.disabled && visibleTracks.has(clip.trackId) && clip.assetId && assetMap.has(clip.assetId)
     )).map((clip) => ({
@@ -609,6 +618,10 @@ export const PreviewStage: React.FC = () => {
         if (!warmKeys.has(key) && warmKeys.size >= 4) continue;
         warmKeys.add(key);
         windowIds.add(clip.id);
+      }
+      // Keep active dialogue and music warm independently of video decoder limits.
+      for (const { clip, endMs } of audioWindows) {
+        if (clip.timelineStartMs <= timeMs + 1800 && endMs >= timeMs - 500) windowIds.add(clip.id);
       }
       const prior = previousWindow;
       if (prior && prior.size === windowIds.size && [...windowIds].every((id) => prior.has(id))) return;
@@ -743,22 +756,14 @@ export const PreviewStage: React.FC = () => {
             }
           }
         } else if (clip.kind === 'audio') {
+          if (!windowIds.has(clip.id)) continue;
           const poolKey = poolKeyMap.get(clip.id) ?? clip.id;
           const alreadyAllocatedThisPass = activeA.has(poolKey);
           activeA.add(poolKey);
           const playableAudioUrl = asset.previewUrl || asset.mediaUrl;
           let aud = audioPoolRef.current.get(poolKey);
           if (!alreadyAllocatedThisPass && (!aud || aud.dataset.src !== playableAudioUrl)) {
-            const prevChain = audioNodesRef.current.get(poolKey);
-            if (prevChain) {
-              try {
-                prevChain.source.disconnect();
-                prevChain.gain.disconnect();
-              } catch {
-                // ignore
-              }
-              audioNodesRef.current.delete(poolKey);
-            }
+            if (aud) disposeVideoEl(aud, poolKey);
             aud = document.createElement('audio');
             aud.crossOrigin = 'anonymous';
             aud.dataset.src = playableAudioUrl;
@@ -800,11 +805,8 @@ export const PreviewStage: React.FC = () => {
       }
       for (const [id, el] of audioPoolRef.current.entries()) {
         if (!activeA.has(id)) {
-          el.pause();
-          el.removeAttribute('src');
-          el.load();
+          disposeVideoEl(el, id);
           audioPoolRef.current.delete(id);
-          audioNodesRef.current.delete(id);
         }
       }
     };
@@ -900,6 +902,10 @@ export const PreviewStage: React.FC = () => {
       const dt = Math.min(60, now - lastTs);
       lastTs = now;
       const st = useEditorStore.getState();
+
+      const meter = st.isPlaying && !st.isExporting ? meterRef.current : null;
+      if (meter) meter.begin(now);
+      else if (meterRef.current) meterRef.current.pause();
 
       // Skip all preview GPU compositor work while an export is rendering!
       if (st.isExporting) {
@@ -1075,9 +1081,9 @@ export const PreviewStage: React.FC = () => {
         const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
         const clipU = clip.durationMs > 0 ? Math.max(0, Math.min(1, clipPosMs / clip.durationMs)) : 0;
         const mappedPosMs = hasSpeedCurve
-          ? mapTimelineToSourceProgress(clipU, clip.speedCurve) * clip.durationMs
+          ? mapTimelineToSourceProgress(clipU, clip.speedCurve, clip.curveWindow) * clip.durationMs
           : clipPosMs;
-        const curveRateMul = hasSpeedCurve ? getSpeedCurveRate(clipU, clip.speedCurve) : 1;
+        const curveRateMul = hasSpeedCurve ? getSpeedCurveRate(clipU, clip.speedCurve, clip.curveWindow) : 1;
         const expectedSrcSec = Math.max(0, (clip.sourceStartMs + mappedPosMs * clip.speed) / 1000);
         let fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
         // Smooth constant-power audio crossfade ONLY between two DIFFERENT clips —
@@ -1187,6 +1193,10 @@ export const PreviewStage: React.FC = () => {
       for (const [poolKey, vid] of videoPoolRef.current.entries()) {
         const drive = activeVidByPool.get(poolKey);
         if (drive) {
+          if (meter && drive.clip.assetId) {
+            const source = assetMap.get(drive.clip.assetId);
+            if (source) meter.sample(vid,source,drive.expectedSrcSec,now);
+          }
           const volume = evaluateClipVolume(drive.clip, tMs) * drive.trackVol * drive.fadeGain;
           const audible = st.isPlaying && !drive.muted && volume > 0 &&
             Boolean(drive.clip.assetId && assetMap.get(drive.clip.assetId)?.hasAudio);
@@ -1400,6 +1410,7 @@ export const PreviewStage: React.FC = () => {
           const shouldCache = !st.isPlaying || now - lastCacheSnapshotTs > 300;
           if (shouldCache) lastCacheSnapshotTs = now;
 
+          const drawStarted = meter ? performance.now() : 0;
           const { selectedRect: rect } = renderCompositeFrame({
             ctx,
             width: canvas.width,
@@ -1426,6 +1437,7 @@ export const PreviewStage: React.FC = () => {
             nowMs: now,
           });
 
+          if (meter) meter.measureDraw(performance.now() - drawStarted);
           if (!st.isPlaying && now - lastOverlaySync > 80) {
             lastOverlaySync = now;
             setSelectedRect((prev) => {
@@ -1727,7 +1739,7 @@ export const PreviewStage: React.FC = () => {
         if (targetMs < clip.timelineStartMs || targetMs >= clip.timelineStartMs + clip.durationMs) continue;
         const localMs = Math.max(0, targetMs - clip.timelineStartMs);
         const curveTimeMs = clip.speedCurve && clip.speedCurve !== 'none' && clip.durationMs > 0
-          ? mapTimelineToSourceProgress(localMs / clip.durationMs, clip.speedCurve) * clip.durationMs
+          ? mapTimelineToSourceProgress(localMs / clip.durationMs, clip.speedCurve, clip.curveWindow) * clip.durationMs
           : localMs;
         const expectedSec = Math.max(0, (clip.sourceStartMs + curveTimeMs * clip.speed) / 1000);
         queueFrame(clipVideoMapRef.current.get(clip.id), expectedSec);
@@ -1814,7 +1826,7 @@ export const PreviewStage: React.FC = () => {
       const stamp = formatTimecode(getPlayheadMs()).replace(/[:.]/g, '-');
       const base = `${(projectName || 'ShutDaCut').replace(/[^a-zA-Z0-9-_]/g, '_')}_${stamp}`;
       if (window.shutdacut) {
-        const saved = await window.shutdacut.saveSnapshotPng(dataUrl, base);
+        const saved = await window.shutdacut.saveSnapshotPng(dataUrl, base, currentProjectRef());
         if (saved) pushToast('Saved PNG frame snapshot!', 'success');
       } else {
         const a = document.createElement('a');
@@ -1889,11 +1901,12 @@ export const PreviewStage: React.FC = () => {
   return (
     <section
       ref={stageRef}
-      className="flex-1 min-w-0 h-full studio-panel studio-panel-glow flex flex-col"
+      className="relative flex-1 min-w-0 h-full studio-panel studio-panel-glow flex flex-col"
     >
       {/* Slim Top Monitor Bezel — exact h-9 (36px) aligned with Media, Script & Inspector headers */}
       <div className="h-9 px-2.5 border-b border-[var(--hairline)] bg-carbon-900 flex items-center justify-between gap-2 shrink-0 overflow-hidden">
         <div className="flex items-center gap-2 min-w-0">
+          <PlaybackStats meter={meterRef} projectId={meterProjectId} playing={isPlaying}/>
           <select
             value={monitorZoom}
             onChange={(e) => setMonitorZoom(e.target.value as MonitorZoomMode)}

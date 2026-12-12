@@ -290,13 +290,19 @@ const titleFontUpgrades = new Map<TitleTemplateId, string>([
   ['lt_corner_bracket', 'JetBrains Mono'],
 ]);
 
+// Only layouts whose masks, decorations and subtitle positions follow the headline.
+const flexibleTitles = new Set<TitleEngineId>([
+  'bold_kinetic','big_stat_slam','lt_accent_bar','end_minimal_card',
+  'minimal_cinema','wide_film','line_reveal','focus_pull_cinema','gold_luxury_serif','neon_cyber',
+]);
+
 export function supportsTitleWrapping(engine: TitleEngineId): boolean {
-  return engine === 'bold_kinetic' || engine === 'marker_highlighter' || engine === 'big_stat_slam' ||
-    engine === 'lt_accent_bar' || engine === 'end_minimal_card';
+  return flexibleTitles.has(engine) || engine === 'marker_highlighter';
 }
 
 export function supportsTitleWordAccent(engine: TitleEngineId): boolean {
-  return engine === 'bold_kinetic' || engine === 'big_stat_slam';
+  // Marker titles already use the accent color for the background.
+  return flexibleTitles.has(engine);
 }
 
 export function parseHeadlineAccents(raw: string) {

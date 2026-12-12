@@ -1,3 +1,4 @@
+import { sliceRamp, sourceOffsetMs, timelineOffsetMs } from '../../shared/speedCurves';
 import { create } from 'zustand';
 import { getPlayheadMs, setPlayheadClock } from '../engine/playheadClock';
 import {
@@ -238,6 +239,12 @@ export interface ToastItem {
 }
 
 interface HistorySnapshot {
+  assets: MediaAsset[];
+  aspectRatio: AspectRatioId;
+  nativeWidth: number;
+  nativeHeight: number;
+  selectedClipIds: string[];
+  selectedClipId: string | null;
   clips: TimelineClip[];
   tracks: Track[];
   markers: TimelineMarker[];
@@ -350,6 +357,13 @@ function makeId(prefix: string): string {
 
 function cloneSnapshot(s: HistorySnapshot): HistorySnapshot {
   return {
+    // Assets are immutable store records. Keep the references, not 50 copies of every thumbnail.
+    assets: s.assets.slice(),
+    aspectRatio: s.aspectRatio,
+    nativeWidth: s.nativeWidth,
+    nativeHeight: s.nativeHeight,
+    selectedClipIds: [...s.selectedClipIds],
+    selectedClipId: s.selectedClipId,
     clips: structuredClone(s.clips),
     tracks: structuredClone(s.tracks),
     markers: structuredClone(s.markers),
@@ -358,6 +372,7 @@ function cloneSnapshot(s: HistorySnapshot): HistorySnapshot {
 }
 
 interface EditorState {
+  projectId: string;
   projectName: string;
   aspectRatio: AspectRatioId;
   nativeWidth: number;
@@ -518,6 +533,7 @@ interface EditorState {
   addMarker: (label?: string, atMs?: number) => void;
   deleteMarker: (markerId: string) => void;
 
+  applyPlannedClips: (clips: TimelineClip[]) => void;
   commitHistorySnapshot: () => void;
   moveClip: (clipId: string, newStartMs: number, newTrackId?: string, pushHistory?: boolean) => void;
   moveClipsBatch: (
@@ -612,7 +628,7 @@ interface EditorState {
   toggleTranscriptWordDeleted: (wordId: string) => void;
   markAllFillerWordsDeleted: () => number;
   applyTranscriptCuts: () => number;
-  generateCaptionsFromTranscript: (preset?: CaptionPresetId, maxWordsPerCaption?: number) => void;
+  generateCaptionsFromTranscript: (preset?: CaptionPresetId, maxWordsPerCaption?: number, sourceId?: string) => void;
 
   undo: () => void;
   redo: () => void;
@@ -731,20 +747,46 @@ function upsertKeyframePoint(
   return { ...(clip.keyframes || {}), [prop]: existing };
 }
 
-function pushUndoSnapshot(state: EditorState): Pick<EditorState, 'undoStack' | 'redoStack'> {
-  const snap = cloneSnapshot({
-    clips: state.clips,
-    tracks: state.tracks,
-    markers: state.markers,
-    transcriptWords: state.transcriptWords,
+// Background proxy completion is independent of undoable editing operations.
+function restoreAssetPreviews(saved: MediaAsset[], current: MediaAsset[]): MediaAsset[] {
+  const byId = new Map(current.map(a => [a.id, a]));
+  return saved.map(a => {
+    const live = byId.get(a.id);
+    return live?.isProxied && live.filePath === a.filePath
+      ? { ...a, previewUrl: live.previewUrl, isProxied: true } : a;
   });
+}
+
+function pushUndoSnapshot(state: EditorState): Pick<EditorState, 'undoStack' | 'redoStack'> {
+  const snap = cloneSnapshot(state);
   return {
     undoStack: [...state.undoStack.slice(-49), snap],
     redoStack: [],
   };
 }
 
+export function projectPayload(s: EditorState): ProjectPayload {
+  return {
+    name: s.projectName,
+    projectId: s.projectId,
+    nativeWidth: s.nativeWidth,
+    nativeHeight: s.nativeHeight,
+    transcriptWords: s.transcriptWords,
+    aspectRatio: s.aspectRatio,
+    fps: s.fps,
+    bgColor: s.bgColor,
+    assets: s.assets,
+    tracks: s.tracks,
+    clips: s.clips,
+    markers: s.markers,
+    inPointMs: s.inPointMs,
+    outPointMs: s.outPointMs,
+    masterAudio: s.masterAudio,
+  };
+}
+
 export const useEditorStore = create<EditorState>((set, get) => ({
+  projectId: makeId('project'),
   projectName: 'Untitled Cut',
   aspectRatio: '16:9',
   nativeWidth: 1920,
@@ -833,6 +875,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     setPlayheadClock(0);
     set({
       appView: 'editor',
+      projectId: makeId('project'),
       projectName: name || 'Untitled Cut',
       aspectRatio,
       nativeWidth: dims.w,
@@ -1068,7 +1111,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const existing = new Set(s.assets.map((a) => a.filePath));
       const fresh = incoming.filter((a) => !existing.has(a.filePath));
-      return { assets: [...fresh, ...s.assets] };
+      return fresh.length ? { ...pushUndoSnapshot(s), assets: [...fresh, ...s.assets] } : s;
     }),
 
   updateAssetPreviewUrl: (assetId, previewUrl) =>
@@ -1081,6 +1124,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (entries.length === 0) return 0;
     const map = new Map(entries);
     set((s) => ({
+      ...pushUndoSnapshot(s),
       assets: s.assets.map((a) => {
         const fresh = map.get(a.id);
         if (!fresh) return a;
@@ -1118,6 +1162,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         ...pushUndoSnapshot(s),
         assets: s.assets.filter((a) => a.id !== assetId),
         clips: remaining,
+        transcriptWords: s.transcriptWords.filter(w => validIds.has(w.clipId)),
         selectedClipIds: nextIds,
         selectedClipId: nextIds[nextIds.length - 1] ?? null,
       };
@@ -1916,6 +1961,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       markers: s.markers.filter((m) => m.id !== markerId),
     })),
 
+  applyPlannedClips: (clips) => set(s => ({ ...pushUndoSnapshot(s), clips })),
   commitHistorySnapshot: () => set((s) => ({ ...pushUndoSnapshot(s) })),
 
   moveClip: (clipId, newStartMs, newTrackId, pushHistory = false) =>
@@ -2020,6 +2066,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
                 timelineStartMs: targetStart,
                 durationMs: nextDuration,
                 sourceStartMs: Math.max(0, Math.round(nextSourceStart)),
+                ...sliceRamp(c, actualDelta, c.durationMs),
                 keyframes: shiftAndClampKeyframes(c, actualDelta, nextDuration),
               }
             : c
@@ -2043,6 +2090,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             ? {
                 ...c,
                 durationMs: clampedDur,
+                ...sliceRamp(c, 0, clampedDur),
                 keyframes: shiftAndClampKeyframes(c, 0, clampedDur),
               }
             : c
@@ -2054,6 +2102,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       const clip = s.clips.find((c) => c.id === clipId);
       if (!clip) return s;
+      if (patch.speedCurve !== undefined && patch.speedCurve !== clip.speedCurve) patch = { ...patch, curveWindow: undefined };
       const baseClips = s.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c));
       let nextClips = baseClips;
       let nextTranscript = s.transcriptWords;
@@ -2123,6 +2172,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const patchedClips = s.clips.map((clip) => {
         if (!targetIds.has(clip.id)) return clip;
         const next: TimelineClip = { ...clip, ...patch };
+        if (patch.speedCurve !== undefined && patch.speedCurve !== clip.speedCurve) next.curveWindow = undefined;
         if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
           const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
           speedTargets.push({ clip, newSpeed: clampedSpeed });
@@ -2298,7 +2348,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const leftClip: TimelineClip = {
       ...c,
       durationMs: leftDur,
-      keyframes: splitKfs.left,
+      ...sliceRamp(c, 0, leftDur), keyframes: splitKfs.left,
     };
     const rightClip: TimelineClip = {
       ...structuredClone(c),
@@ -2309,7 +2359,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
           ? 0
           : Math.round(c.sourceStartMs + leftDur * c.speed),
-      keyframes: splitKfs.right,
+      ...sliceRamp(c, leftDur, c.durationMs), keyframes: splitKfs.right,
       transitionIn: undefined,
     };
 
@@ -2352,7 +2402,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       newRightIds.push(rightId);
       const splitKfs = splitKeyframesAt(c, leftDur);
       nextClips.push(
-        { ...c, durationMs: leftDur, keyframes: splitKfs.left },
+        { ...c, durationMs: leftDur, ...sliceRamp(c, 0, leftDur), keyframes: splitKfs.left },
         {
           ...structuredClone(c),
           id: rightId,
@@ -2362,7 +2412,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
               ? 0
               : Math.round(c.sourceStartMs + leftDur * c.speed),
-          keyframes: splitKfs.right,
+          ...sliceRamp(c, leftDur, c.durationMs), keyframes: splitKfs.right,
           transitionIn: undefined,
         }
       );
@@ -2412,6 +2462,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
             c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
               ? 0
               : Math.round(c.sourceStartMs + removed * c.speed),
+          ...sliceRamp(c, removed, c.durationMs),
           keyframes: shiftAndClampKeyframes(c, removed, nextDur),
         };
       }
@@ -2462,6 +2513,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         return {
           ...c,
           durationMs: nextDur,
+          ...sliceRamp(c, 0, nextDur),
           keyframes: shiftAndClampKeyframes(c, 0, nextDur),
         };
       }
@@ -2892,7 +2944,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           const rightDur = c.durationMs - leftDur;
           const splitKfs = splitKeyframesAt(c, leftDur);
           nextClips.push(
-            { ...c, durationMs: leftDur, keyframes: splitKfs.left },
+            { ...c, durationMs: leftDur, ...sliceRamp(c, 0, leftDur), keyframes: splitKfs.left },
             freezeClip,
             {
               ...structuredClone(c),
@@ -2903,7 +2955,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
                 c.kind === 'image' || c.kind === 'text' || c.kind === 'adjustment'
                   ? 0
                   : Math.round(c.sourceStartMs + leftDur * c.speed),
-              keyframes: splitKfs.right,
+              ...sliceRamp(c, leftDur, c.durationMs), keyframes: splitKfs.right,
               transitionIn: undefined,
             }
           );
@@ -3313,6 +3365,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({
       ...pushUndoSnapshot(s),
       clips: remaining,
+      transcriptWords: s.transcriptWords.filter(w => !delSet.has(w.clipId)),
       selectedClipIds: [],
       selectedClipId: null,
     });
@@ -3454,8 +3507,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const fillers = new Set(['um', 'uh', 'umm', 'uhh', 'hmm', 'er']);
     const mapped: TranscriptWord[] = rawWords
       .map((w): TranscriptWord | null => {
-        const relStart = (w.startMs - clip.sourceStartMs) / clip.speed;
-        const relEnd = (w.endMs - clip.sourceStartMs) / clip.speed;
+        const relStart = timelineOffsetMs(clip, w.startMs - clip.sourceStartMs);
+        const relEnd = timelineOffsetMs(clip, w.endMs - clip.sourceStartMs);
         if (relEnd < 0 || relStart > clip.durationMs) return null;
         const clean = w.word.toLowerCase().replace(/[^a-z]/g, '');
         return {
@@ -3476,13 +3529,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       })
       .filter((x): x is TranscriptWord => x !== null);
 
+    if (!mapped.length) {
+      s.pushToast('No words in the selected clip range.', 'info');
+      return;
+    }
     set({
       ...pushUndoSnapshot(s),
-      transcriptWords: mapped,
+      transcriptWords: [...s.transcriptWords.filter(w => w.clipId !== clipId), ...mapped].sort((a,b) => a.startMs - b.startMs),
       showScriptPanel: true,
     });
-    // Auto-place synced captions directly onto T1 in 1 click!
-    get().generateCaptionsFromTranscript(preset, maxWordsPerCaption);
+    get().generateCaptionsFromTranscript(preset, maxWordsPerCaption, clipId);
   },
 
   buildSrtContent: () => {
@@ -3496,7 +3552,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(rem).padStart(3, '0')}`;
     };
     const textClips = s.clips
-      .filter((c) => c.kind === 'text' && c.textStyle?.text.trim())
+      .filter(c => c.kind === 'text' && !c.disabled && !c.textStyle?.titleTemplate && c.textStyle?.text.trim()
+        && s.tracks.some(t => t.id === c.trackId && !t.hidden))
       .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
     if (textClips.length > 0) {
       return textClips
@@ -3506,7 +3563,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         )
         .join('\n');
     }
-    const activeWords = s.transcriptWords.filter((w) => !w.deleted);
+    if (s.clips.some(c => c.kind === 'text' && !c.textStyle?.titleTemplate)) return '';
+    const activeWords = s.transcriptWords.filter(w => !w.deleted && s.clips.some(c => c.id === w.clipId && !c.disabled));
     const lines: string[] = [];
     for (let i = 0; i < activeWords.length; i += 4) {
       const chunk = activeWords.slice(i, i + 4);
@@ -3805,7 +3863,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const map = new Map(translations.map((t) => [t.id, t.text.trim()]));
     let updated = 0;
     const nextClips = s.clips.map((c) => {
-      if (c.kind !== 'text' || !c.textStyle) return c;
+      if (c.kind !== 'text' || !c.textStyle || c.textStyle.titleTemplate || c.disabled ||
+          !s.tracks.some(t => t.id === c.trackId && !t.locked && !t.hidden)) return c;
       const translated = map.get(c.id);
       if (!translated) return c;
       updated++;
@@ -4285,8 +4344,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     for (const w of deleted) {
       const clip = s.clips.find((c) => c.id === w.clipId);
       if (!clip) continue;
-      const srcStart = clip.sourceStartMs + (w.startMs - clip.timelineStartMs) * clip.speed;
-      const srcEnd = clip.sourceStartMs + (w.endMs - clip.timelineStartMs) * clip.speed;
+      const srcStart = clip.sourceStartMs + sourceOffsetMs(clip, w.startMs - clip.timelineStartMs);
+      const srcEnd = clip.sourceStartMs + sourceOffsetMs(clip, w.endMs - clip.timelineStartMs);
       const arr = byClip.get(clip.id) ?? [];
       arr.push({ startMs: srcStart, endMs: srcEnd });
       byClip.set(clip.id, arr);
@@ -4301,9 +4360,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return totalRemoved;
   },
 
-  generateCaptionsFromTranscript: (preset = 'minimal', maxWordsPerCaption = 4) => {
+  generateCaptionsFromTranscript: (preset = 'minimal', maxWordsPerCaption = 4, sourceId) => {
     const s = get();
-    const active = s.transcriptWords.filter((w) => !w.deleted);
+    const sources = new Set(s.clips.filter(c => !sourceId || c.id === sourceId).map(c => c.id));
+    const active = s.transcriptWords.filter(w => !w.deleted && sources.has(w.clipId))
+      .sort((a, b) => a.clipId.localeCompare(b.clipId) || a.startMs - b.startMs);
     if (active.length === 0) {
       s.pushToast('Run Groq Subtitles first to generate captions.', 'info');
       return;
@@ -4313,6 +4374,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const maxW = Math.max(2, Math.min(8, Math.round(maxWordsPerCaption)));
     const style = CAPTION_PRESETS[preset];
     const rawCues: Array<{
+      sourceId: string;
       startMs: number;
       endMs: number;
       text: string;
@@ -4332,6 +4394,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         .trim();
       if (text) {
         rawCues.push({
+          sourceId: bucket[0].clipId,
           startMs,
           endMs,
           text,
@@ -4355,7 +4418,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
       if (
         bucket.length > 0 &&
-        (bucket.length >= maxW ||
+        (prev?.clipId !== cur.clipId || bucket.length >= maxW ||
           gapMs > 480 ||
           spanMs > 3400 ||
           prevEndsSentence ||
@@ -4371,12 +4434,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const captionClips: TimelineClip[] = rawCues.map((cue, idx) => {
       const nextCue = rawCues[idx + 1];
       const clampedEnd =
-        nextCue && nextCue.startMs > cue.startMs + 160
+        nextCue && nextCue.sourceId === cue.sourceId && nextCue.startMs > cue.startMs + 160
           ? Math.min(cue.endMs, nextCue.startMs - 20)
           : cue.endMs;
       const durationMs = Math.max(240, clampedEnd - cue.startMs);
       return {
         id: makeId('cap'),
+        captionSourceId: cue.sourceId,
+        captionOriginalText: cue.text,
         trackId: 'track-t1',
         assetId: null,
         kind: 'text',
@@ -4398,30 +4463,40 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     });
 
+    const refreshed = new Set(active.map(w => w.clipId));
+    const kept = s.clips.filter(c => !c.captionSourceId || !refreshed.has(c.captionSourceId)
+      || c.captionOriginalText !== c.textStyle?.text || c.disabled || s.tracks.some(t => t.id === c.trackId && (t.locked || t.hidden)));
+    let tracks = s.tracks;
+    const protectedCues = kept.filter(c => c.captionSourceId);
+    const placed: string[] = [];
+    for (const cue of captionClips) {
+      if (protectedCues.some(c => c.captionSourceId === cue.captionSourceId && c.timelineStartMs < cue.timelineStartMs + cue.durationMs
+          && c.timelineStartMs + c.durationMs > cue.timelineStartMs)) continue;
+      let track = [...tracks].reverse().find(t => t.type === 'text' && !t.locked && !t.hidden &&
+        !hasOverlapOnTrack(kept, t.id, cue.timelineStartMs, cue.durationMs));
+      if (!track) {
+        const created = createNextTrackOfType(tracks, 'text');
+        track = created.track;
+        tracks = created.tracks;
+      }
+      kept.push({ ...cue, trackId: track.id });
+      placed.push(cue.id);
+    }
     set({
-      ...pushUndoSnapshot(s),
-      clips: [...s.clips.filter((c) => c.trackId !== 'track-t1'), ...captionClips],
-      selectedClipId: captionClips[0]?.id ?? null,
-      selectedClipIds: captionClips.map((c) => c.id),
+      ...(sourceId ? {} : pushUndoSnapshot(s)),
+      tracks, clips: kept, selectedClipId: placed[0] ?? null, selectedClipIds: placed,
     });
-    s.pushToast(`Placed ${captionClips.length} word-synced captions on T1 (all selected for instant styling!)`, 'success');
+    s.pushToast(`Placed ${placed.length} captions. Existing manual edits preserved.`, 'success');
   },
 
   undo: () =>
     set((s) => {
       if (s.undoStack.length === 0) return s;
       const prev = s.undoStack[s.undoStack.length - 1];
-      const current = cloneSnapshot({
-        clips: s.clips,
-        tracks: s.tracks,
-        markers: s.markers,
-        transcriptWords: s.transcriptWords,
-      });
+      const current = cloneSnapshot(s);
       return {
-        clips: prev.clips,
-        tracks: prev.tracks,
-        markers: prev.markers,
-        transcriptWords: prev.transcriptWords,
+        ...prev,
+        assets: restoreAssetPreviews(prev.assets, s.assets),
         undoStack: s.undoStack.slice(0, -1),
         redoStack: [...s.redoStack.slice(-49), current],
       };
@@ -4431,17 +4506,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => {
       if (s.redoStack.length === 0) return s;
       const next = s.redoStack[s.redoStack.length - 1];
-      const current = cloneSnapshot({
-        clips: s.clips,
-        tracks: s.tracks,
-        markers: s.markers,
-        transcriptWords: s.transcriptWords,
-      });
+      const current = cloneSnapshot(s);
       return {
-        clips: next.clips,
-        tracks: next.tracks,
-        markers: next.markers,
-        transcriptWords: next.transcriptWords,
+        ...next,
+        assets: restoreAssetPreviews(next.assets, s.assets),
         redoStack: s.redoStack.slice(0, -1),
         undoStack: [...s.undoStack.slice(-49), current],
       };
@@ -4450,6 +4518,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   resetProject: () => {
     setPlayheadClock(0);
     set({
+      projectId: makeId('project'),
       projectName: 'Untitled Cut',
       assets: [],
       tracks: INITIAL_TRACKS,
@@ -4476,22 +4545,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return clips.reduce((max, c) => Math.max(max, c.timelineStartMs + c.durationMs), 0);
   },
 
-  getProjectPayload: () => {
-    const s = get();
-    return {
-      name: s.projectName,
-      aspectRatio: s.aspectRatio,
-      fps: s.fps,
-      bgColor: s.bgColor,
-      assets: s.assets,
-      tracks: s.tracks,
-      clips: s.clips,
-      markers: s.markers,
-      inPointMs: s.inPointMs,
-      outPointMs: s.outPointMs,
-      masterAudio: s.masterAudio,
-    };
-  },
+  getProjectPayload: () => projectPayload(get()),
 
   loadProjectJson: (json) => {
     try {
@@ -4511,21 +4565,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       );
       let loadedNativeW = fallbackDims.w;
       let loadedNativeH = fallbackDims.h;
-      if (firstVisual) {
-        const assetIsWide = firstVisual.width >= firstVisual.height;
-        const projIsWide = loadedAspect === '16:9';
-        const projIsSquare = loadedAspect === '1:1';
-        if (
-          (projIsWide && assetIsWide) ||
-          (!projIsWide && !projIsSquare && !assetIsWide) ||
-          (projIsSquare && Math.abs(firstVisual.width - firstVisual.height) <= 16)
-        ) {
-          loadedNativeW = firstVisual.width;
-          loadedNativeH = firstVisual.height;
-        }
+      if (Number.isInteger(parsed.nativeWidth) && Number.isInteger(parsed.nativeHeight)
+          && parsed.nativeWidth! > 0 && parsed.nativeHeight! > 0) {
+        loadedNativeW = parsed.nativeWidth!;
+        loadedNativeH = parsed.nativeHeight!;
+      } else if (firstVisual && Math.abs(firstVisual.width / firstVisual.height - fallbackDims.w / fallbackDims.h) < 0.01) {
+        loadedNativeW = firstVisual.width;
+        loadedNativeH = firstVisual.height;
       }
+      const sourceIds = new Set(parsed.clips.filter(c => c.kind === 'audio' || c.kind === 'video').map(c => c.id));
+      const words = Array.isArray(parsed.transcriptWords) ? parsed.transcriptWords.filter(w =>
+        w && sourceIds.has(w.clipId) && typeof w.word === 'string' && typeof w.id === 'string'
+          && Number.isFinite(w.startMs) && Number.isFinite(w.endMs) && w.endMs >= w.startMs) : [];
       setPlayheadClock(0);
       set({
+        projectId: parsed.projectId || makeId('project'),
+        transcriptWords: words,
         projectName: parsed.name || 'Imported Project',
         aspectRatio: loadedAspect,
         nativeWidth: loadedNativeW,

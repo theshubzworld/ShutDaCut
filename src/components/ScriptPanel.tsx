@@ -1,3 +1,4 @@
+import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Captions,
@@ -26,6 +27,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
   const {
     projectName,
     assets,
+    tracks,
     clips,
     selectedClipId,
     transcriptWords,
@@ -52,6 +54,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
 
   // Groq Whisper Subtitles & Lyrics state (Recordme-grade controls)
+  const [provider, setProvider] = useState<'local' | 'groq'>('local');
   const [groqKey, setGroqKey] = useState('');
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [groqModel, setGroqModel] = useState<GroqWhisperModel>('whisper-large-v3-turbo');
@@ -73,13 +76,14 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
   const captionClips = useMemo(() => {
     const q = search.trim().toLowerCase();
     return clips
-      .filter((c) => c.kind === 'text' && c.textStyle?.text.trim())
+      .filter(c => c.kind === 'text' && !c.disabled && !c.textStyle?.titleTemplate && c.textStyle?.text.trim()
+        && tracks.some(t => t.id === c.trackId && !t.hidden))
       .sort((a, b) => a.timelineStartMs - b.timelineStartMs)
       .filter((c) => (!q ? true : c.textStyle!.text.toLowerCase().includes(q)));
-  }, [clips, search]);
+  }, [clips, tracks, search]);
 
   const blocks = useMemo(() => {
-    if (captionClips.length > 0) {
+    if (clips.some(c => c.kind === 'text' && !c.textStyle?.titleTemplate)) {
       return captionClips.map((c) => ({
         id: c.id,
         clipId: c.id,
@@ -107,7 +111,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
     }
     const q = search.trim().toLowerCase();
     return q ? out.filter((b) => b.text.toLowerCase().includes(q)) : out;
-  }, [captionClips, transcriptWords, search]);
+  }, [captionClips, clips, transcriptWords, search]);
 
   // Only re-render when the active script paragraph actually changes (0 re-renders per frame!)
   useEffect(() => {
@@ -140,27 +144,35 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
       pushToast('Groq Whisper runs inside the Electron desktop app', 'info');
       return;
     }
+    if (provider === 'groq' && !groqKey.trim()) {
+      setShowKeyInput(true);
+      pushToast('Enter a Groq key or select Local only.', 'info');
+      return;
+    }
     setTranscribing(true);
     setGroqStatus(
-      groqKey.trim()
+      provider === 'groq'
         ? 'Extracting audio & transcribing (Groq + offline fallback)…'
         : 'Extracting audio & running offline local Whisper…'
     );
     try {
-      if (groqKey.trim()) {
+      if (provider === 'groq' && groqKey.trim()) {
         await window.shutdacut.saveGroqKey(groqKey.trim());
       }
       const res = await window.shutdacut.transcribeGroq({
         filePath: asset.filePath,
-        apiKey: groqKey.trim() || undefined,
+        provider,
+        apiKey: provider === 'groq' ? groqKey.trim() : undefined,
+        sourceStartMs: target.sourceStartMs,
+        sourceDurationMs: target.durationMs * target.speed,
         model: groqModel,
         mode: groqMode,
         language: groqLanguage,
         promptHint: promptHint.trim() || undefined,
       });
       if (!res.ok) {
-        setGroqStatus(res.error || 'Groq transcription failed');
-        pushToast(res.error || 'Groq transcription failed', 'error');
+        setGroqStatus(res.error || 'Transcription failed');
+        pushToast(res.error || 'Transcription failed', 'error');
         return;
       }
       if (res.words.length === 0) {
@@ -169,14 +181,18 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
         return;
       }
       const chosenPreset: CaptionPresetId = groqMode === 'lyrics' ? 'hormozi' : captionPreset;
-      setTranscriptWordsFromGroq(target.id, res.words, chosenPreset, wordsPerLine);
+      if (!useEditorStore.getState().clips.includes(target)) {
+        setGroqStatus('The clip changed during transcription. Please retry.');
+        return;
+      }
+      setTranscriptWordsFromGroq(target.id, res.words.map(w => ({ ...w, startMs: w.startMs + target.sourceStartMs, endMs: w.endMs + target.sourceStartMs })), chosenPreset, wordsPerLine);
       const sec = res.elapsedMs ? `${(res.elapsedMs / 1000).toFixed(1)}s` : '';
       const langTag = res.language ? ` · ${res.language}` : '';
-      const cueCount = useEditorStore.getState().clips.filter((c) => c.trackId === 'track-t1').length;
+      const cueCount = useEditorStore.getState().clips.filter(c => c.captionSourceId === target.id).length;
       setGroqStatus(`${cueCount} synced lines${sec ? ` in ${sec}` : ''}${langTag}`);
     } catch (err) {
-      setGroqStatus(`Groq error: ${String(err)}`);
-      pushToast(`Groq error: ${String(err)}`, 'error');
+      setGroqStatus(`Transcription error: ${String(err)}`);
+      pushToast(`Transcription error: ${String(err)}`, 'error');
     } finally {
       setTranscribing(false);
     }
@@ -189,7 +205,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
       return;
     }
     if (window.shutdacut) {
-      const saved = await window.shutdacut.exportSrtFile(srt, projectName);
+      const saved = await window.shutdacut.exportSrtFile(srt, projectName, currentProjectRef());
       if (saved) pushToast('Exported .SRT subtitles!', 'success');
     }
   };
@@ -236,6 +252,18 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
       {/* Groq Subtitles & Lyrics Controls */}
       {tab !== 'captions' && (
         <div className="p-2.5 border-b border-[var(--hairline)] space-y-2 shrink-0 bg-carbon-900/40">
+          <label className="flex items-center justify-between gap-2 text-xs">
+            Transcription
+            <select className="rounded bg-carbon-850 px-2 py-1" value={provider} disabled={transcribing}
+              onChange={e => { setProvider(e.target.value as 'local' | 'groq'); setGroqStatus(''); }}>
+              <option value="local">Local only</option>
+              <option value="groq">Groq cloud</option>
+            </select>
+          </label>
+          <p className="text-[11px] text-[#A9AFBC] break-words">
+            {provider === 'local' ? 'Uses an installed Whisper model. Audio stays on this device.'
+              : `Sends the selected audio to Groq (${((findTargetAudioClip()?.durationMs ?? 0) * (findTargetAudioClip()?.speed ?? 1) / 1000).toFixed(1)}s). Translation also uses Groq.`}
+          </p>
           {showKeyInput && (
             <div className="space-y-1 p-2 rounded bg-carbon-900 border border-signal-500/40">
               <div className="flex items-center justify-between text-[10px]">
@@ -246,13 +274,17 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                 type="password"
                 value={groqKey}
                 onChange={(e) => setGroqKey(e.target.value)}
-                onBlur={() => groqKey.trim() && window.shutdacut?.saveGroqKey(groqKey.trim())}
+                onBlur={() => window.shutdacut?.saveGroqKey(groqKey.trim())}
                 placeholder="gsk_…"
                 className="w-full h-6 px-2 rounded bg-carbon-850 border border-[var(--hairline-strong)] text-[11px] font-mono text-[#F1F3F5] outline-none"
               />
             </div>
           )}
 
+          {showKeyInput && <button type="button" className="text-xs text-signal-400"
+            onClick={async () => { await window.shutdacut?.saveGroqKey(''); setGroqKey(''); setProvider('local'); }}>
+            Remove saved key
+          </button>}
           {/* Speech vs Song Lyrics Mode */}
           <div className="grid grid-cols-2 gap-1">
             <button
@@ -284,12 +316,13 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
           </div>
 
           <div className="grid grid-cols-3 gap-1 min-w-0">
-            <select
-              value={groqModel}
+            <select disabled={provider === 'local'}
+              value={provider === 'local' ? 'local' : groqModel}
               onChange={(e) => setGroqModel(e.target.value as GroqWhisperModel)}
               className="w-full min-w-0 h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none truncate"
               title="Groq Whisper model (large-v3 is best for songs, Hindi, Punjabi, Hinglish)"
             >
+              {provider === 'local' && <option value="local">Local</option>}
               <option value="whisper-large-v3-turbo">v3-turbo</option>
               <option value="whisper-large-v3">large-v3</option>
             </select>
@@ -314,7 +347,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
               value={wordsPerLine}
               onChange={(e) => setWordsPerLine(Number(e.target.value))}
               className="w-full min-w-0 h-6 px-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] outline-none truncate"
-              title="Max words per subtitle line on T1"
+              title="Max words per subtitle line"
             >
               <option value={2}>2 w/line</option>
               <option value={3}>3 w/line</option>
@@ -362,7 +395,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
           </div>
 
           {/* 1-Click AI Subtitle Translation (reuses saved Groq key, preserves exact T1 timestamps) */}
-          {captionClips.length > 0 && (
+          {provider === 'groq' && captionClips.length > 0 && (
             <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5">
               <select
                 disabled={translating}
@@ -390,11 +423,12 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                     pushToast('AI Translate runs inside the ShutDaCut desktop app', 'info');
                     return;
                   }
-                  const lines = captionClips.map((c) => ({
+                  const targets = captionClips.filter(c => tracks.some(t => t.id === c.trackId && !t.locked));
+                  const lines = targets.map((c) => ({
                     id: c.id,
                     text: c.textStyle?.text || '',
                   }));
-                  if (lines.length === 0) return;
+                  if (!lines.length) return pushToast('Unlock a caption track first.', 'info');
                   setTranslating(true);
                   setGroqStatus(`Translating ${lines.length} lines → ${translateTarget}…`);
                   try {
@@ -404,7 +438,13 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                       apiKey: groqKey.trim() || undefined,
                     });
                     if (res.ok && res.translations.length > 0) {
-                      applyTranslatedCaptions(res.translations, translateTarget);
+                      const live = new Set(useEditorStore.getState().clips);
+                      if (!targets.every(c => live.has(c))) {
+                        setGroqStatus('Captions changed during translation. Please retry.');
+                        return;
+                      }
+                      const allowed = new Set(targets.map(c => c.id));
+                      applyTranslatedCaptions(res.translations.filter(t => allowed.has(t.id)), translateTarget);
                       setGroqStatus(
                         `Translated ${res.translations.length} lines in ${((res.elapsedMs || 0) / 1000).toFixed(1)}s`
                       );
@@ -417,7 +457,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                   }
                 }}
                 className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-semibold text-[#F1F3F5] flex items-center gap-1 disabled:opacity-40"
-                title="Translate all T1 captions while preserving exact timing"
+                title="Translate visible, unlocked captions matching the search"
               >
                 {translating ? (
                   <Loader2 className="w-3 h-3 animate-spin text-signal-500" />
@@ -454,9 +494,10 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
           <div className="space-y-2">
             {blocks.length === 0 ? (
               <div className="min-h-[112px] rounded border border-dashed border-[var(--hairline-strong)] bg-carbon-900/40 p-3 flex flex-col items-center justify-center text-center gap-1">
-                <p className="text-[11px] font-medium text-[#9AA0AC]">Groq Subtitles &amp; Lyrics Ready</p>
+                <p className="text-[11px] font-medium text-[#9AA0AC]">Subtitles &amp; Lyrics</p>
                 <p className="text-[10px] text-[#636976] leading-relaxed">
-                  Click the <strong>Key</strong> icon to add your free Groq API key, choose <strong>Subtitles</strong> or <strong>Song Lyrics</strong> (supports Hindi, Punjabi, Hinglish), and generate word-synced lines in ~1s.
+                  {provider === 'local' ? 'Select an audio or video clip and transcribe it with an installed Whisper model.'
+                    : 'Select a clip and enter a Groq key to transcribe its audio in the cloud.'}
                 </p>
               </div>
             ) : (
@@ -487,7 +528,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                           <button
                             onClick={() => deleteClip(block.clipId!)}
                             className="text-[10px] text-[#636976] hover:text-rose-500 px-1"
-                            title="Delete this subtitle line from T1"
+                            title="Delete this subtitle line"
                           >
                             ×
                           </button>
@@ -510,7 +551,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
                   onClick={() => generateCaptionsFromTranscript(captionPreset, wordsPerLine)}
                   className="w-full h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-semibold text-signal-500 flex items-center justify-center gap-1.5"
                 >
-                  <Captions className="w-3.5 h-3.5" /> Re-Sync Captions on T1
+                  <Captions className="w-3.5 h-3.5" /> Re-Sync Captions
                 </button>
               </>
             )}
@@ -626,7 +667,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
               onClick={() => generateCaptionsFromTranscript(captionPreset, wordsPerLine)}
               className="w-full h-7 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[11px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1.5"
             >
-              <Captions className="w-3.5 h-3.5 text-signal-500" /> Apply Preset to T1 Captions
+              <Captions className="w-3.5 h-3.5 text-signal-500" /> Apply Preset to Captions
             </button>
           </div>
         )}

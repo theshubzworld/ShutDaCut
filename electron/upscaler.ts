@@ -12,6 +12,7 @@ import type {
   UpscaleCapabilities,
 } from '../shared/types';
 import { detectCapabilities, probeMediaFile, resolveFfmpegPath, resolveFfprobePath } from './mediaProbe';
+import { frameGenAdvice } from '../shared/exportAi';
 import { getWorkspaceInfo } from './workspace';
 
 const execFileAsync = promisify(execFile);
@@ -395,13 +396,23 @@ async function runSingleNgxStage(
   pStart: number,
   pSpan: number,
   stageLabel: string,
-  onProgress: (ev: AiUpscaleProgressEvent) => void
+  onProgress: (ev: AiUpscaleProgressEvent) => void,
+  cuts: number[] = []
 ): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     let reportedPath: string | null = null;
     let stderrTail = '';
     const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' };
-    const child = spawn(eng.pythonExe, [eng.runnerScript, ...args], {
+    const runner = [eng.runnerScript];
+    if (cuts.length) {
+      const adapter = path.join(process.resourcesPath || process.cwd(), 'native', 'frame_gen_cuts.py');
+      const devAdapter = path.resolve(__dirname, '..', 'native', 'frame_gen_cuts.py');
+      const cutFile = path.join(path.dirname(expectedOut), 'cuts.json');
+      fs.writeFileSync(cutFile, JSON.stringify(cuts));
+      runner.unshift(fs.existsSync(adapter) ? adapter : devAdapter);
+      runner.push(cutFile);
+    }
+    const child = spawn(eng.pythonExe, [...runner, ...args], {
       cwd: eng.dir,
       env,
       windowsHide: true,
@@ -506,8 +517,32 @@ async function probeVideoDimensions(filePath: string): Promise<{ width: number; 
   return { width: 0, height: 0 };
 }
 
-function formatFriendlyUpscaleError(raw: string): string {
+async function validateClipFrameRate(file: string, target: number, expectedFps?: number) {
+  const { stdout } = await execFileAsync(resolveFfprobePath(), [
+    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=avg_frame_rate,r_frame_rate,width,height',
+    '-of', 'json', file,
+  ], { timeout: 10000, windowsHide: true });
+  const stream = JSON.parse(stdout).streams?.[0];
+  if (!stream) throw new Error('Frame Gen needs a video stream.');
+  const rate = (value?: string) => {
+    const [n, d] = (value || '').split('/').map(Number);
+    return n > 0 && d > 0 ? n / d : 0;
+  };
+  const fps = rate(stream.avg_frame_rate) || rate(stream.r_frame_rate);
+  // Never silently switch a planned 2x/4x render to the more expensive 3-stage path.
+  if (expectedFps && (target === 2 * expectedFps || target === 4 * expectedFps) && fps !== expectedFps) {
+    throw new Error(`Frame Gen expects exactly ${expectedFps} fps. The rendered video reports ${stream.avg_frame_rate} fps. Try a different encoder or direct export.`);
+  }
+  const advice = frameGenAdvice(stream.width, stream.height, fps, target);
+  if (advice.problem) throw new Error(advice.problem);
+}
+
+function formatFriendlyUpscaleError(raw: string, frameGen: boolean): string {
   const lower = raw.toLowerCase();
+  if (frameGen && /0xbad00002|nvof|interpolation status|dlssg evaluation failed|out of memory|d3d12 device/i.test(raw)) {
+    const code = raw.match(/0xbad00002|status \d+/i)?.[0];
+    return `NVIDIA Frame Gen failed${code ? ' (' + code + ')' : ''}. Try 30 → 60 fps, reduce the resolution or close other GPU apps.`;
+  }
   if (lower.includes('bridge reinitialization') || lower.includes('d3d12 device') || lower.includes('switch gpu off')) {
     return 'GPU VRAM / D3D12 limit reached for this resolution. Try running DLSS 5 on the original clip first, then RTX VSR.';
   }
@@ -617,7 +652,10 @@ async function runStudioSharpFfmpeg(
 export async function runAiUpscale(
   req: AiUpscaleRequest,
   onProgress: (ev: AiUpscaleProgressEvent) => void,
-  skipProbe = false
+  skipProbe = false,
+  expectedFps?: number,
+  cuts: number[] = [],
+  destination?:string
 ): Promise<AiUpscaleResult> {
   upscaleCancelled = false;
   if (!req.filePath || !fs.existsSync(req.filePath)) {
@@ -641,7 +679,7 @@ export async function runAiUpscale(
   const outExt = isNgxTask && req.vsrHdr ? '.mkv' : '.mp4';
   let finalDest = req.outputPath;
   if (!finalDest) {
-    const defaultOutDir = getWorkspaceInfo().upscaledDir;
+    const defaultOutDir = destination ?? getWorkspaceInfo().upscaledDir;
     fs.mkdirSync(defaultOutDir, { recursive: true });
     const stem = path
       .basename(req.filePath, path.extname(req.filePath))
@@ -663,6 +701,12 @@ export async function runAiUpscale(
     const quality = Math.max(1, Math.min(4, Math.round(req.vsrQuality ?? 4)));
     const hdr = Boolean(req.vsrHdr);
     const targetFps = req.targetFps ?? 60;
+    if (req.task === 'dlssg' || req.task === 'combined_vsr_fps') {
+      // The pack silently uses 60 for unsupported rates and resamples lower targets.
+      if (![60, 90, 120, 144, 165, 180, 240].includes(targetFps)) throw new Error('Unsupported Frame Gen target.');
+      await validateClipFrameRate(req.filePath, targetFps, expectedFps);
+      if (upscaleCancelled) throw new Error('Upscale cancelled');
+    }
     const nrStyle = req.nrStyle || 'Natural';
     const nrIntensity = Math.max(0.1, Math.min(1, req.nrIntensity ?? 0.65));
 
@@ -784,7 +828,8 @@ export async function runAiUpscale(
         6,
         84,
         `DLSS Frame Gen ${targetFps}fps`,
-        onProgress
+        onProgress,
+        cuts
       );
     } else if (req.task === 'combined_nr_vsr') {
       // OmniScale optimal order: DLSS 5 Neural Remaster at native resolution on pure GPU first, then RTX VSR upscale!
@@ -1013,7 +1058,7 @@ export async function runAiUpscale(
       onProgress({ stage: 'cancelled', percent: 0, message: 'AI upscale cancelled.' });
       return { ok: false, error: 'Upscale cancelled' };
     }
-    const msg = formatFriendlyUpscaleError(rawMsg);
+    const msg = formatFriendlyUpscaleError(rawMsg, req.task === 'dlssg' || req.task === 'combined_vsr_fps');
     onProgress({ stage: 'error', percent: 0, message: 'AI upscale failed', error: msg });
     return { ok: false, error: msg };
   } finally {

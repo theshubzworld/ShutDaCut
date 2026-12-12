@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
+import { version } from '../package.json';
 
 interface BridgeInfo {
   host: string;
@@ -97,7 +98,7 @@ function callBridge(method: string, params: Record<string, unknown> = {}): Promi
     );
 
     req.on('timeout', () => {
-      req.destroy(new Error(`Timed out waiting for ShutDaCut to finish "${method}".`));
+      req.destroy(new Error(method === 'export_video' ? 'Export timed out. Check get_render_history before starting another render.' : `Timed out waiting for ShutDaCut to finish "${method}".`));
     });
     req.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'ECONNREFUSED') {
@@ -140,7 +141,7 @@ function errorResult(err: unknown) {
 
 const server = new McpServer({
   name: 'shutdacut-studio',
-  version: '0.7.6',
+  version,
 });
 
 // 1. Studio Status & Inspection
@@ -304,7 +305,7 @@ server.tool(
     text: z.string().optional().describe('Updated primary text (for text/title clips)'),
     subtitle: z.string().optional().describe('Updated subtitle line (for motion title clips)'),
     wrapHeadline: z.boolean().optional().describe('Enable or disable headline wrapping on supported motion titles'),
-    accentHeadline: z.boolean().optional().describe('Render *selected words* in the accent color on Bold Kinetic and Big Stat titles'),
+    accentHeadline: z.boolean().optional().describe('Render *selected words* in the accent color on titles with supportsWordAccent. See list_title_templates.'),
     transform: z
       .object({
         x: z.number().min(-1).max(1).optional(),
@@ -380,8 +381,9 @@ server.tool(
 
 server.tool(
   'transcribe_and_caption',
-  'Transcribe a clip via Groq Whisper (using the user’s saved local Groq key) and place word-synced captions on track T1.',
+  'Transcribe the selected segment with installed local Whisper by default. Explicit groq mode sends audio to Groq.',
   {
+    provider: z.enum(['local', 'groq']).default('local'),
     clipId: z.string().optional().describe('Target video/audio clip ID'),
     preset: z.enum(['hormozi', 'karaoke', 'minimal', 'neon', 'cinema']).default('karaoke'),
     mode: z.enum(['speech', 'lyrics']).default('speech'),
@@ -609,10 +611,21 @@ server.tool(
 );
 
 server.tool(
+  'get_render_history',
+  'List current project render jobs, progress, errors and output paths. Pass jobId for the detailed history of one job.',
+  { jobId: z.string().optional(), limit: z.number().int().min(1).max(100).optional() },
+  async args => {
+    try { return jsonText(await callBridge('get_render_history', args)); }
+    catch (err) { return errorResult(err); }
+  }
+);
+
+server.tool(
   'export_video',
   'Render the current timeline to an MP4 file using ShutDaCut’s local FFmpeg + NVIDIA NVENC hardware pipeline (including 1:1 native motion titles).',
   {
     preset: z.enum(['source', 'reels', 'youtube_1080', 'youtube_4k', 'square', 'compact']).default('source'),
+    previewOnly: z.boolean().optional().describe('Set true to check inputs, duration and output path without writing files. Reuse the returned outputPath to export.'),
     outputPath: z.string().optional().describe('Optional explicit .mp4 output path; defaults to Workspace/Exports/'),
     fps: z.union([z.literal(30), z.literal(60)]).optional(),
     encoder: z.enum(['auto', 'nvenc', 'x264']).default('auto'),
@@ -714,12 +727,8 @@ server.tool(
   }
 );
 
-server.tool(
-  'batch_edit_timeline',
-  'Atomically apply moves, sourceInMs/sourceOutMs trims, speed, volume, or transform edits across 30+ clips in one transaction with configurable collision handling.',
-  {
-    collisionMode: z.enum(['overwrite', 'ripple', 'shift']).default('overwrite'),
-    operations: z
+const batchMode = z.enum(['overwrite', 'ripple', 'shift']).describe('Overwrite keeps positions and reports overlaps. Shift pushes collisions forward. Ripple also carries the displacement through later clips.');
+const batchOperations = z
       .array(
         z.object({
           clipId: z.string().min(1),
@@ -745,8 +754,22 @@ server.tool(
             .optional(),
         })
       )
-      .min(1),
-  },
+      .min(1);
+
+server.tool(
+  'preview_timeline_edits',
+  'Review a batch without editing the timeline. Returns affected clips, locked skips, timing and overlap warnings. Only the latest preview is valid. To accept, call batch_edit_timeline with previewId alone.',
+  { collisionMode: batchMode.optional(), operations: batchOperations },
+  async args => {
+    try { return jsonText(await callBridge('preview_timeline_edits', args)); }
+    catch (err) { return errorResult(err); }
+  }
+);
+
+server.tool(
+  'batch_edit_timeline',
+  'Apply a reviewed previewId alone, or pass operations for a direct batch. Direct batches reject locked tracks. All changes undo together.',
+  { previewId: z.string().min(1).optional(), operations: batchOperations.optional(), collisionMode: batchMode.optional() },
   async (args) => {
     try {
       return jsonText(await callBridge('batch_edit_timeline', args));

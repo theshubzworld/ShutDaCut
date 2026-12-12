@@ -1,3 +1,6 @@
+import { DialogueAudition } from './DialogueAudition';
+import { currentProjectRef } from '../engine/projectRef';
+import { frameGenAdvice } from '../../shared/exportAi';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioWaveform,
@@ -270,6 +273,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
   const {
     assets,
     clips,
+    capabilities,
     masterAudio,
     updateMasterAudio,
     placeStemAssetsForClip,
@@ -430,6 +434,12 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'image' || primaryClip.kind === 'adjustment')
       ? primaryClip
       : selectedClips.find((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment') ?? null;
+  const currentMedia = visualClip?.assetId ? assets.find(a => a.id === visualClip.assetId) : undefined;
+  const originalMedia = visualClip?.originalAssetId ? assets.find(a => a.id === visualClip.originalAssetId) : undefined;
+  const aiSource = (useOriginalForAi && originalMedia) || currentMedia;
+  const frameGen = (aiTask === 'dlssg' || aiTask === 'combined_vsr_fps') && aiSource
+    ? frameGenAdvice(aiSource.width, aiSource.height, aiSource.fps, targetFps, capabilities.gpuVramMb)
+    : undefined;
   const audioClip =
     primaryClip && (primaryClip.kind === 'video' || primaryClip.kind === 'audio')
       ? primaryClip
@@ -477,6 +487,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
 
   const clip = primaryClip;
   const asset = clip?.assetId ? assets.find((a) => a.id === clip.assetId) ?? null : null;
+  const dialogueAsset = audioClip?.assetId ? assets.find(a=>a.id===audioClip.assetId) : undefined;
   const audioFx = audioClip?.audioFx ?? DEFAULT_AUDIO_FX;
   const evalVisualTransform = visualClip ? evaluateClipTransform(visualClip, livePlayheadMs) : null;
   const evalAudioVol = audioClip ? evaluateClipVolume(audioClip, livePlayheadMs) : 1;
@@ -1393,7 +1404,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               const res = await window.shutdacut.stabilizeVideoClip({
                                 filePath: srcAsset.filePath,
                                 smoothing: 12,
-                              });
+                              }, currentProjectRef());
                               if (res.ok && res.asset) {
                                 swapClipAsset(visualClip.id, res.asset, 'Stabilized');
                               } else {
@@ -1994,20 +2005,16 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     </div>
 
                     {(() => {
-                      const curAsset = visualClip.assetId
-                        ? assets.find((a) => a.id === visualClip.assetId) ?? null
-                        : null;
-                      const origAsset = visualClip.originalAssetId
-                        ? assets.find((a) => a.id === visualClip.originalAssetId) ?? null
-                        : null;
-                      const effAsset = useOriginalForAi && origAsset ? origAsset : curAsset;
+                      const curAsset = currentMedia;
+                      const origAsset = originalMedia;
+                      const effAsset = aiSource;
                       if (!curAsset) return null;
                       return (
                         <div className="px-2 py-1.5 rounded bg-carbon-900/80 border border-[var(--hairline)] space-y-1">
                           <div className="flex items-center justify-between text-[10px]">
                             <span className="text-[#9AA0AC]">Input Source</span>
                             <span className="font-mono text-[#F1F3F5] tabular-nums">
-                              {effAsset ? `${effAsset.width}×${effAsset.height}` : '—'}
+                              {effAsset ? `${effAsset.width}×${effAsset.height} · ${Number(effAsset.fps?.toFixed(3)) || '?'} fps` : '—'}
                               {useOriginalForAi && origAsset ? ' (Orig)' : ''}
                             </span>
                           </div>
@@ -2122,9 +2129,10 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           {[60, 90, 120, 144, 240].map((f) => (
                             <button
                               key={f}
-                              disabled={upscaling}
+                              disabled={upscaling || f <= (aiSource?.fps ?? 0)}
+                              title={f <= (aiSource?.fps ?? 0) ? 'Choose a rate above the source frame rate' : undefined}
                               onClick={() => setTargetFps(f)}
-                              className={`h-6 rounded text-[9px] font-mono border ${
+                              className={`h-6 disabled:opacity-50 rounded text-[9px] font-mono border ${
                                 targetFps === f
                                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
                                   : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
@@ -2135,6 +2143,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           ))}
                         </div>
                       </div>
+                    )}
+
+                    {(frameGen?.problem || frameGen?.warning || frameGen?.repeats) && (
+                      <p role="status" className="text-[11px] text-amber-300 leading-snug">
+                        {frameGen.problem || frameGen.warning}
+                        {frameGen.repeats && ' Above 8×, some frames may repeat.'}
+                      </p>
                     )}
 
                     {(aiTask === 'nr' || aiTask === 'combined_nr_vsr') && (
@@ -2201,13 +2216,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             setUpscaling(false);
                             return;
                           }
-                          const curAsset = visualClip.assetId
-                            ? assets.find((a) => a.id === visualClip.assetId)
-                            : null;
-                          const origAsset = visualClip.originalAssetId
-                            ? assets.find((a) => a.id === visualClip.originalAssetId)
-                            : null;
-                          const srcAsset = useOriginalForAi && origAsset ? origAsset : curAsset;
+                          const srcAsset = aiSource;
                           if (!srcAsset) return;
                           setUpscaling(true);
                           setUpscaleProgress({
@@ -2224,7 +2233,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             targetFps,
                             nrStyle,
                             nrIntensity,
-                          });
+                          }, currentProjectRef());
                           setUpscaling(false);
                           if (res.ok && res.asset) {
                             const tag = res.tag || 'AI Enhanced';
@@ -2238,7 +2247,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             pushToast(`AI Enhance failed: ${res.error}`, 'error');
                           }
                         }}
-                        className={`flex-1 h-7 rounded text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                        disabled={!upscaling && Boolean(frameGen?.problem)}
+                        className={`flex-1 disabled:opacity-50 h-7 rounded text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
                           upscaling
                             ? 'bg-rose-600 hover:bg-rose-500 text-white'
                             : 'bg-signal-500 hover:bg-signal-400 text-[#0C0D0F]'
@@ -3097,6 +3107,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       <span className="pro-switch-thumb" />
                     </button>
                   </label>
+                  {selectedAudioCount===1 && !audioClip.audioDetached && dialogueAsset && (dialogueAsset.hasAudio || dialogueAsset.kind==='audio') &&
+                    <DialogueAudition clip={audioClip} file={dialogueAsset.filePath}/>}
                 </Accordion>
               </>
             )}
@@ -3123,7 +3135,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       const res = await window.shutdacut.splitAudioStems({
                         filePath: srcAsset.filePath,
                         mode: 'ai_or_dsp',
-                      });
+                      }, currentProjectRef());
                       if (res.ok && res.vocalsAsset && res.instrumentalAsset) {
                         placeStemAssetsForClip(audioClip.id, res.vocalsAsset, res.instrumentalAsset);
                       } else {
@@ -3324,7 +3336,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         pushToast('Impact SFX requires desktop FFmpeg', 'error');
                         return;
                       }
-                      const res = await window.shutdacut.generateImpactSfx(sfx.id);
+                      const res = await window.shutdacut.generateImpactSfx(sfx.id, currentProjectRef());
                       if (res.ok && res.asset) {
                         const s = useEditorStore.getState();
                         let sfxTrack = s.tracks.find((t) => t.type === 'audio' && (t.role === 'sfx' || t.shortLabel.startsWith('SFX')));

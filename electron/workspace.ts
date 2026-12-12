@@ -1,7 +1,9 @@
+import { randomUUID, createHash } from 'node:crypto';
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { RecentProjectEntry, WorkspaceInfo } from '../shared/types';
+import { safeName, rememberProject, ownsUnsavedCopies, backupDirs, knownProjects, outputsFor, projectFolders } from './projectCatalog';
+import type { ProjectRef, RecentProjectEntry, WorkspaceInfo } from '../shared/types';
 
 function settingsFilePath(): string {
   const dir = app.getPath('userData');
@@ -107,20 +109,9 @@ export function getWorkspaceInfo(): WorkspaceInfo {
   const defaultRoot = getDefaultWorkspaceRoot();
   const root = saved || defaultRoot;
   const dirs = ensureWorkspaceSubdirs(root);
-  const autosavePath = path.join(dirs.projectsDir, '_autosave.sdcproj');
-  let hasAutosave = false;
-  let autosaveUpdatedAt: number | undefined;
-  if (fs.existsSync(autosavePath)) {
-    try {
-      const st = fs.statSync(autosavePath);
-      if (st.size > 32) {
-        hasAutosave = true;
-        autosaveUpdatedAt = st.mtimeMs;
-      }
-    } catch {
-      // ignore
-    }
-  }
+  const latest = recoveryFiles(dirs.projectsDir)[0];
+  const hasAutosave = Boolean(latest);
+  const autosaveUpdatedAt = latest?.updatedAt;
   return {
     ...dirs,
     isCustom: Boolean(saved && path.resolve(saved).toLowerCase() !== path.resolve(defaultRoot).toLowerCase()),
@@ -145,46 +136,107 @@ export function resetWorkspaceFolder(): WorkspaceInfo {
   return getWorkspaceInfo();
 }
 
-export function writeProjectAutosave(json: string): string {
+// Write beside the destination so a failed write cannot truncate the previous project.
+export function saveProjectAtomic(target: string, json: string) {
+  if (!/\.(sdcproj|json)$/i.test(target)) throw new Error('Choose a .sdcproj or .json project file.');
+  const parsed = JSON.parse(json);
+  if (!Array.isArray(parsed?.clips) || !Array.isArray(parsed?.tracks)) throw new Error('Invalid project data.');
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, `.sdc-${randomUUID()}.tmp`);
+  try {
+    const fd = fs.openSync(temp, 'wx');
+    try {
+      fs.writeFileSync(fd, json, 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (fs.statSync(temp).size !== Buffer.byteLength(json)) throw new Error('Project write was incomplete.');
+    fs.renameSync(temp, target);
+    return target;
+  } finally {
+    try { fs.unlinkSync(temp); } catch { /* already published */ }
+  }
+}
+
+function recoveryFiles(projectsDir: string) {
+  const candidates = [path.join(projectsDir, '_autosave.sdcproj')];
+  for (const dir of [path.join(projectsDir,'Recovery'),...backupDirs(projectsDir)]) {
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (name.endsWith('.sdcproj')) candidates.push(path.join(dir,name));
+      }
+    } catch { /* unavailable folder */ }
+  }
+  return candidates.flatMap(filePath => {
+    try {
+      const stat = fs.statSync(filePath);
+      return stat.isFile() && stat.size > 12 ? [{filePath, updatedAt: stat.mtimeMs}] : [];
+    } catch { return []; }
+  }).sort((a,b) => b.updatedAt - a.updatedAt);
+}
+
+function recoveryKey(key:string) {
+  return createHash('sha256').update(key).digest('hex').slice(0,20);
+}
+export function projectBackups(ref:ProjectRef, projectsDir:string) {
+  const keys = [ref.projectPath ? path.resolve(ref.projectPath).toLowerCase() : ref.projectId];
+  if (ref.projectPath && ref.projectId && ownsUnsavedCopies(ref)) keys.push(ref.projectId);
+  const hashes = keys.filter((k):k is string => !!k).map(recoveryKey);
+  return recoveryFiles(projectsDir).filter(row => hashes.some(key =>
+    path.basename(row.filePath).includes('-'+key+'-')));
+}
+
+export function writeProjectAutosave(json: string, projectPath?: string | null): string {
   const { projectsDir } = getWorkspaceInfo();
-  const target = path.join(projectsDir, '_autosave.sdcproj');
-  fs.writeFileSync(target, json, 'utf8');
+  const parsed = JSON.parse(json);
+  const key = recoveryKey(projectPath ? path.resolve(projectPath).toLowerCase() :
+    String(parsed.projectId || parsed.name || 'untitled'));
+  const name = String(parsed.name || 'Untitled').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 60);
+  const dir = projectPath ? projectFolders({projectPath,projectId:parsed.projectId,name:parsed.name || 'Untitled'},projectsDir).backups
+    : path.join(projectsDir, 'Recovery');
+  const target = path.join(dir, `${name}-${key}-${Date.now()}-${randomUUID().slice(0, 8)}.sdcproj`);
+  saveProjectAtomic(target, json);
+  const pattern = new RegExp('-' + key + '-[0-9]+-[a-f0-9]{8}\\.sdcproj$');
+  const previous = recoveryFiles(projectsDir).filter(f => f.filePath !== target && pattern.test(path.basename(f.filePath)));
+  for (const old of previous.slice(2)) {
+    try { fs.unlinkSync(old.filePath); } catch { /* keep older recovery if busy */ }
+  }
   return target;
 }
 
-export function readProjectAutosave(): { filePath: string; json: string; updatedAt: number } | null {
+export function readProjectAutosave(chosen?: string): { filePath: string; json: string; updatedAt: number } | null {
   const { projectsDir } = getWorkspaceInfo();
-  const target = path.join(projectsDir, '_autosave.sdcproj');
-  if (!fs.existsSync(target)) return null;
-  try {
-    const stat = fs.statSync(target);
-    if (stat.size < 32) return null;
-    return {
-      filePath: target,
-      json: fs.readFileSync(target, 'utf8'),
-      updatedAt: stat.mtimeMs,
-    };
-  } catch {
-    return null;
+  for (const row of recoveryFiles(projectsDir)) {
+    if (chosen && row.filePath !== chosen) continue;
+    try {
+      const json = fs.readFileSync(row.filePath, 'utf8');
+      const parsed = JSON.parse(json);
+      if (Array.isArray(parsed?.clips) && Array.isArray(parsed?.tracks)) return { ...row, json };
+    } catch { /* try the preceding snapshot */ }
   }
+  return null;
 }
 
 export function clearProjectAutosave(): void {
-  const { projectsDir } = getWorkspaceInfo();
-  const target = path.join(projectsDir, '_autosave.sdcproj');
-  if (fs.existsSync(target)) {
-    fs.rmSync(target, { force: true });
-  }
+  const latest = readProjectAutosave();
+  if (latest) fs.rmSync(latest.filePath, { force: true });
 }
 
+const projectSummaries = new Map<string, { stamp: string; summary: RecentProjectEntry }>();
 function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpdatedAt?: number): RecentProjectEntry | null {
   try {
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved)) return null;
     const stat = fs.statSync(resolved);
     if (!stat.isFile() || stat.size < 12) return null;
+    const stamp = [stat.mtimeMs, stat.size, fallbackName, fallbackUpdatedAt].join('|');
+    const cached = projectSummaries.get(resolved);
+    if (cached?.stamp === stamp) return cached.summary;
     const baseName = path.basename(resolved, path.extname(resolved));
     let name = (fallbackName || '').trim() || baseName || 'Untitled';
+    let projectId: string | undefined;
     let aspectRatio: RecentProjectEntry['aspectRatio'];
     let fps: number | undefined;
     let durationMs = 0;
@@ -193,12 +245,14 @@ function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpd
 
     try {
       const parsed = JSON.parse(fs.readFileSync(resolved, 'utf8')) as {
+        projectId?: string;
         name?: string;
         aspectRatio?: RecentProjectEntry['aspectRatio'];
         fps?: number;
         clips?: Array<{ timelineStartMs?: number; durationMs?: number }>;
         assets?: Array<{ thumbnailDataUrl?: string | null; filmstripDataUrls?: string[] }>;
       };
+      if (typeof parsed.projectId === 'string') projectId = parsed.projectId;
       if (parsed.name && typeof parsed.name === 'string') name = parsed.name;
       if (parsed.aspectRatio) aspectRatio = parsed.aspectRatio;
       if (typeof parsed.fps === 'number') fps = parsed.fps;
@@ -222,8 +276,8 @@ function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpd
       // Malformed or partial JSON — still list the file safely
     }
 
-    return {
-      name,
+    const summary = {
+      name, projectId,
       filePath: resolved,
       updatedAt: Math.max(stat.mtimeMs, fallbackUpdatedAt || 0),
       aspectRatio,
@@ -232,6 +286,9 @@ function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpd
       clipCount,
       thumbnailDataUrl,
     };
+    if (projectSummaries.size >= 500) projectSummaries.delete(projectSummaries.keys().next().value!);
+    projectSummaries.set(resolved, { stamp, summary });
+    return summary;
   } catch {
     return null;
   }
@@ -267,36 +324,47 @@ export function listWorkspaceProjects(): RecentProjectEntry[] {
     // ignore scan errors
   }
 
-  return Array.from(seen.values())
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 36);
+  // Include older custom saves and nested Project folders without scanning media.
+  const add = (file:string) => {
+    const key = path.resolve(file).toLowerCase();
+    if (seen.has(key)) return;
+    const summary = readProjectSummary(file);
+    if (summary) seen.set(key,summary);
+  };
+  for (const file of knownProjects(ws.projectsDir)) add(file);
+  for (const folder of fs.readdirSync(ws.projectsDir,{withFileTypes:true})) {
+    if (!folder.isDirectory() || folder.name.toLowerCase()==='recovery') continue;
+    const dir = path.join(ws.projectsDir,folder.name,'Project');
+    try {
+      for (const ent of fs.readdirSync(dir,{withFileTypes:true})) {
+        if (ent.isFile() && /\.(sdcproj|json)$/i.test(ent.name)) add(path.join(dir,ent.name));
+      }
+    } catch { /* not a project folder */ }
+  }
+
+  return Array.from(seen.values()).map(p => {
+    const exportPaths = outputsFor({...p,projectPath:p.filePath}).filter(o=>o.group==='exports').map(o=>o.filePath);
+    return {...p,exportPaths,latestExport:exportPaths.find(f=>fs.existsSync(f))};
+  })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-export function duplicateProjectFile(filePath: string): RecentProjectEntry | null {
+export function duplicateProjectFile(filePath: string, recovered=false): RecentProjectEntry | null {
   try {
     const src = path.resolve(filePath);
     if (!fs.existsSync(src)) return null;
-    const dir = path.dirname(src);
-    const ext = path.extname(src) || '.sdcproj';
-    const base = path.basename(src, ext);
-    let idx = 1;
-    let dest = path.join(dir, `${base} (Copy)${ext}`);
-    while (fs.existsSync(dest) && idx < 99) {
-      idx += 1;
-      dest = path.join(dir, `${base} (Copy ${idx})${ext}`);
-    }
-    const raw = fs.readFileSync(src, 'utf8');
-    let nextJson = raw;
-    let copyName = `${base} (Copy)`;
-    try {
-      const parsed = JSON.parse(raw) as { name?: string };
-      copyName = `${parsed.name || base} (Copy)`;
-      parsed.name = copyName;
-      nextJson = JSON.stringify(parsed, null, 2);
-    } catch {
-      // keep raw copy
-    }
-    fs.writeFileSync(dest, nextJson, 'utf8');
+    const parsed = JSON.parse(fs.readFileSync(src,'utf8'));
+    if (!Array.isArray(parsed?.tracks) || !Array.isArray(parsed?.clips)) return null;
+    const base = parsed.name || path.basename(src,path.extname(src));
+    const copyName = base + (recovered ? ' (Recovered)' : ' (Copy)');
+    parsed.name = copyName;
+    parsed.projectId = randomUUID();
+    const nextJson = JSON.stringify(parsed,null,2);
+    const dir = projectFolders({name:copyName,projectId:parsed.projectId,projectPath:null},getWorkspaceInfo().projectsDir).project;
+    const dest = path.join(dir,safeName(copyName)+'.sdcproj');
+    if (fs.existsSync(dest)) return null;
+    saveProjectAtomic(dest, nextJson);
+    rememberProject(dest,nextJson,getWorkspaceInfo().projectsDir);
     recordRecentProject(dest, copyName);
     return readProjectSummary(dest, copyName, Date.now());
   } catch {

@@ -1,4 +1,8 @@
+import { SavedPresets } from './SavedPresets';
+import {lastPassed, rememberPass, sampleKey, type DeliverySettings} from '../engine/exportPresets';
+import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { RenderHistoryPanel } from './RenderHistoryPanel';
 import {
   Check,
   CheckCircle2,
@@ -100,7 +104,7 @@ export const ExportModal: React.FC = () => {
   const {
     exportModalOpen,
     setExportModalOpen,
-    projectName,
+    projectName, projectId, currentProjectPath,
     aspectRatio,
     nativeWidth,
     nativeHeight,
@@ -271,6 +275,9 @@ export const ExportModal: React.FC = () => {
   const [audioDuckMusic, setAudioDuckMusic] = useState(false);
   const [useInOutRange, setUseInOutRange] = useState(false);
   const [aiCheck, setAiCheck] = useState<'idle' | 'checking' | 'passed' | 'failed'>('idle');
+  const activeJobId = useRef<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  useEffect(() => { if (!exportModalOpen) setShowHistory(false); }, [exportModalOpen]);
   const cancelRequested = useRef(false);
   const [aiEnhance, setAiEnhance] = useState<ExportAiEnhanceId>('none');
   const [openFolderOnDone, setOpenFolderOnDone] = useState(false);
@@ -300,7 +307,7 @@ export const ExportModal: React.FC = () => {
 
   const hasValidRange = inPointMs !== null && outPointMs !== null && outPointMs > inPointMs;
 
-  const aiPlan = planExportAi(aiEnhance, Math.max(128, width - width % 2), Math.max(128, height - height % 2), fps);
+  const aiPlan = planExportAi(aiEnhance, Math.max(128, width - width % 2), Math.max(128, height - height % 2), fps, capabilities.gpuVramMb);
   useEffect(() => {
     setAiCheck('idle');
     setProgress(null);
@@ -456,6 +463,7 @@ export const ExportModal: React.FC = () => {
   useEffect(() => {
     if (!window.shutdacut) return;
     return window.shutdacut.onExportProgress((ev) => {
+      if (ev.jobId && ev.jobId !== activeJobId.current) return;
       setProgress((prev) => {
         if (!prev || ev.stage === 'preparing' || ev.stage === 'cancelled' || ev.stage === 'error') {
           return ev;
@@ -499,6 +507,33 @@ export const ExportModal: React.FC = () => {
   }, []);
 
   if (!exportModalOpen) return null;
+  const settings:DeliverySettings = {
+    preset,width:width-width%2,height:height-height%2,fps,codec,encoder,quality,rateControl,targetBitrateMbps,
+    maxBitrateMbps,gopFrames,audioSampleRate,audioBitrateKbps,audioVoicePolish,audioDuckMusic,aiEnhance,
+  };
+  const sampleId = sampleKey(settings,capabilities.gpuName,capabilities.gpuVramMb,ngxCaps?.engineDir);
+  const sampledAt = lastPassed(sampleId);
+  function restoreSettings(next:DeliverySettings) {
+    setPreset(next.preset);
+    setWidth(next.width);
+    setHeight(next.height);
+    setFps(next.fps);
+    setCodec(next.codec);
+    setEncoder(next.encoder);
+    setQuality(next.quality);
+    setRateControl(next.rateControl);
+    setTargetBitrateMbps(next.targetBitrateMbps);
+    setMaxBitrateMbps(next.maxBitrateMbps);
+    setGopFrames(next.gopFrames);
+    setAudioSampleRate(next.audioSampleRate);
+    setAudioBitrateKbps(next.audioBitrateKbps);
+    setAudioVoicePolish(next.audioVoicePolish);
+    setAudioDuckMusic(next.audioDuckMusic);
+    setAiEnhance(next.aiEnhance);
+    setTargetSizeMb(null);
+    setProgress(null);
+    setAiCheck('idle');
+  }
 
   const applyPreset = (id: ExportPresetId) => {
     const p = presetCards.find((c) => c.id === id);
@@ -577,6 +612,13 @@ export const ExportModal: React.FC = () => {
     };
   };
 
+  const showExportFailure = (err: unknown) => {
+    const error = err instanceof Error ? err.message : String(err);
+    setProgress(cancelRequested.current || error === 'Export cancelled'
+      ? { stage: 'cancelled', percent: 0, message: 'Export cancelled.' }
+      : { stage: 'error', percent: 0, message: 'Export stopped', error });
+  };
+
   const handleBatchMultiAspectExport = async () => {
     if (!window.shutdacut?.pickExportFolder) {
       pushToast('Batch Multi-Aspect export runs inside Electron desktop', 'info');
@@ -588,7 +630,7 @@ export const ExportModal: React.FC = () => {
       return;
     }
     setIsPlaying(false);
-    const outDir = await window.shutdacut.pickExportFolder();
+    const outDir = await window.shutdacut.pickExportFolder(currentProjectRef());
     if (!outDir) return;
 
     const safeBase = projectName.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'ShutDaCut-Export';
@@ -600,6 +642,7 @@ export const ExportModal: React.FC = () => {
     ];
 
     exportStartRef.current = Date.now();
+    cancelRequested.current = false;
     batchRunningRef.current = true;
     setLiveWallSec(0);
     setFinalElapsedSec(null);
@@ -610,11 +653,14 @@ export const ExportModal: React.FC = () => {
     let lastOutputPath = '';
     try {
       for (let i = 0; i < passes.length; i++) {
+        if (cancelRequested.current) throw new Error('Export cancelled');
         const pass = passes[i];
         setBatchStatus(`Batch ${i + 1}/${passes.length}: ${pass.label}`);
         const passPayload = buildPayloadForAspect(basePayload, pass.w, pass.h);
         const cfg: ExportConfig = {
+          job: { id: crypto.randomUUID(), source:'batch', projectPath:currentProjectPath },
           outputPath: pass.file,
+          uniqueOutput: true,
           width: pass.w,
           height: pass.h,
           fps,
@@ -635,18 +681,22 @@ export const ExportModal: React.FC = () => {
           performanceMode: 'smooth',
         };
 
+        activeJobId.current = cfg.job!.id;
         let createdTitleFiles: string[] = [];
         try {
+          const check = await window.shutdacut.checkExportAi(passPayload, cfg);
+          if (!check.ok) throw new Error(check.error);
           const renderedTitles = await renderTitleOverlaysForExport(passPayload, cfg, (msg, pct) => {
             setProgress({
-              stage: 'preparing',
+              stage: 'preparing', jobId: cfg.job!.id,
               percent: pct,
               elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
               totalSec: manifest.durSec,
               message: `[${i + 1}/2 ${pass.label}] ${msg}`,
             });
-          });
+          }, () => cancelRequested.current);
           createdTitleFiles = renderedTitles.createdFiles;
+          if (cancelRequested.current) throw new Error('Export cancelled');
           if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
             cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
           }
@@ -659,7 +709,11 @@ export const ExportModal: React.FC = () => {
           }
           exportedCount += 1;
           lastOutputPath = res.outputPath || pass.file;
+        } catch (error) {
+          await window.shutdacut.endRenderPreparation(cfg.job!.id, String(error), cancelRequested.current).catch(() => {});
+          throw error;
         } finally {
+          activeJobId.current = null;
           if (createdTitleFiles.length > 0) {
             window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
           }
@@ -672,6 +726,8 @@ export const ExportModal: React.FC = () => {
           window.shutdacut.revealInFolder(lastOutputPath);
         }
       }
+    } catch (err) {
+      showExportFailure(err);
     } finally {
       batchRunningRef.current = false;
       setBatchStatus(null);
@@ -695,13 +751,14 @@ export const ExportModal: React.FC = () => {
     setIsPlaying(false);
 
     const safeBase = projectName.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'ShutDaCut-Export';
-    const outputPath = await window.shutdacut.pickExportPath(`${safeBase}.mp4`);
+    const outputPath = await window.shutdacut.pickExportPath(`${safeBase}.mp4`, currentProjectRef());
     if (!outputPath) return;
 
     const cleanW = Math.max(128, width - (width % 2));
     const cleanH = Math.max(128, height - (height % 2));
 
     const cfg: ExportConfig = {
+      job: { id: crypto.randomUUID(), source:'studio', projectPath:currentProjectPath },
       outputPath,
       width: cleanW,
       height: cleanH,
@@ -729,16 +786,20 @@ export const ExportModal: React.FC = () => {
     cancelRequested.current = false;
     setExporting(true);
     setProgress({
-      stage: 'preparing',
+      stage: 'preparing', jobId: cfg.job!.id,
       percent: 2,
       elapsedSec: 0,
       totalSec: manifest.durSec,
       message: aiPlan ? 'Checking AI on the opening frames...' : 'Preparing Motion Titles & GPU Pipeline…',
     });
 
+    activeJobId.current = cfg.job!.id;
     let createdTitleFiles: string[] = [];
     try {
-      if (aiPlan) {
+      if (!aiPlan) {
+        const check = await window.shutdacut.checkExportAi(payload, cfg);
+        if (!check.ok) throw new Error(check.error);
+      } else {
         setAiCheck('checking');
         setIsExporting(true);
         await new Promise((r) => window.setTimeout(r, 90));
@@ -753,17 +814,18 @@ export const ExportModal: React.FC = () => {
           exportStartRef.current = null;
           return;
         }
+        rememberPass(sampleId);
         setAiCheck('passed');
       }
       const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
         setProgress({
-          stage: 'preparing',
+          stage: 'preparing', jobId: cfg.job!.id,
           percent: pct,
           elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
           totalSec: manifest.durSec,
           message: msg,
         });
-      });
+      }, () => cancelRequested.current);
       createdTitleFiles = renderedTitles.createdFiles;
       if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
         cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
@@ -785,7 +847,12 @@ export const ExportModal: React.FC = () => {
       } else if (res.error && res.error !== 'Export cancelled') {
         pushToast(`Export failed: ${res.error}`, 'error');
       }
+    } catch (err) {
+      await window.shutdacut.endRenderPreparation(cfg.job!.id, String(err), cancelRequested.current).catch(() => {});
+      showExportFailure(err);
     } finally {
+      if (cancelRequested.current) await window.shutdacut.endRenderPreparation(cfg.job!.id, 'Export cancelled', true).catch(() => {});
+      activeJobId.current = null;
       setIsExporting(false);
       setExporting(false);
       if (createdTitleFiles.length > 0) {
@@ -846,7 +913,9 @@ export const ExportModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[3px] flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
+      <div className="relative w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
+        {showHistory && <RenderHistoryPanel projectId={projectId} projectPath={currentProjectPath}
+          onClose={() => setShowHistory(false)} />}
         {/* Header */}
         <div className="px-6 py-3.5 border-b border-[var(--hairline)] flex items-center justify-between shrink-0 bg-carbon-900/60">
           <div className="flex items-center gap-3">
@@ -871,6 +940,10 @@ export const ExportModal: React.FC = () => {
               </p>
             </div>
           </div>
+          <button onClick={() => setShowHistory(true)}
+            className="ml-auto mr-2 shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs text-ink border border-[var(--hairline)] hover:bg-carbon-750">
+            <Clock className="w-3.5 h-3.5" /> Render history
+          </button>
           <button
             onClick={() => !exporting && setExportModalOpen(false)}
             disabled={exporting}
@@ -885,6 +958,7 @@ export const ExportModal: React.FC = () => {
         <div className="flex-1 overflow-y-auto sidebar-scroll grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--hairline)]">
           {/* LEFT COLUMN (~58%): Presets & Encoding Controls */}
           <div className="lg:col-span-7 p-5 sm:p-6 space-y-4">
+            <SavedPresets settings={settings} apply={restoreSettings} disabled={exporting} caps={ngxCaps}/>
             {/* Platform Delivery Presets — Spacious 2-column grid, ZERO text truncation */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -895,7 +969,7 @@ export const ExportModal: React.FC = () => {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {presetCards.map((p) => {
-                  const active = preset === p.id;
+                  const active = preset === p.id && width===p.width && height===p.height && fps===p.fps;
                   return (
                     <button
                       key={p.id}
@@ -965,6 +1039,7 @@ export const ExportModal: React.FC = () => {
                     onChange={(e) => setFps(Number(e.target.value))}
                     className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
                   >
+                    {![24,25,30,50,60].includes(fps) && <option value={fps}>{fps} fps</option>}
                     <option value={24}>24 fps</option>
                     <option value={25}>25 fps</option>
                     <option value={30}>30 fps</option>
@@ -1160,6 +1235,7 @@ export const ExportModal: React.FC = () => {
                     onChange={(e) => setGopFrames(Number(e.target.value))}
                     className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
                   >
+                    {![30,60,72,90,120].includes(gopFrames) && <option value={gopFrames}>{gopFrames} frames</option>}
                     <option value={30}>30 frames (Fast Seek / X)</option>
                     <option value={60}>60 frames (Social / Reels)</option>
                     <option value={72}>72 frames (Vimeo / Master)</option>
@@ -1324,26 +1400,54 @@ export const ExportModal: React.FC = () => {
                 {aiPlan && !batchStatus && progress?.stage !== 'done' && (
                   <div role="status" className="rounded-lg border border-[var(--hairline-strong)] bg-carbon-850 p-3 text-xs leading-relaxed">
                     <div className="font-semibold text-[#F1F3F5]">AI export check</div>
+                    {sampledAt && <p className="text-[10px] text-ink-2">Last GPU sample passed for these settings on {new Date(sampledAt).toLocaleString()}. Each export runs a fresh check.</p>}
                     {aiPlan.problem ? (
                       <p className="text-amber-300">{aiPlan.problem}</p>
                     ) : (
                       <>
                         <p className="text-[#C4C9D2]">Base {aiPlan.base} &rarr; AI {aiPlan.output} (H.264)</p>
+                        {aiPlan.warning && aiCheck !== 'passed' && <p className="mt-1 text-amber-300">{aiPlan.warning}</p>}
+                        {aiPlan.repeats && <p className="text-amber-300">Above 8×, some output frames may repeat.</p>}
                         {aiCheck === 'failed' ? (
                           <p className="text-amber-300">The sample failed. Your full render hasn't started. Change settings and retry, or turn off AI.</p>
                         ) : aiCheck === 'checking' ? (
                           <p className="text-signal-400">Testing up to 2 seconds of your video on the GPU...</p>
                         ) : (
                           <p className="text-[#A9AFBC]">
-                            {aiCheck === 'passed' ? 'GPU sample passed.' : 'We test up to 2 seconds of your video first.'}
+                            {aiCheck === 'passed' ? 'Opening sample passed.' : 'We test up to 2 seconds of your video first.'}
                             {' '}If AI fails later, the base MP4 is saved instead.
                           </p>
                         )}
                       </>
                     )}
                     {!exporting && (
-                      <button type="button" className="mt-1 font-semibold text-signal-400 hover:underline"
-                        onClick={() => setAiEnhance('none')}>Turn off AI</button>
+                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 font-semibold text-signal-400">
+                        {aiPlan.settings.task === 'dlssg' && (aiPlan.warning || aiPlan.problem || aiCheck === 'failed') && (
+                          <>
+                            {(fps !== 30 || aiPlan.fps !== 60) && (
+                              <button type="button" className="hover:underline"
+                                onClick={() => { setFps(30); setAiEnhance('dlssg_60'); }}>
+                                Use 30 → 60 fps
+                              </button>
+                            )}
+                            {Math.max(width, height) > 2560 && (
+                              <button type="button" className="hover:underline"
+                                onClick={() => {
+                                  const factor = Math.min(2560 / Math.max(width, height), 1440 / Math.min(width, height));
+                                  setWidth(Math.max(128, 2 * Math.round(width * factor / 2)));
+                                  setHeight(Math.max(128, 2 * Math.round(height * factor / 2)));
+                                }}>
+                                Fit within 1440p
+                              </button>
+                            )}
+                            <button type="button" className="hover:underline"
+                              onClick={() => { setFps(60); setAiEnhance('none'); }}>
+                              Direct 60 fps without AI
+                            </button>
+                          </>
+                        )}
+                        <button type="button" className="hover:underline" onClick={() => setAiEnhance('none')}>Turn off AI</button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1446,7 +1550,8 @@ export const ExportModal: React.FC = () => {
                         <Zap className="w-4 h-4 text-signal-500 shrink-0" />
                       )}
                       <span className="text-xs font-medium text-[#F1F3F5] truncate">
-                        {progress ? progress.message : 'Ready to render'}
+                        {progress?.jobId && <span className="font-mono text-signal-400 mr-2" title={progress.jobId}>#{progress.jobId.slice(0,8)}</span>}
+                  {progress ? progress.message : 'Ready to render'}
                       </span>
                     </div>
                     <span className="text-xl font-bold font-mono tabular-nums text-signal-400 leading-none shrink-0 ml-2">
@@ -1609,7 +1714,7 @@ export const ExportModal: React.FC = () => {
               title="Export both 16:9 Landscape (1920×1080) and 9:16 Reels/Shorts (1080×1920) MP4s in one click"
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>{batchStatus || 'Batch 16:9 + 9:16'}</span>
+              <span>{batchStatus || 'Batch 16:9 + 9:16 (no AI)'}</span>
             </button>
             <button
               onClick={handleStartExport}

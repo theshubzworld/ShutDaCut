@@ -1,3 +1,4 @@
+import { currentProjectRef } from '../engine/projectRef';
 import {
   ASPECT_RATIO_DIMENSIONS,
   type AspectRatioId,
@@ -23,6 +24,7 @@ import {
   type LayoutFeelMode,
   type StudioThemeId,
 } from '../store/editorStore';
+import { applyBatch, previewBatch } from './batchEdits';
 import { getPlayheadMs } from './playheadClock';
 import { renderTitleOverlaysForExport } from './titleExporter';
 
@@ -146,6 +148,17 @@ async function executeMcpMethod(
 ): Promise<{ data: unknown; summary?: string }> {
   const s = useEditorStore.getState();
 
+  const assertTrack = (id: string) => {
+    const track = s.tracks.find(t => t.id === id);
+    if (!track) throw new Error(`Track not found: ${id}`);
+    if (track.locked) throw new Error(`Track ${track.shortLabel} is locked`);
+  };
+  const assertEditable = (id: string, destination?: unknown) => {
+    const clip = s.clips.find(c => c.id === id);
+    if (!clip) throw new Error(`Clip not found: ${id}`);
+    assertTrack(clip.trackId);
+    if (typeof destination === 'string') assertTrack(destination);
+  };
   switch (method) {
     case 'get_studio_status': {
       const ws = window.shutdacut ? await window.shutdacut.getWorkspaceInfo() : null;
@@ -292,6 +305,9 @@ async function executeMcpMethod(
       const trackId = typeof p.trackId === 'string' ? p.trackId : undefined;
       const startMs = typeof p.startMs === 'number' ? Math.max(0, p.startMs) : undefined;
       const beforeIds = new Set(useEditorStore.getState().clips.map((c) => c.id));
+      const asset = s.assets.find(a => a.id === assetId);
+      if (!asset) throw new Error('Asset not found');
+      assertTrack(trackId || (asset.kind === 'audio' ? 'track-a2' : asset.kind === 'image' ? 'track-v2' : 'track-v1'));
       s.addAssetToTimeline(assetId, trackId, startMs);
       const afterClips = useEditorStore.getState().clips;
       const added = afterClips.find((c) => !beforeIds.has(c.id));
@@ -321,6 +337,7 @@ async function executeMcpMethod(
       const target = s.clips.find((c) => c.id === clipId);
       if (!target) throw new Error(`Clip not found: ${clipId || '(none selected)'}`);
 
+      assertEditable(target.id, p.trackId);
       const titleId = target.textStyle?.titleTemplate;
       const engine = titleId ? getTitleTemplate(titleId).engine : undefined;
       if (typeof p.wrapHeadline === 'boolean' && (!engine || !supportsTitleWrapping(engine))) {
@@ -401,7 +418,9 @@ async function executeMcpMethod(
     case 'remove_track': {
       const trackId = typeof p.trackId === 'string' ? p.trackId : '';
       if (!trackId) throw new Error('trackId is required');
+      assertTrack(trackId);
       s.removeTrack(trackId);
+      if (useEditorStore.getState().tracks.some(t => t.id === trackId)) throw new Error('This track cannot be removed');
       return { data: summarizeTimeline(), summary: `Removed track ${trackId}` };
     }
 
@@ -475,6 +494,7 @@ async function executeMcpMethod(
       const clipIds = Array.isArray(p.clipIds)
         ? p.clipIds.filter((x): x is string => typeof x === 'string')
         : [];
+      for (const id of clipIds.length ? clipIds : s.selectedClipIds) assertEditable(id);
       if (clipIds.length > 0) {
         s.selectClipIds(clipIds);
       }
@@ -486,75 +506,30 @@ async function executeMcpMethod(
       return { data: summarizeTimeline(), summary: `Applied ${preset} grid layout` };
     }
 
+    case 'preview_timeline_edits': {
+      const data = previewBatch(p);
+      if (!s.mcpModalOpen) s.pushToast('Edit preview ready. Open MCP to review the changes.', 'info');
+      return { data, summary: `Preview · ${data.changes.length} changes · ${data.skipped.length} skipped` };
+    }
     case 'batch_edit_timeline': {
-      const ops = Array.isArray(p.operations) ? (p.operations as Array<Record<string, unknown>>) : [];
-      if (ops.length === 0) throw new Error('operations array is required');
-      const collisionMode =
-        p.collisionMode === 'ripple' || p.collisionMode === 'shift' ? p.collisionMode : 'overwrite';
-
-      s.commitHistorySnapshot();
-      let applied = 0;
-
-      // Apply all operations atomically directly against store state with zero magnetic drift
-      useEditorStore.setState((prev) => {
-        let nextClips = [...prev.clips];
-
-        for (const op of ops) {
-          const cid = typeof op.clipId === 'string' ? op.clipId : '';
-          const idx = nextClips.findIndex((c) => c.id === cid);
-          if (idx < 0) continue;
-          const cur = nextClips[idx];
-          const next = { ...cur };
-
-          if (typeof op.trackId === 'string') next.trackId = op.trackId;
-          if (typeof op.startMs === 'number') next.timelineStartMs = Math.max(0, Math.round(op.startMs));
-          if (typeof op.speed === 'number') next.speed = Math.max(0.25, Math.min(8, op.speed));
-          if (typeof op.pitchLock === 'boolean') next.pitchLock = op.pitchLock;
-          if (typeof op.sourceInMs === 'number') next.sourceStartMs = Math.max(0, Math.round(op.sourceInMs));
-          if (typeof op.sourceOutMs === 'number') {
-            const srcSpan = Math.max(50, Math.round(op.sourceOutMs) - next.sourceStartMs);
-            next.durationMs = Math.max(50, Math.round(srcSpan / next.speed));
-          } else if (typeof op.durationMs === 'number') {
-            next.durationMs = Math.max(50, Math.round(op.durationMs));
-          }
-          if (typeof op.volume === 'number') next.volume = Math.max(0, Math.min(2, op.volume));
-          if (typeof op.disabled === 'boolean') next.disabled = op.disabled;
-          if (typeof op.fadeInMs === 'number') next.fadeInMs = Math.max(0, Math.round(op.fadeInMs));
-          if (typeof op.fadeOutMs === 'number') next.fadeOutMs = Math.max(0, Math.round(op.fadeOutMs));
-          if (op.transform && typeof op.transform === 'object') {
-            next.transform = { ...next.transform, ...(op.transform as Partial<ClipTransform>) };
-          }
-          nextClips[idx] = next;
-          applied++;
-
-          // Optional shift/ripple collision resolution on the same track
-          if (collisionMode === 'shift' || collisionMode === 'ripple') {
-            const myEnd = next.timelineStartMs + next.durationMs;
-            nextClips = nextClips.map((other) => {
-              if (other.id === next.id || other.trackId !== next.trackId) return other;
-              if (other.timelineStartMs >= next.timelineStartMs && other.timelineStartMs < myEnd) {
-                return { ...other, timelineStartMs: myEnd };
-              }
-              return other;
-            });
-          }
-        }
-        return { clips: nextClips };
-      });
-
-      useEditorStore.getState().pushToast(`MCP: Batch-updated ${applied} clip(s) (${collisionMode})`, 'success');
-      return { data: { applied, timeline: summarizeTimeline() }, summary: `Batch edited ${applied} clips` };
+      const data = applyBatch(p);
+      const summary = `Batch edited ${data.applied} clips, skipped ${data.skipped.length}`;
+      if (data.applied) s.pushToast(summary, 'success');
+      return { data: { ...data, timeline: summarizeTimeline() }, summary };
     }
 
     case 'split_clip': {
       const timeMs = typeof p.timeMs === 'number' ? Math.max(0, p.timeMs) : getPlayheadMs();
       const clipId = typeof p.clipId === 'string' ? p.clipId : undefined;
+      if (clipId) assertEditable(clipId);
+      const before = s.clips.length;
       s.setPlayheadMs(timeMs);
       if (clipId) {
         s.splitClipAtTime(clipId, timeMs);
       } else {
         s.splitAtPlayhead();
       }
+      if (useEditorStore.getState().clips.length <= before) throw new Error('No editable clip could be split at that time.');
       s.pushToast(`MCP: Split at ${(timeMs / 1000).toFixed(2)}s`, 'info');
       return { data: summarizeTimeline(), summary: `Split at ${(timeMs / 1000).toFixed(2)}s` };
     }
@@ -566,12 +541,14 @@ async function executeMcpMethod(
           ? [p.clipId]
           : [];
       if (ids.length === 0) throw new Error('Provide clipIds to delete');
-      const ripple = Boolean(p.ripple);
-      s.selectClipIds(ids);
-      s.setRippleMode(ripple);
-      s.deleteSelectedClips();
-      s.pushToast(`MCP: Deleted ${ids.length} clip(s)`, 'info');
-      return { data: summarizeTimeline(), summary: `Deleted ${ids.length} clip(s)` };
+      const unique = [...new Set(ids)];
+      for (const id of unique) assertEditable(id);
+      s.selectClipIds(unique);
+      s.deleteSelectedClips(Boolean(p.ripple));
+      const remaining = new Set(useEditorStore.getState().clips.map(c => c.id));
+      const deleted = unique.filter(id => !remaining.has(id));
+      if (!deleted.length) throw new Error('No clips were deleted.');
+      return { data: { ...summarizeTimeline(), deleted }, summary: `Deleted ${deleted.length} clip(s)` };
     }
 
     case 'remove_silence': {
@@ -585,6 +562,7 @@ async function executeMcpMethod(
       const asset = s.assets.find((a) => a.id === target.assetId);
       if (!asset || !asset.hasAudio) throw new Error('Selected clip has no audio stream');
 
+      assertEditable(clipId || target.id);
       const thresholdDb = typeof p.thresholdDb === 'number' ? p.thresholdDb : -35;
       const minSilenceMs = typeof p.minSilenceMs === 'number' ? p.minSilenceMs : 550;
       const paddingMs = typeof p.paddingMs === 'number' ? p.paddingMs : 110;
@@ -619,10 +597,10 @@ async function executeMcpMethod(
       const asset = s.assets.find((a) => a.id === target.assetId);
       if (!asset || !asset.hasAudio) throw new Error('Clip has no audio stream');
 
-      const apiKey = (await window.shutdacut.getGroqKey()).trim();
-      if (!apiKey) {
-        throw new Error('No Groq API key saved in ShutDaCut. Paste your free Groq key in the Script panel first.');
-      }
+      if (clipId && target.id !== clipId) throw new Error('Clip not found');
+      const provider = p.provider === 'groq' ? 'groq' : 'local';
+      const apiKey = provider === 'groq' ? (await window.shutdacut.getGroqKey()).trim() : undefined;
+      if (provider === 'groq' && !apiKey) throw new Error('Set a Groq key or choose local transcription.');
 
       const mode = p.mode === 'lyrics' ? 'lyrics' : 'speech';
       const model = (p.model === 'whisper-large-v3' ? 'whisper-large-v3' : 'whisper-large-v3-turbo') as GroqWhisperModel;
@@ -636,14 +614,19 @@ async function executeMcpMethod(
 
       const res = await window.shutdacut.transcribeGroq({
         filePath: asset.filePath,
-        apiKey,
+        sourceStartMs: target.sourceStartMs,
+        sourceDurationMs: target.durationMs * target.speed,
+        provider, apiKey,
         model,
         mode,
         language,
       });
       if (!res.ok) throw new Error(res.error || 'Groq transcription failed');
-      useEditorStore.getState().setTranscriptWordsFromGroq(target.id, res.words, preset, wordsPerLine);
-      const captionCount = useEditorStore.getState().clips.filter((c) => c.kind === 'text').length;
+      if (!useEditorStore.getState().clips.includes(target)) throw new Error('Clip changed during transcription.');
+      useEditorStore.getState().setTranscriptWordsFromGroq(target.id, res.words.map(w => ({
+        ...w, startMs: w.startMs + target.sourceStartMs, endMs: w.endMs + target.sourceStartMs,
+      })), preset, wordsPerLine);
+      const captionCount = useEditorStore.getState().clips.filter(c => c.captionSourceId === target.id).length;
       useEditorStore.getState().pushToast(`MCP: Added ${captionCount} synced ${preset} captions`, 'success');
       return {
         data: {
@@ -684,6 +667,8 @@ async function executeMcpMethod(
             name: t.name,
             category: t.category,
             desc: t.desc,
+            supportsWordAccent: supportsTitleWordAccent(t.engine),
+            supportsWrapping: supportsTitleWrapping(t.engine),
             defaultText: t.defaults.text,
             defaultSubtitle: t.defaults.subtitle,
             defaultDurationMs: t.defaultDurationMs,
@@ -730,6 +715,7 @@ async function executeMcpMethod(
     }
 
     case 'apply_color_and_fx': {
+      if (typeof p.clipId === 'string') assertEditable(p.clipId);
       if (p.createAdjustmentLayer) {
         const startMs = typeof p.startMs === 'number' ? Math.max(0, p.startMs) : 0;
         const durationMs =
@@ -746,6 +732,7 @@ async function executeMcpMethod(
         st.clips.find((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment');
       if (!target) throw new Error('No visual clip or adjustment layer found to grade');
 
+      if (st.tracks.find(t => t.id === target.trackId)?.locked) throw new Error('Target track is locked');
       st.selectClip(target.id, 'replace');
       if (p.color && typeof p.color === 'object') {
         st.commitHistorySnapshot();
@@ -762,6 +749,7 @@ async function executeMcpMethod(
       const clipId = typeof p.clipId === 'string' ? p.clipId : s.selectedClipId || '';
       const target = s.clips.find((c) => c.id === clipId);
       if (!target) throw new Error('Specify a valid clipId for the transition');
+      assertEditable(target.id);
       const type = (typeof p.type === 'string' ? p.type : 'dissolve') as TransitionTypeId;
       const durationMs = typeof p.durationMs === 'number' ? Math.max(100, Math.min(2500, p.durationMs)) : 500;
       s.selectClip(target.id, 'replace');
@@ -878,7 +866,7 @@ async function executeMcpMethod(
       let savedPath: string | null = null;
       if (saveToDisk && window.shutdacut) {
         const safeName = `${(s.projectName || 'ShutDaCut').replace(/[^a-zA-Z0-9-_]/g, '_')}_${Math.round(targetMs)}ms`;
-        savedPath = await window.shutdacut.saveSnapshotDirect(captured.dataUrl, safeName);
+        savedPath = await window.shutdacut.saveSnapshotDirect(captured.dataUrl, safeName, currentProjectRef());
       }
       const base64Png = captured.dataUrl.replace(/^data:image\/\w+;base64,/, '');
       return {
@@ -894,12 +882,24 @@ async function executeMcpMethod(
       };
     }
 
+    case 'get_render_history': {
+      if (!window.shutdacut) throw new Error('Electron bridge unavailable');
+      const id = typeof p.jobId === 'string' ? p.jobId : undefined;
+      const rows = await window.shutdacut.getRenderHistory(s.projectId, s.currentProjectPath, id);
+      const jobs = rows.slice(0, typeof p.limit === 'number' ? p.limit : 10).map(job => {
+        const { steps, ...info } = job;
+        return { ...info, latest:steps[steps.length - 1], ...(id ? {steps} : {}) };
+      });
+      return { data:{ jobs }, summary:`${jobs.length} render jobs for ${s.projectName}` };
+    }
+
     case 'export_video': {
       if (!window.shutdacut) throw new Error('Electron bridge unavailable');
       const payload = s.getProjectPayload();
       if (payload.clips.length === 0) throw new Error('Timeline is empty — add clips before exporting');
 
-      const ws = await window.shutdacut.getWorkspaceInfo();
+      const explicitPath = typeof p.outputPath === 'string' ? p.outputPath.trim() : '';
+      const exportsDir = explicitPath ? '' : await window.shutdacut.projectExportDir(currentProjectRef(),p.previewOnly===true);
       const preset = (['source', 'reels', 'youtube_1080', 'youtube_4k', 'square', 'compact'].includes(
         String(p.preset)
       )
@@ -932,10 +932,7 @@ async function executeMcpMethod(
       const safeBase =
         (payload.name || 'ShutDaCut-Export').replace(/[^a-zA-Z0-9-_ ]/g, '').trim().replace(/\s+/g, '_') ||
         'ShutDaCut_Export';
-      const outputPath =
-        typeof p.outputPath === 'string' && p.outputPath.trim()
-          ? p.outputPath.trim()
-          : `${ws.exportsDir}\\${safeBase}_${Date.now()}.mp4`;
+      const outputPath = explicitPath || `${exportsDir}\\${safeBase}_${Date.now()}.mp4`;
 
       const cfg: ExportConfig = {
         outputPath,
@@ -949,18 +946,30 @@ async function executeMcpMethod(
         audioDuckMusic: Boolean(p.audioDuckMusic),
       };
 
+      if (p.previewOnly === true) {
+        const check = await window.shutdacut.previewRender(payload, cfg);
+        return { data:{ ...check, outputPath, width, height, fps, previewOnly:true },
+          summary:check.error || `Preview · ${width}×${height} at ${fps} fps` };
+      }
+
+      const jobId = crypto.randomUUID();
+      cfg.job = {id:jobId, source:'mcp', projectPath:s.currentProjectPath};
       const startedAt = Date.now();
-      s.pushToast(`MCP: Exporting ${width}×${height} MP4…`, 'info');
 
       let createdTitleFiles: string[] = [];
+      const editor = useEditorStore.getState();
+      if (editor.isExporting || editor.exportModalOpen) throw new Error('Another export is open. Finish or cancel it first.');
+      editor.pushToast(`MCP: Exporting ${width}x${height} MP4 · #${jobId.slice(0,8)}`, 'info');
+      editor.setIsPlaying(false);
+      editor.setIsExporting(true);
       try {
+        const check = await window.shutdacut.checkExportAi(payload, cfg);
+        if (!check.ok) throw new Error(check.error || 'Check the source files and export destination.');
         const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, () => {});
         createdTitleFiles = renderedTitles.createdFiles;
         if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
           cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
         }
-        useEditorStore.getState().setIsPlaying(false);
-        useEditorStore.getState().setIsExporting(true);
         await new Promise((r) => window.setTimeout(r, 90));
         const res = await window.shutdacut.startExport(payload, cfg);
         if (!res.ok) throw new Error(res.error || 'Export failed');
@@ -968,7 +977,7 @@ async function executeMcpMethod(
         useEditorStore.getState().pushToast(`MCP: Export complete (${elapsedSec}s)`, 'success');
         return {
           data: {
-            ok: true,
+            ok: true, jobId,
             outputPath: res.outputPath || outputPath,
             width,
             height,
@@ -977,6 +986,10 @@ async function executeMcpMethod(
           },
           summary: `Exported ${width}×${height} MP4 in ${elapsedSec}s`,
         };
+      } catch (error) {
+        await window.shutdacut.endRenderPreparation(jobId, String(error), false).catch(() => {});
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new Error(`${reason} (render job ${jobId})`);
       } finally {
         useEditorStore.getState().setIsExporting(false);
         if (createdTitleFiles.length > 0) {

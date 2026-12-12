@@ -63,6 +63,7 @@ export function beginTitleOverlayEncode(req: {
       closed: Promise.resolve({ ok: false }),
     };
 
+    proc.stdin?.on('error', err => { session.stderr = err.message; });
     proc.stderr?.on('data', (chunk: Buffer) => {
       session.stderr = (session.stderr + chunk.toString()).slice(-1500);
     });
@@ -74,9 +75,10 @@ export function beginTitleOverlayEncode(req: {
       });
       proc.on('close', (code) => {
         sessions.delete(sessionId);
-        if (code === 0 && fs.existsSync(filePath)) {
+        if (code === 0 && fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
           resolve({ ok: true });
         } else {
+          cleanupTitleOverlays([filePath]);
           resolve({
             ok: false,
             error: session.stderr.trim() || `Title overlay encoder exited with code ${code}`,
@@ -111,8 +113,18 @@ export async function writeTitleOverlayFrame(req: {
       }
       const canContinue = session.proc.stdin.write(buf);
       if (!canContinue) {
-        await new Promise<void>((resolve) => {
-          session.proc.stdin?.once('drain', resolve);
+        const stream = session.proc.stdin;
+        await new Promise<void>((resolve, reject) => {
+          const done = () => { cleanup(); resolve(); };
+          const closed = () => { cleanup(); reject(new Error('Title encoder stopped during frame write')); };
+          const cleanup = () => {
+            stream.off('drain', done);
+            stream.off('close', closed);
+            stream.off('error', closed);
+          };
+          stream.once('drain', done);
+          stream.once('close', closed);
+          stream.once('error', closed);
         });
       }
     }

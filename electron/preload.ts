@@ -27,21 +27,22 @@ const api: ShutDaCutBridge = {
   detectSilence: (filePath, options) => ipcRenderer.invoke('sdc:detect-silence', filePath, options),
   syncAudioClips: (req) => ipcRenderer.invoke('sdc:sync-audio-clips', req),
   detectBeats: (req) => ipcRenderer.invoke('sdc:detect-beats', req),
-  splitAudioStems: (req) => ipcRenderer.invoke('sdc:split-audio-stems', req),
-  generateImpactSfx: (sfxId) => ipcRenderer.invoke('sdc:generate-impact-sfx', sfxId),
-  stabilizeVideoClip: (req) => ipcRenderer.invoke('sdc:stabilize-video', req),
+  dialogueSample: req => ipcRenderer.invoke('sdc:dialogue-sample',req),
+  splitAudioStems: (req, ref) => ipcRenderer.invoke('sdc:split-audio-stems', req, ref),
+  generateImpactSfx: (sfxId, ref) => ipcRenderer.invoke('sdc:generate-impact-sfx', sfxId, ref),
+  stabilizeVideoClip: (req, ref) => ipcRenderer.invoke('sdc:stabilize-video', req, ref),
   transcribeGroq: (req) => ipcRenderer.invoke('sdc:transcribe-groq', req),
   translateCaptionsGroq: (req) => ipcRenderer.invoke('sdc:translate-groq', req),
   getGroqKey: () => ipcRenderer.invoke('sdc:get-groq-key'),
   saveGroqKey: (key) => ipcRenderer.invoke('sdc:save-groq-key', key),
-  exportSrtFile: (srtContent, defaultName) =>
-    ipcRenderer.invoke('sdc:export-srt', srtContent, defaultName),
-  saveSnapshotPng: (dataUrl, defaultName) =>
-    ipcRenderer.invoke('sdc:save-snapshot-png', dataUrl, defaultName),
-  extractFreezeFrame: (filePath, timeSec) =>
-    ipcRenderer.invoke('sdc:extract-freeze-frame', filePath, timeSec),
+  exportSrtFile: (srtContent, defaultName, ref) =>
+    ipcRenderer.invoke('sdc:export-srt', srtContent, defaultName, ref),
+  saveSnapshotPng: (dataUrl, defaultName, ref) =>
+    ipcRenderer.invoke('sdc:save-snapshot-png', dataUrl, defaultName, ref),
+  extractFreezeFrame: (filePath, timeSec, ref) =>
+    ipcRenderer.invoke('sdc:extract-freeze-frame', filePath, timeSec, ref),
   getUpscaleCapabilities: () => ipcRenderer.invoke('sdc:upscale-capabilities'),
-  runAiUpscale: (req: AiUpscaleRequest) => ipcRenderer.invoke('sdc:run-ai-upscale', req),
+  runAiUpscale: (req, ref) => ipcRenderer.invoke('sdc:run-ai-upscale', req, ref),
   cancelAiUpscale: () => ipcRenderer.invoke('sdc:cancel-ai-upscale'),
   onUpscaleProgress: (cb: (event: AiUpscaleProgressEvent) => void) => {
     const handler = (_ev: Electron.IpcRendererEvent, payload: AiUpscaleProgressEvent) => cb(payload);
@@ -58,10 +59,13 @@ const api: ShutDaCutBridge = {
     return () => ipcRenderer.removeListener('sdc:ngx-install-progress', handler);
   },
   generateSampleMedia: () => ipcRenderer.invoke('sdc:generate-samples'),
-  pickExportPath: (defaultFileName: string) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName),
-  pickExportFolder: () => ipcRenderer.invoke('sdc:pick-export-folder'),
+  pickExportPath: (defaultFileName: string, ref) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName, ref),
+  pickExportFolder: (ref) => ipcRenderer.invoke('sdc:pick-export-folder', ref),
   probeExportSize: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:probe-export-size', project, config),
+  getRenderHistory: (projectId, file, jobId) => ipcRenderer.invoke('sdc:render-history', projectId, file, jobId),
+  endRenderPreparation: (id, error, cancelled) => ipcRenderer.invoke('sdc:end-preparation', id, error, cancelled),
+  previewRender: (project, config) => ipcRenderer.invoke('sdc:preview-render', project, config),
   checkExportAi: (project, config) => ipcRenderer.invoke('sdc:check-export-ai', project, config),
   startExport: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:start-export', project, config),
@@ -89,6 +93,12 @@ const api: ShutDaCutBridge = {
   ) => ipcRenderer.invoke('sdc:save-project', json, defaultName, existingFilePath, forceSaveAs),
   openProjectFile: (specificFilePath?: string) =>
     ipcRenderer.invoke('sdc:open-project', specificFilePath),
+  projectFiles: (ref,sources) => ipcRenderer.invoke('sdc:project-files',ref,sources),
+  exportInfo: file => ipcRenderer.invoke('sdc:export-info',file),
+  recoverCopy: file => ipcRenderer.invoke('sdc:recover-copy',file),
+  linkExports: ref => ipcRenderer.invoke('sdc:link-exports',ref),
+  unlinkExport: (ref,file) => ipcRenderer.invoke('sdc:unlink-export',ref,file),
+  projectExportDir: (ref,preview) => ipcRenderer.invoke('sdc:project-export-dir',ref,preview),
   listProjects: () => ipcRenderer.invoke('sdc:list-projects'),
   duplicateProjectFile: (filePath: string) => ipcRenderer.invoke('sdc:duplicate-project', filePath),
   deleteProjectFile: (filePath: string) => ipcRenderer.invoke('sdc:delete-project', filePath),
@@ -97,11 +107,12 @@ const api: ShutDaCutBridge = {
   resetWorkspaceFolder: () => ipcRenderer.invoke('sdc:workspace-reset'),
   openWorkspaceFolder: (subfolder?: 'root' | 'projects' | 'exports' | 'upscaled' | 'snapshots') =>
     ipcRenderer.invoke('sdc:workspace-open', subfolder),
-  writeAutosave: (json: string) => ipcRenderer.invoke('sdc:autosave-write', json),
-  readAutosave: () => ipcRenderer.invoke('sdc:autosave-read'),
+  writeAutosave: (json, file) => ipcRenderer.invoke('sdc:autosave-write', json, file),
+  writeExitAutosave: (json, file) => ipcRenderer.sendSync('sdc:autosave-exit', json, file),
+  readAutosave: (choose) => ipcRenderer.invoke('sdc:autosave-read', choose),
   clearAutosave: () => ipcRenderer.invoke('sdc:autosave-clear'),
-  saveSnapshotDirect: (dataUrl: string, fileName?: string) =>
-    ipcRenderer.invoke('sdc:save-snapshot-direct', dataUrl, fileName),
+  saveSnapshotDirect: (dataUrl, fileName, ref) =>
+    ipcRenderer.invoke('sdc:save-snapshot-direct', dataUrl, fileName, ref),
   renderFrameFallbackFfmpeg: (req: { filePath: string; timeSec: number; width: number; height: number }) =>
     ipcRenderer.invoke('sdc:render-frame-fallback', req),
   saveProjectDirect: (json: string, projectName: string, explicitPath?: string) =>

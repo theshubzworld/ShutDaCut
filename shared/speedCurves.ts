@@ -1,4 +1,4 @@
-import type { SpeedCurveId } from './types';
+import type { SpeedCurveId, TimelineClip } from './types';
 
 export interface SpeedCurvePreset {
   id: SpeedCurveId;
@@ -107,7 +107,14 @@ function getPresetPoints(id?: SpeedCurveId): Array<[number, number]> {
  * Computes exact normalized integral of the piecewise-linear speed curve from 0..u,
  * normalized by total area so u=0 -> s=0 and u=1 -> s=1 (keeps clip timeline duration exact!).
  */
-export function mapTimelineToSourceProgress(uRaw: number, curveId?: SpeedCurveId): number {
+export function mapTimelineToSourceProgress(uRaw: number, curveId?: SpeedCurveId, window?: [number, number]): number {
+  if (window && curveId && curveId !== 'none') {
+    const [lo, hi] = window;
+    const from = mapTimelineToSourceProgress(lo, curveId);
+    const span = mapTimelineToSourceProgress(hi, curveId) - from;
+    const t = lo + Math.max(0, Math.min(1, uRaw)) * (hi - lo);
+    if (span > 0) return (mapTimelineToSourceProgress(t, curveId) - from) / span;
+  }
   if (!curveId || curveId === 'none') return Math.max(0, Math.min(1, uRaw));
   const u = Math.max(0, Math.min(1, uRaw));
   const pts = getPresetPoints(curveId);
@@ -136,7 +143,12 @@ export function mapTimelineToSourceProgress(uRaw: number, curveId?: SpeedCurveId
  * Returns normalized instantaneous playback rate multiplier at timeline progress u in [0..1].
  * Normalized by total curve average so average speed over the full clip equals 1.0x * clip.speed.
  */
-export function getSpeedCurveRate(uRaw: number, curveId?: SpeedCurveId): number {
+export function getSpeedCurveRate(uRaw: number, curveId?: SpeedCurveId, window?: [number, number]): number {
+  if (window && curveId && curveId !== 'none') {
+    const [lo, hi] = window;
+    const span = mapTimelineToSourceProgress(hi, curveId) - mapTimelineToSourceProgress(lo, curveId);
+    if (span > 0) return getSpeedCurveRate(lo + uRaw * (hi - lo), curveId) * (hi - lo) / span;
+  }
   if (!curveId || curveId === 'none') return 1;
   const u = Math.max(0, Math.min(1, uRaw));
   const pts = getPresetPoints(curveId);
@@ -162,19 +174,49 @@ export function getSpeedCurveRate(uRaw: number, curveId?: SpeedCurveId): number 
  * Inverse mapping: given normalized source progress s in [0..1], returns normalized timeline progress u in [0..1].
  * Used to build exact FFmpeg `setpts` piecewise linear ramp expressions so export matches live preview 1:1!
  */
+export function sourceOffsetMs(c: TimelineClip, localMs: number): number {
+  if (!c.speedCurve || c.speedCurve === 'none') return localMs * c.speed;
+  return mapTimelineToSourceProgress(localMs / c.durationMs, c.speedCurve, c.curveWindow) * c.durationMs * c.speed;
+}
+
+export function timelineOffsetMs(c: TimelineClip, sourceMs: number): number {
+  if (!c.speedCurve || c.speedCurve === 'none' || sourceMs <= 0 || sourceMs >= c.durationMs * c.speed) return sourceMs / c.speed;
+  let lo = 0, hi = c.durationMs;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (sourceOffsetMs(c, mid) < sourceMs) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// Retain the original curve interval. Each piece's average speed still describes its source span.
+export function sliceRamp(c: TimelineClip, start: number, end: number): Partial<TimelineClip> {
+  if (!c.speedCurve || c.speedCurve === 'none' || end <= start || start < 0 || end > c.durationMs) return {};
+  const [lo, hi] = c.curveWindow ?? [0, 1];
+  const at = (t: number) => lo + (hi - lo) * t / c.durationMs;
+  const src = sourceOffsetMs(c, start);
+  return {
+    curveWindow: [at(start), at(end)],
+    sourceStartMs: c.sourceStartMs + src,
+    speed: (sourceOffsetMs(c, end) - src) / (end - start),
+  };
+}
+
 export function buildSpeedCurveFfmpegSetpts(
   curveId: SpeedCurveId,
   clipDurationSec: number,
   clipSpeed: number,
-  tlStartSec: number
+  tlStartSec: number,
+  window?: [number, number]
 ): string {
-  const N = 12;
-  const srcDurSec = Math.max(0.05, clipDurationSec * clipSpeed);
+  const N = 24;
+  const srcDurSec = Math.max(0.001, clipDurationSec * clipSpeed);
   // Sample (s_i, u_i) pairs where s_i = source progress, u_i = timeline progress
   const pairs: Array<{ s: number; tOut: number }> = [];
   for (let i = 0; i <= N; i++) {
     const u = i / N;
-    const s = mapTimelineToSourceProgress(u, curveId);
+    const s = mapTimelineToSourceProgress(u, curveId, window);
     pairs.push({ s: s * srcDurSec, tOut: u * clipDurationSec });
   }
 

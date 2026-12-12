@@ -12,6 +12,7 @@ const cancelled = { ok: false, error: 'Export cancelled', tag: undefined };
 
 export function aiError(err: unknown) {
   const message = err instanceof Error ? err.message : String(err);
+  if (message.startsWith('NVIDIA Frame Gen failed')) return message;
   if (/0xbad00002/i.test(message)) return 'NVIDIA platform error (0xBAD00002). Try a smaller frame size or check the graphics driver.';
   if (/NVOF|interpolation status/i.test(message)) {
     return 'NVIDIA frame generation failed. Try 1080p or turn off AI to keep the selected resolution.';
@@ -31,7 +32,8 @@ async function readStreams(outputPath: string) {
 // Use the same NGX request and output checks for the sample and the complete movie.
 export async function enhanceAndVerify(
   plan: ExportAiPlan, filePath: string, outputPath: string, duration: number, hasAudio: boolean,
-  isCancelled: () => boolean, progress: (event: AiUpscaleProgressEvent) => void
+  isCancelled: () => boolean, progress: (event: AiUpscaleProgressEvent) => void,
+  cuts: number[] = []
 ) {
   if (isCancelled()) return cancelled;
   if (!duration) {
@@ -40,7 +42,7 @@ export async function enhanceAndVerify(
     hasAudio = source.some(s => s.codec_type === 'audio');
     if (isCancelled()) return cancelled;
   }
-  const result = await runAiUpscale({ ...plan.settings, filePath, outputPath }, progress, true);
+  const result = await runAiUpscale({ ...plan.settings, filePath, outputPath }, progress, true, plan.baseFps, cuts);
   if (isCancelled() || result.error === 'Upscale cancelled') return cancelled;
   if (!result.ok) throw new Error(result.error || 'NVIDIA enhancement failed.');
   const streams = await readStreams(outputPath);
@@ -62,13 +64,14 @@ export async function enhanceAndVerify(
 // Both candidates are staged beside the destination. Publish one complete file with a single rename.
 export async function finishAiExport(
   plan: ExportAiPlan, master: string, destination: string, duration: number, hasAudio: boolean,
-  isCancelled: () => boolean, progress: (event: AiUpscaleProgressEvent) => void
+  isCancelled: () => boolean, progress: (event: AiUpscaleProgressEvent) => void,
+  cuts: number[] = []
 ): Promise<ExportResult & { tag?: string }> {
   const enhanced = path.join(path.dirname(master), 'enhanced.mp4');
   let tag: string | undefined;
   let warning: string | undefined;
   try {
-    const result = await enhanceAndVerify(plan, master, enhanced, duration, hasAudio, isCancelled, progress);
+    const result = await enhanceAndVerify(plan, master, enhanced, duration, hasAudio, isCancelled, progress, cuts);
     if (!result.ok) return cancelled;
     tag = result.tag;
   } catch (err) {

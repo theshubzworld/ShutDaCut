@@ -12,17 +12,10 @@ import { drawTitleClip } from './titleRenderer';
 export async function renderTitleOverlaysForExport(
   payload: ProjectPayload,
   cfg: ExportConfig,
-  onStatus: (message: string, percent: number) => void
+  onStatus: (message: string, percent: number) => void,
+  cancelled: () => boolean = () => false
 ): Promise<{ titleOverlayPaths: Record<string, string>; createdFiles: string[] }> {
   const bridge = window.shutdacut;
-  if (
-    !bridge?.beginTitleOverlayEncode ||
-    !bridge?.writeTitleOverlayFrame ||
-    !bridge?.endTitleOverlayEncode
-  ) {
-    return { titleOverlayPaths: {}, createdFiles: [] };
-  }
-
   const trackMap = new Map(payload.tracks.map((t) => [t.id, t]));
   const totalDurMs = Math.max(500, ...payload.clips.map((c) => c.timelineStartMs + c.durationMs));
   const rangeStartMs = cfg.useInOutRange && payload.inPointMs !== null ? Math.max(0, payload.inPointMs) : 0;
@@ -40,6 +33,10 @@ export async function renderTitleOverlaysForExport(
 
   if (titleClips.length === 0) {
     return { titleOverlayPaths: {}, createdFiles: [] };
+  }
+
+  if (!bridge?.beginTitleOverlayEncode || !bridge.writeTitleOverlayFrame || !bridge.endTitleOverlayEncode) {
+    throw new Error('Motion title encoding is unavailable. Restart the desktop editor.');
   }
 
   // Ensure any custom local .TTF/.OTF fonts are loaded before rasterizing
@@ -66,83 +63,96 @@ export async function renderTitleOverlaysForExport(
   canvas.width = outW;
   canvas.height = outH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { titleOverlayPaths: {}, createdFiles: [] };
+  if (!ctx) throw new Error('Cannot allocate the title canvas. Try a smaller output size.');
 
   const titleOverlayPaths: Record<string, string> = {};
   const createdFiles: string[] = [];
 
-  for (let i = 0; i < titleClips.length; i++) {
-    const clip = titleClips[i];
-    const st = clip.textStyle!;
-    const spec = getTitleTemplate(st.titleTemplate!);
-    const totalFrames = Math.max(1, Math.round((clip.durationMs / 1000) * fps));
+  let activeSession: string | undefined;
+  try {
+    for (let i = 0; i < titleClips.length; i++) {
+      if (cancelled()) throw new Error('Export cancelled');
+      const clip = titleClips[i];
+      const st = clip.textStyle!;
+      const spec = getTitleTemplate(st.titleTemplate!);
+      const totalFrames = Math.max(1, Math.round((clip.durationMs / 1000) * fps));
 
-    onStatus(`Rendering Title ${i + 1}/${titleClips.length}: ${spec.name}…`, Math.min(5, 1 + Math.round(((i + 0.2) / titleClips.length) * 3)));
+      onStatus(`Rendering Title ${i + 1}/${titleClips.length}: ${spec.name}…`, Math.min(5, 1 + Math.round(((i + 0.2) / titleClips.length) * 3)));
 
-    const started = await bridge.beginTitleOverlayEncode({
-      clipId: clip.id,
-      width: outW,
-      height: outH,
-      fps,
-    });
-    if (!started.ok || !started.sessionId) continue;
-
-    const motionInMs = st.motionInMs ?? spec.defaults.motionInMs;
-    const motionOutMs = st.motionOutMs ?? spec.defaults.motionOutMs;
-    const hasExtraIn = Boolean(clip.animation?.inType && clip.animation.inType !== 'none');
-    const hasExtraOut = Boolean(clip.animation?.outType && clip.animation.outType !== 'none');
-    const hasContinuousCombo = Boolean(clip.animation?.comboType && clip.animation.comboType !== 'none');
-    const isDynamicThroughout = Boolean(spec.continuousMotion || hasContinuousCombo || hasAnyKeyframes(clip));
-
-    const inEndMs = Math.max(motionInMs, hasExtraIn ? clip.animation?.inDurMs ?? 450 : 0) + 60;
-    const outStartMs = Math.max(
-      inEndMs,
-      clip.durationMs - Math.max(motionOutMs, hasExtraOut ? clip.animation?.outDurMs ?? 450 : 0) - 60
-    );
-
-    const holdStartFrame = Math.min(totalFrames, Math.ceil((inEndMs / 1000) * fps));
-    const holdEndFrame = Math.max(holdStartFrame, Math.floor((outStartMs / 1000) * fps));
-    const canOptimizeHold = !isDynamicThroughout && holdEndFrame - holdStartFrame >= 4;
-
-    const renderAndSendFrame = async (frameIdx: number, repeat = 1): Promise<boolean> => {
-      const localMs = (frameIdx / fps) * 1000;
-      ctx.clearRect(0, 0, outW, outH);
-      drawTitleClip(ctx, outW, outH, clip, clip.timelineStartMs + localMs);
-      const imgData = ctx.getImageData(0, 0, outW, outH);
-      const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
-      const wRes = await bridge.writeTitleOverlayFrame!({
-        sessionId: started.sessionId!,
-        rgba,
-        repeat,
+      const started = await bridge.beginTitleOverlayEncode({
+        clipId: clip.id,
+        width: outW,
+        height: outH,
+        fps,
       });
-      return wRes.ok;
-    };
+      if (!started.ok || !started.sessionId) throw new Error(`Cannot render "${clip.name}". ${started.error || ''}`);
+      activeSession = started.sessionId;
 
-    let ok = true;
-    if (canOptimizeHold) {
-      // 1. Entrance animation frames
-      for (let f = 0; f < holdStartFrame && ok; f++) {
-        ok = await renderAndSendFrame(f, 1);
-      }
-      // 2. Single static hold frame repeated cleanly inside Electron main process!
-      if (ok && holdEndFrame > holdStartFrame) {
-        ok = await renderAndSendFrame(holdStartFrame, holdEndFrame - holdStartFrame);
-      }
-      // 3. Exit animation frames
-      for (let f = holdEndFrame; f < totalFrames && ok; f++) {
-        ok = await renderAndSendFrame(f, 1);
-      }
-    } else {
-      for (let f = 0; f < totalFrames && ok; f++) {
-        ok = await renderAndSendFrame(f, 1);
-      }
-    }
+      const motionInMs = st.motionInMs ?? spec.defaults.motionInMs;
+      const motionOutMs = st.motionOutMs ?? spec.defaults.motionOutMs;
+      const hasExtraIn = Boolean(clip.animation?.inType && clip.animation.inType !== 'none');
+      const hasExtraOut = Boolean(clip.animation?.outType && clip.animation.outType !== 'none');
+      const hasContinuousCombo = Boolean(clip.animation?.comboType && clip.animation.comboType !== 'none');
+      const isDynamicThroughout = Boolean(spec.continuousMotion || hasContinuousCombo || hasAnyKeyframes(clip));
 
-    const finished = await bridge.endTitleOverlayEncode({ sessionId: started.sessionId });
-    if (ok && finished.ok && finished.filePath) {
+      const inEndMs = Math.max(motionInMs, hasExtraIn ? clip.animation?.inDurMs ?? 450 : 0) + 60;
+      const outStartMs = Math.max(
+        inEndMs,
+        clip.durationMs - Math.max(motionOutMs, hasExtraOut ? clip.animation?.outDurMs ?? 450 : 0) - 60
+      );
+
+      const holdStartFrame = Math.min(totalFrames, Math.ceil((inEndMs / 1000) * fps));
+      const holdEndFrame = Math.max(holdStartFrame, Math.floor((outStartMs / 1000) * fps));
+      const canOptimizeHold = !isDynamicThroughout && holdEndFrame - holdStartFrame >= 4;
+
+      const renderAndSendFrame = async (frameIdx: number, repeat = 1): Promise<void> => {
+        if (cancelled()) throw new Error('Export cancelled');
+        const localMs = (frameIdx / fps) * 1000;
+        ctx.clearRect(0, 0, outW, outH);
+        drawTitleClip(ctx, outW, outH, clip, clip.timelineStartMs + localMs);
+        const imgData = ctx.getImageData(0, 0, outW, outH);
+        const rgba = new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength);
+        for (let left = repeat; left > 0; left -= 12) {
+          if (cancelled()) throw new Error('Export cancelled');
+          const result = await bridge.writeTitleOverlayFrame!({
+            sessionId: started.sessionId!, rgba, repeat: Math.min(left, 12),
+          });
+          if (!result.ok) throw new Error(`Failed to render "${clip.name}". ${result.error || ''}`);
+        }
+      };
+
+      if (canOptimizeHold) {
+        // 1. Entrance animation frames
+        for (let f = 0; f < holdStartFrame; f++) {
+          await renderAndSendFrame(f, 1);
+        }
+        // 2. Single static hold frame repeated cleanly inside Electron main process!
+        if (holdEndFrame > holdStartFrame) {
+          await renderAndSendFrame(holdStartFrame, holdEndFrame - holdStartFrame);
+        }
+        // 3. Exit animation frames
+        for (let f = holdEndFrame; f < totalFrames; f++) {
+          await renderAndSendFrame(f, 1);
+        }
+      } else {
+        for (let f = 0; f < totalFrames; f++) {
+          await renderAndSendFrame(f, 1);
+        }
+      }
+
+      const finished = await bridge.endTitleOverlayEncode({ sessionId: started.sessionId });
+      activeSession = undefined;
+      if (!finished.ok || !finished.filePath) throw new Error(`Could not finish "${clip.name}". ${finished.error || ''}`);
       titleOverlayPaths[clip.id] = finished.filePath;
       createdFiles.push(finished.filePath);
     }
+  } catch (error) {
+    if (activeSession) {
+      const result = await bridge.endTitleOverlayEncode({ sessionId: activeSession }).catch(() => null);
+      if (result?.filePath) createdFiles.push(result.filePath);
+    }
+    await bridge.cleanupTitleOverlays?.(createdFiles).catch(() => {});
+    throw error;
   }
 
   return { titleOverlayPaths, createdFiles };

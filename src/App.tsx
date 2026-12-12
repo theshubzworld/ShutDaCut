@@ -17,7 +17,7 @@ import { TimelineDock } from './components/TimelineDock';
 import { TopBar } from './components/TopBar';
 import { installMcpRendererBridge } from './engine/mcpHandler';
 import { getPlayheadMs } from './engine/playheadClock';
-import { useEditorStore } from './store/editorStore';
+import { projectPayload, useEditorStore } from './store/editorStore';
 
 export default function App() {
   const {
@@ -116,6 +116,7 @@ export default function App() {
         return;
       }
 
+      if (s.exportModalOpen || s.isExporting || (s.commandPaletteOpen && e.key !== 'Escape')) return;
       const target = e.target as HTMLElement | null;
       const inInput =
         target &&
@@ -259,7 +260,7 @@ export default function App() {
                   'success'
                 );
               }
-            });
+            }).catch(() => s.pushToast('Could not save. Check disk space or try Save As.', 'error'));
         } else {
           localStorage.setItem('shutdacut-project', payload);
           s.setLastSavedText('Saved locally');
@@ -308,19 +309,41 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Silent rolling autosave every 45s into ShutDaCut/Projects/_autosave.sdcproj
+  // Snapshot the outgoing project even when the user switches before the timer fires.
   useEffect(() => {
-    if (!window.shutdacut) return;
-    let lastHash = '';
-    const timer = window.setInterval(() => {
+    const bridge = window.shutdacut;
+    if (!bridge) return;
+    type State = ReturnType<typeof useEditorStore.getState>;
+    let lastSaved = '';
+    const serialize = (s: State) => {
+      if (!s.assets.length && !s.clips.length && !s.markers.length && !s.undoStack.length) return '';
+      return JSON.stringify(projectPayload(s));
+    };
+    const backup = (s: State) => {
+      const json = serialize(s);
+      if (!json || json === lastSaved) return;
+      bridge.writeAutosave(json, s.currentProjectPath)
+        .then(() => { lastSaved = json; })
+        .catch(() => s.pushToast('Recovery backup failed. Save a copy before closing.', 'error'));
+    };
+    const unsubscribe = useEditorStore.subscribe((next, prev) => {
+      if (next.projectId !== prev.projectId || (prev.appView === 'editor' && next.appView === 'hub')) backup(prev);
+    });
+    const close = (event: BeforeUnloadEvent) => {
       const s = useEditorStore.getState();
-      if (s.clips.length === 0) return;
-      const payload = JSON.stringify(s.getProjectPayload());
-      if (payload === lastHash) return;
-      lastHash = payload;
-      window.shutdacut?.writeAutosave(payload).catch(() => {});
-    }, 45_000);
-    return () => window.clearInterval(timer);
+      const json = serialize(s);
+      if (!json || json === lastSaved) return;
+      try {
+        if (bridge.writeExitAutosave(json, s.currentProjectPath)) return;
+      } catch { /* leave the editor open if recovery could not be written */ }
+      if (!window.confirm('Recovery backup failed. Close and lose unsaved edits?')) {
+        event.preventDefault();
+        event.returnValue = false;
+      }
+    };
+    const timer = window.setInterval(() => backup(useEditorStore.getState()), 45_000);
+    window.addEventListener('beforeunload', close);
+    return () => { unsubscribe(); window.clearInterval(timer); window.removeEventListener('beforeunload', close); };
   }, []);
 
   // Smooth RAF-coalesced splitter drag helper (zero text-selection jitter)

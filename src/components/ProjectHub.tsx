@@ -1,3 +1,4 @@
+import { ProjectFilesDialog } from './ProjectFilesDialog';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
@@ -105,6 +106,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
   const [newFps, setNewFps] = useState<30 | 60>(60);
   const [projects, setProjects] = useState<RecentProjectEntry[]>([]);
   const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
+  const [viewFiles,setViewFiles] = useState<RecentProjectEntry>();
   const [query, setQuery] = useState('');
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
@@ -154,7 +156,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
       (p) =>
         p.name.toLowerCase().includes(q) ||
         (p.aspectRatio || '').toLowerCase().includes(q) ||
-        p.filePath.toLowerCase().includes(q)
+        p.filePath.toLowerCase().includes(q) || p.exportPaths?.some(f=>f.toLowerCase().includes(q))
     );
   }, [projects, query]);
 
@@ -201,12 +203,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
   const handleRecoverAutosave = async () => {
     if (!window.shutdacut) return;
-    const auto = await window.shutdacut.readAutosave();
+    const auto = await window.shutdacut.readAutosave(true);
+    if (!auto) return;
     if (auto && loadProjectJson(auto.json)) {
       setCurrentProjectPath(null);
       setLastSavedText('Recovered autosave');
       setAppView('editor');
-      pushToast('Recovered last autosaved timeline', 'success');
+      pushToast('Recovered project snapshot', 'success');
     } else {
       pushToast('No autosave backup found', 'info');
     }
@@ -275,6 +278,9 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
   return (
     <div className="w-screen h-screen flex flex-col overflow-hidden studio-shell text-ink select-none">
+      {viewFiles && <ProjectFilesDialog target={{name:viewFiles.name,projectPath:viewFiles.filePath,projectId:viewFiles.projectId}}
+        filter={viewFiles.exportPaths?.some(f=>f.toLowerCase().includes(query.trim().toLowerCase()))?query:''}
+        onClose={()=>{setViewFiles(undefined);void refreshHubData();}}/>}
       {/* Frameless Top Studio Bar */}
       <header className="h-12 shrink-0 studio-panel-bar px-4 flex items-center justify-between gap-3 app-drag">
         <div className="flex items-center gap-2.5 app-no-drag">
@@ -512,7 +518,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                 <RotateCcw className="w-4 h-4 text-amber-400" />
               </div>
               <div className="min-w-0">
-                <div className="font-display text-xs font-semibold text-ink">Recover Autosave</div>
+                <div className="font-display text-xs font-semibold text-ink">Browse Recovery</div>
                 <div className="text-[10.5px] text-ink-2 truncate">
                   {workspaceInfo?.hasAutosave
                     ? `Last backup ${formatRelativeTime(workspaceInfo.autosaveUpdatedAt)}`
@@ -580,12 +586,12 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                   <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     value={query}
-                    aria-label="Filter projects"
+                    aria-label="Search projects and exports"
                     onChange={(e) => {
                       setQuery(e.target.value);
                       showProjectPage(0);
                     }}
-                    placeholder="Filter projects…"
+                    placeholder="Projects or exports"
                     className="h-7 w-44 pl-8 pr-2.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500 outline-none text-[11px] text-ink placeholder:text-ink-muted"
                   />
                 </div>
@@ -723,12 +729,17 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
 
                       {/* Card Footer Metadata */}
                       <div className="shrink-0 px-2.5 py-2 space-y-0.5">
-                        <div className="font-display text-xs font-semibold text-ink truncate group-hover:text-signal-500 transition-colors">
-                          {proj.name}
+                        <div className="flex items-center gap-2">
+                          <span className="flex-1 min-w-0 font-display text-xs font-semibold text-ink truncate group-hover:text-signal-500" title={proj.name}>{proj.name}</span>
+                          <button onClick={()=>setViewFiles(proj)} className="relative z-20 shrink-0 text-[10px] font-semibold text-signal-500 hover:underline py-0.5"
+                            aria-label={'Files and exports for '+proj.name}>Files &amp; Exports</button>
                         </div>
-                        <div className="flex items-center justify-between text-[10px] font-mono text-ink-muted">
-                          <span>{proj.clipCount ?? 0} clips</span>
-                          <span className="text-signal-500">{formatRelativeTime(proj.updatedAt)}</span>
+                        <div className="flex gap-2 items-center text-[10px] text-ink-muted">
+                          {proj.latestExport ? <button className="relative z-20 truncate flex-1 text-left hover:text-signal-500"
+                            title={'Latest export · '+proj.latestExport} onClick={()=>setViewFiles(proj)}>
+                            ▶ {proj.latestExport.split(/[\\/]/).pop()}
+                          </button> : <span className="flex-1">{proj.clipCount ?? 0} clips</span>}
+                          <span className="shrink-0">{formatRelativeTime(proj.updatedAt)}</span>
                         </div>
                       </div>
                     </article>

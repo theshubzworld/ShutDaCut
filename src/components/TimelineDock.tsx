@@ -1,3 +1,4 @@
+import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { importMediaPathsBatched } from '../engine/batchImport';
 import {
@@ -2471,7 +2472,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
           const srcSec = (ctxClip.sourceStartMs + (tMs - ctxClip.timelineStartMs) * ctxClip.speed) / 1000;
           pushToast('Extracting full-res freeze frame…', 'info');
           try {
-            const freezeAsset = await window.shutdacut.extractFreezeFrame(ctxAsset.filePath, srcSec);
+            const freezeAsset = await window.shutdacut.extractFreezeFrame(ctxAsset.filePath, srcSec, currentProjectRef());
             insertFreezeFrameAsset(ctxClip.id, freezeAsset, 2000);
           } catch (err) {
             pushToast(`Freeze frame failed: ${String(err)}`, 'error');

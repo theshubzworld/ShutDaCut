@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { detectAudioCrossfades, isDialogueSourceTrack } from '../shared/audioMix';
 import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
-import { buildSpeedCurveFfmpegSetpts } from '../shared/speedCurves';
+import { buildSpeedCurveFfmpegSetpts, mapTimelineToSourceProgress } from '../shared/speedCurves';
 import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../shared/transitions';
 import type {
   ExportResult,
@@ -21,6 +21,9 @@ import type {
 } from '../shared/types';
 import { detectCapabilities, resolveFfmpegPath } from './mediaProbe';
 import { cancelActiveUpscale } from './upscaler';
+import { dialogueFilters } from './dialogue';
+import { checkExportInputs, publishDirect } from './exportSafety';
+import { hardCutFrames, renderMuxTiming } from './renderTiming';
 import { planExportAi } from '../shared/exportAi';
 import { aiError, enhanceAndVerify, finishAiExport } from './exportAi';
 
@@ -213,7 +216,7 @@ function buildAudioSpeedFilter(speed: number, pitchLock: boolean, ffmpegBin: str
 
 function buildAtempoChain(speed: number): string {
   const filters: string[] = [];
-  let rem = Math.max(0.25, Math.min(4, speed));
+  let rem = Math.max(0.025, Math.min(32, speed));
   while (rem > 2.0) {
     filters.push('atempo=2.0');
     rem /= 2.0;
@@ -1314,6 +1317,8 @@ function canUseNativeGpuRenderer(
   if (overlappingVisual.length === 0) return false;
 
   for (const clip of overlappingVisual) {
+    // The native manifest currently encodes only a whole preset, not sub-intervals.
+    if (clip.curveWindow && clip.speedCurve && clip.speedCurve !== 'none') return false;
     if (clip.kind === 'adjustment') {
       if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
       continue;
@@ -1642,6 +1647,8 @@ function spawnFfmpegProcess(
 
 // Use the actual timeline and encoder before the full render. Motion title overlays are prepared later.
 export async function checkExportAi(project: ProjectPayload, config: ExportConfig): Promise<ExportResult> {
+  const error = checkExportInputs(project, config);
+  if (error) return { ok: false, error };
   const { width, height, fps } = config;
   const plan = planExportAi(config.aiEnhance, width, height, fps);
   if (!plan) return { ok: true };
@@ -1664,8 +1671,12 @@ export async function checkExportAi(project: ProjectPayload, config: ExportConfi
     const sample = await runProjectExport(sampleProject,
       { ...config, aiEnhance: 'none', outputPath: file, useInOutRange: true }, () => {});
     if (!sample.ok) throw new Error(sample.error || 'Could not render the opening sample.');
+    const sampleTracks = new Set(project.tracks.filter(t => !t.hidden).map(t => t.id));
+    const cuts = plan.settings.task === 'dlssg'
+      ? hardCutFrames(project.clips.filter(c => sampleTracks.has(c.trackId)), start, end, fps, config.encoder !== 'x264')
+      : [];
     const result = await enhanceAndVerify(plan, file, path.join(dir, 'check.mp4'), 0, false,
-      () => exportCancelled, () => {});
+      () => exportCancelled, () => {}, cuts);
     if (!result.ok || exportCancelled) throw new Error('Export cancelled');
     return { ok: true };
   } catch (err) {
@@ -1683,6 +1694,11 @@ export async function runProjectExport(
   onProgress: (ev: ExportProgressEvent) => void
 ): Promise<ExportResult> {
   exportCancelled = false;
+  const problem = checkExportInputs(project, config);
+  if (problem) {
+    onProgress({ stage: 'error', percent: 0, message: problem, error: problem });
+    return { ok: false, error: problem };
+  }
   const caps = await detectCapabilities();
   const ffmpeg = resolveFfmpegPath();
   let useNvenc =
@@ -1742,6 +1758,13 @@ export async function runProjectExport(
   // Text / caption clips (separate pre-rendered title overlays if provided)
   const titleOverlayPaths = config.titleOverlayPaths || {};
   const textClips = activeClips.filter((c) => c.kind === 'text');
+  for (const title of textClips) {
+    if (title.id in titleOverlayPaths && !fs.existsSync(titleOverlayPaths[title.id])) {
+      const error = `Missing title overlay for "${title.name}". Retry export.`;
+      onProgress({ stage: 'error', percent: 0, message: error, error });
+      return { ok: false, error };
+    }
+  }
   const assTextClips = textClips.filter((c) => !(c.id in titleOverlayPaths));
   const overlayTitleClips = textClips.filter((c) => Boolean(titleOverlayPaths[c.id] && fs.existsSync(titleOverlayPaths[c.id])));
 
@@ -2688,7 +2711,8 @@ export async function runProjectExport(
             clip.speedCurve!,
             effDurMs / 1000,
             clip.speed,
-            localTlStartNum
+            localTlStartNum,
+            clip.curveWindow
           );
           preChain.push(`setpts='${curveSetpts}'`);
         } else {
@@ -3393,19 +3417,37 @@ export async function runProjectExport(
       const delayMs = Math.max(0, Math.round(clip.timelineStartMs - rangeStartSec * 1000));
       const aChain: string[] = [`atrim=duration=${srcDurSec.toFixed(4)}`, 'asetpts=PTS-STARTPTS'];
 
-      if (Math.abs(clip.speed - 1) > 0.01) {
+      let audioInput = `[${idx}:a]`;
+      if (clip.speedCurve && clip.speedCurve !== 'none') {
+        // Match the video time map. Each segment ends at an absolute sample boundary
+        // so atempo rounding cannot drift over the clip. Keep processing in FFmpeg.
+        const count = Math.max(1, Math.min(24, Math.floor(effClipDurMs / 140)));
+        const split = Array.from({ length: count }, (_, i) => `[r${idx}_${i}]`);
+        const joined: string[] = [];
+        filterParts.push(`${audioInput}${aChain.join(',')},aresample=${audioRate},asplit=${count}${split.join('')}`);
+        const src = (u: number) => Math.round(mapTimelineToSourceProgress(u, clip.speedCurve, clip.curveWindow) * srcDurSec * audioRate);
+        const dst = (u: number) => Math.round(u * effClipDurMs / 1000 * audioRate);
+        for (let i = 0; i < count; i++) {
+          const a = i / count, b = (i + 1) / count;
+          const samples = Math.max(1, dst(b) - dst(a));
+          const tempo = Math.max(1, src(b) - src(a)) / samples;
+          const rate = clip.pitchLock === false
+            ? `asetrate=${Math.round(audioRate * tempo)},aresample=${audioRate}`
+            : buildAtempoChain(tempo);
+          const tag = `[seg${idx}_${i}]`;
+          filterParts.push(`${split[i]}atrim=start_sample=${src(a)}:end_sample=${src(b)},asetpts=PTS-STARTPTS,${rate},apad=whole_len=${samples},atrim=end_sample=${samples},asetpts=N/SR/TB${tag}`);
+          joined.push(tag);
+        }
+        audioInput = `[ramped${idx}]`;
+        filterParts.push(`${joined.join('')}concat=n=${count}:v=0:a=1${audioInput}`);
+        aChain.length = 0;
+      } else if (Math.abs(clip.speed - 1) > 0.01) {
         aChain.push(buildAudioSpeedFilter(clip.speed, clip.pitchLock !== false, ffmpeg, audioRate));
       }
 
-      if (clip.voiceEnhance || (config.audioVoicePolish && clip.trackId === 'track-a1')) {
-        aChain.push('highpass=f=80', 'afftdn=nf=-25', 'acompressor=threshold=-18dB:ratio=3:attack=5:release=60', 'dynaudnorm=f=150:g=15');
-      }
       const afx = clip.audioFx;
+      aChain.push(...dialogueFilters(clip.voiceEnhance || !!(config.audioVoicePolish && clip.trackId === 'track-a1'),afx?.denoiseStrength,audioRate));
       if (afx) {
-        if ((afx.denoiseStrength || 0) > 0.04) {
-          const nf = Math.round(-16 - afx.denoiseStrength * 22);
-          aChain.push(`afftdn=nf=${nf}:nt=w`);
-        }
         if (Math.abs(afx.eqBass || 0) > 0.2) aChain.push(`equalizer=f=100:width_type=q:width=1.0:g=${afx.eqBass.toFixed(1)}`);
         if (Math.abs(afx.eqMid || 0) > 0.2) aChain.push(`equalizer=f=1000:width_type=q:width=1.0:g=${afx.eqMid.toFixed(1)}`);
         if (Math.abs(afx.eqTreble || 0) > 0.2) aChain.push(`equalizer=f=8000:width_type=q:width=1.0:g=${afx.eqTreble.toFixed(1)}`);
@@ -3465,7 +3507,7 @@ export async function runProjectExport(
       const legacyDuckScale = !trackObj?.autoDuck && config.audioDuckMusic && clip.trackId === 'track-a2' ? 0.42 : 1;
       const volScale = trackVol * legacyDuckScale;
       const volKfExpr =
-        clip.keyframes?.volume && clip.keyframes.volume.length > 1
+        clip.keyframes?.volume && clip.keyframes.volume.length > 0
           ? buildFfmpegKeyframeExpr(clip.keyframes.volume, 0, clip.volume, (v) => Math.max(0, v * volScale))
           : null;
       if (volKfExpr) {
@@ -3485,7 +3527,7 @@ export async function runProjectExport(
         aChain.push(`adelay=${delayMs}:all=1`);
       }
       const label = `ac${idx}`;
-      filterParts.push(`[${idx}:a]${aChain.join(',')}[${label}]`);
+      filterParts.push(`${audioInput}${aChain.join(',')}[${label}]`);
 
       if (trackObj?.autoDuck) {
         duckedLabels.push(`[${label}]`);
@@ -3569,7 +3611,9 @@ export async function runProjectExport(
     }
 
     const audioBitrate = config.audioBitrateKbps || 320;
-    args.push('-filter_complex', filterParts.join(';'), '-map', '[aout]', '-c:a', 'aac', '-b:a', `${audioBitrate}k`, '-ar', String(audioRate), '-ac', '2', audioOutPath);
+    const audioGraph = path.join(tempDir, 'audio-filters.txt');
+    fs.writeFileSync(audioGraph, filterParts.join(';'), 'utf8');
+    args.push('-filter_complex_script', audioGraph, '-map', '[aout]', '-c:a', 'aac', '-b:a', `${audioBitrate}k`, '-ar', String(audioRate), '-ac', '2', audioOutPath);
     const res = await spawnFfmpegProcess(ffmpeg, args);
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   };
@@ -3928,19 +3972,15 @@ export async function runProjectExport(
       muxArgs.push('-f', 'concat', '-safe', '0', '-i', listPath);
     }
 
-    const nativeBt709Bsf = usedNativeGpu
-      ? ['-bsf:v', `${config.codec === 'hevc' ? 'hevc_metadata' : 'h264_metadata'}=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1`]
-      : [];
-
+    const timing = renderMuxTiming(fps, usedNativeGpu, config.codec === 'hevc');
+    // Both streams are already trimmed. AAC packet rounding must not discard the final picture.
     if (hasAudioFile) {
-      muxArgs.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', ...nativeBt709Bsf, '-c:a', 'copy', '-shortest');
+      muxArgs.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', ...timing, '-c:a', 'copy');
     } else {
-      muxArgs.push('-map', '0:v:0', '-c:v', 'copy', ...nativeBt709Bsf, '-an');
+      muxArgs.push('-map', '0:v:0', '-c:v', 'copy', ...timing, '-an');
     }
-    if (aiPlan) {
-      stagingDir = fs.mkdtempSync(path.join(path.dirname(config.outputPath), 'ShutDaCut-render-'));
-    }
-    const intermediatePath = stagingDir ? path.join(stagingDir, 'original.mp4') : config.outputPath;
+    stagingDir = fs.mkdtempSync(path.join(path.dirname(config.outputPath), 'ShutDaCut-render-'));
+    const intermediatePath = path.join(stagingDir, 'original.mp4');
     muxArgs.push('-movflags', '+faststart', intermediatePath);
 
     const muxRes = await spawnFfmpegProcess(ffmpeg, muxArgs);
@@ -3953,6 +3993,11 @@ export async function runProjectExport(
       return { ok: false, error: muxRes.error || 'MP4 mux failed' };
     }
 
+    if (exportCancelled) {
+      onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+      return { ok: false, error: 'Export cancelled' };
+    }
+    let outputPath = config.outputPath;
     let warning: string | undefined;
     let aiTag: string | undefined;
     if (aiPlan) {
@@ -3962,7 +4007,8 @@ export async function runProjectExport(
           // The post-pass may fail without failing the export. Only publish one terminal event.
           if (ev.stage === 'error' || ev.stage === 'cancelled' || ev.stage === 'done') return;
           onProgress({ stage: 'encoding', percent: Math.min(99, 50 + Math.round(ev.percent * 0.49)), message: ev.message });
-        });
+        }, aiPlan.settings.task === 'dlssg'
+          ? hardCutFrames(visualClips, rangeStartSec * 1000, rangeEndSec * 1000, fps, usedNativeGpu) : []);
       if (!result.ok) {
         keepStaging = result.error !== 'Export cancelled';
         const message = result.error || 'Export failed';
@@ -3972,10 +4018,17 @@ export async function runProjectExport(
       }
       warning = result.warning;
       aiTag = result.tag;
+    } else {
+      try {
+        outputPath = publishDirect(intermediatePath, outputPath, config.uniqueOutput);
+      } catch {
+        keepStaging = true;
+        throw new Error(`Cannot write the destination. Rendered MP4 kept at ${intermediatePath}`);
+      }
     }
 
     const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
-    const finalBytes = fs.existsSync(config.outputPath) ? fs.statSync(config.outputPath).size : 0;
+    const finalBytes = fs.statSync(outputPath).size;
     const finalSpeed = exportDurSec / finalElapsed;
     onProgress({
       stage: 'done',
@@ -3997,9 +4050,13 @@ export async function runProjectExport(
           : 'Software CPU',
       warning,
       message: warning ? 'Saved without AI' : aiPlan ? `Export complete with ${aiTag || 'NVIDIA NGX AI'}!` : `Export complete (${usedNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU'})!`,
-      outputPath: config.outputPath,
+      outputPath,
     });
-    return { ok: true, outputPath: config.outputPath, warning };
+    return { ok: true, outputPath, warning };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    onProgress({ stage: 'error', percent: 0, message: error, error });
+    return { ok: false, error };
   } finally {
     if (stagingDir && !keepStaging) {
       await fs.promises.rm(stagingDir, { recursive: true, force: true }).catch(() => {});

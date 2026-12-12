@@ -14,7 +14,7 @@ const execFileAsync = promisify(execFile);
  * (vidstabdetect -> vidstabtransform + subtle unsharp).
  * Saves output cleanly inside the user's ShutDaCut/Upscaled workspace folder.
  */
-export async function stabilizeVideoClip(req: StabilizeVideoRequest): Promise<StabilizeVideoResult> {
+export async function stabilizeVideoClip(req: StabilizeVideoRequest, destination?:string): Promise<StabilizeVideoResult> {
   try {
     const srcPath = path.resolve(req.filePath);
     if (!fs.existsSync(srcPath)) {
@@ -24,7 +24,7 @@ export async function stabilizeVideoClip(req: StabilizeVideoRequest): Promise<St
     const caps = await detectCapabilities();
     const smoothing = Math.max(4, Math.min(35, Math.round(req.smoothing ?? 12)));
 
-    const outDir = getWorkspaceInfo().upscaledDir;
+    const outDir = destination ?? getWorkspaceInfo().upscaledDir;
     fs.mkdirSync(outDir, { recursive: true });
     const baseName = path.basename(srcPath, path.extname(srcPath)).replace(/[^a-zA-Z0-9-_]/g, '_');
     const stamp = Date.now().toString(36);

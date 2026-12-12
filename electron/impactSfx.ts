@@ -49,7 +49,7 @@ const SFX_SPECS: Record<
   },
 };
 
-export async function generateImpactSfxAsset(sfxId: ImpactSfxId): Promise<{
+export async function generateImpactSfxAsset(sfxId: ImpactSfxId, destination?:string): Promise<{
   ok: boolean;
   asset?: MediaAsset;
   error?: string;
@@ -59,7 +59,7 @@ export async function generateImpactSfxAsset(sfxId: ImpactSfxId): Promise<{
 
   try {
     const ws = getWorkspaceInfo();
-    const sfxDir = path.join(ws.rootDir, 'SFX');
+    const sfxDir = destination ?? path.join(ws.rootDir, 'SFX');
     fs.mkdirSync(sfxDir, { recursive: true });
     const outPath = path.join(sfxDir, spec.fileName);
 

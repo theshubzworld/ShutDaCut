@@ -1,3 +1,5 @@
+import { ProjectFilesDialog } from './ProjectFilesDialog';
+import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -80,6 +82,7 @@ export const TopBar: React.FC = () => {
     pushToast,
   } = useEditorStore();
 
+  const [viewFiles,setViewFiles] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -117,7 +120,10 @@ export const TopBar: React.FC = () => {
         projectName,
         currentProjectPath,
         forceSaveAs
-      );
+      ).catch(() => {
+        pushToast('Could not save. Check disk space or try Save As.', 'error');
+        return null;
+      });
       if (saved) {
         const wasNew = !currentProjectPath || forceSaveAs;
         setCurrentProjectPath(saved);
@@ -232,14 +238,12 @@ export const TopBar: React.FC = () => {
 
   return (
     <header className="h-11 shrink-0 studio-panel-bar px-3 flex items-center justify-between gap-2.5 app-drag">
+      {viewFiles && <ProjectFilesDialog target={currentProjectRef()} sources={useEditorStore.getState().assets.map(a=>a.filePath)}
+        onClose={()=>setViewFiles(false)}/>}
       {/* Left: Home + Brand + Menu + Mode Switcher */}
       <div className="flex items-center gap-2 app-no-drag min-w-0">
         <button
           onClick={() => {
-            const s = useEditorStore.getState();
-            if (window.shutdacut && s.clips.length > 0) {
-              window.shutdacut.writeAutosave(JSON.stringify(s.getProjectPayload())).catch(() => {});
-            }
             setAppView('hub');
           }}
           className="h-7 px-2 rounded bg-carbon-850 hover:bg-carbon-800 border border-[var(--hairline)] text-[#9AA0AC] hover:text-signal-500 transition-colors flex items-center gap-1 text-[11px] font-medium shrink-0"
@@ -280,6 +284,10 @@ export const TopBar: React.FC = () => {
                   <FolderOpen className="w-3.5 h-3.5 text-[#9AA0AC]" /> Open Project…
                 </span>
                 <span className="text-[10px] font-mono text-[#636976]">Ctrl+O</span>
+              </button>
+              <button onClick={()=>{setMenuOpen(false);useEditorStore.getState().setIsPlaying(false);setViewFiles(true);}}
+                className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center gap-2 text-signal-500">
+                <FolderOpen className="w-3.5 h-3.5"/> Files &amp; Exports
               </button>
               <button
                 onClick={() => handleSave(false)}
@@ -372,11 +380,7 @@ export const TopBar: React.FC = () => {
                       {workspaceInfo.rootDir}
                     </div>
                     <div className="text-[9px] text-[#636976] leading-snug">
-                      Holds <strong className="text-[#9AA0AC]">Projects</strong>,{' '}
-                      <strong className="text-[#9AA0AC]">Exports</strong>,{' '}
-                      <strong className="text-[#9AA0AC]">Upscaled</strong> &amp;{' '}
-                      <strong className="text-[#9AA0AC]">Snapshots</strong>. Custom picks auto-create a{' '}
-                      <span className="font-mono text-[#9AA0AC]">ShutDaCut</span> folder inside.
+                      Each new project has its own folder under Projects. Find videos, generated media, subtitles and backups in Files &amp; Exports.
                     </div>
                     <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                       <button

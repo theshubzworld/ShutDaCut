@@ -33,7 +33,8 @@
 [**Groq Whisper**](#-groq-whisper-subtitles--lyrics) ·
 [**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
 [**Privacy**](#-privacy-by-design) ·
-[**Build**](#-building-from-source)
+[**Build**](#-building-from-source) ·
+[**Changelog**](CHANGELOG.md)
 
 </div>
 
@@ -58,7 +59,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
 | 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
 | 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
-| 🔌 Built-in 25-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export Hardware GPU MP4s. |
+| 🔌 Built-in 33-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export Hardware GPU MP4s. |
 | 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
 | 🚀 Export 4K60 faster than real-time | **Export Studio (`Hardware GPU`)** | Native C++ Direct3D 11 Hardware GPU engine (`2.5×–2.8×` / `150–170 fps` at 4K60, `~2.1 GB` VRAM) with Rec.709 color tags & automatic FFmpeg fallback. |
 
@@ -75,7 +76,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 | Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
 | Live WebAudio 3-Band EQ, Voice Changer & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
 | Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
-| Built-in MCP Server (AI Agent Video Editing + Vision Loop) | ✅ **25 tools** + live `127.0.0.1` bridge + 1-click config | ❌ | ❌ |
+| Built-in MCP Server (AI Agent Video Editing + Vision Loop) | ✅ **33 tools** + live `127.0.0.1` bridge + 1-click config | ❌ | ❌ |
 | Appearance Studio & Design Systems | ✅ **8 Design Systems** + Live Hover Preview + 4 Icon Packs | ❌ | ❌ |
 
 ---
@@ -164,17 +165,43 @@ Click **Appearance** in the Top Bar or Project Hub (or run `Ctrl+K` → *Appeara
 
 ## 🔌 ShutDaCut MCP Server (AI Agent Editing)
 
-ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`25` live editing tools) so **Antigravity, Claude Desktop, Cursor, or any MCP-compatible AI agent** can control your open ShutDaCut timeline in real time — with full `Ctrl+Z` Undo and live **Vision Frame Inspection**.
+ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`33` live editing tools) so **Antigravity, Claude Desktop, Cursor, or any MCP-compatible AI agent** can control your open ShutDaCut timeline in real time — with full `Ctrl+Z` Undo and live **Vision Frame Inspection**.
 
 ### 1-Click Connect
 1. Open ShutDaCut and click the green **`MCP`** status pill in the Top Bar or Project Hub (or `Ctrl+K` → *Connect AI Agent*).
 2. Click **`Copy JSON`** — choose **Node.js** (for source/dev) or **Zero-Node (Built-in)** (uses ShutDaCut's bundled Electron runtime, zero Node.js install needed!).
 3. Paste into your MCP client config (`~/.gemini/config/mcp_config.json`, Claude Desktop `claude_desktop_config.json`, or Cursor MCP settings).
 
-### 25 Built-In MCP Tools
+### Title layout, dialogue and playback
+
+- **Titles** — Select words and choose **Accent selection**, or type `*important words*` on a compatible new title. **Wrap headline** balances long lines and preserves manual breaks. Of the 100 templates, 20 support accents and 23 support wrapping. Older clips keep their original flags.
+- **Compare dialogue** — Pause, select one audio or video clip with sound, and open **3-Band EQ & Dynamics**. A plays the original and B plays Studio Voice Polish with the current denoise amount. Switch between them during the same six-second source sample. The mono comparison excludes other mix effects and uses source speed. Use the **Studio Voice Polish** switch to apply the setting.
+- **Playback diagnostics** — Open **Stats** above the preview and play a section. The panel counts video frames Chromium dropped during active playback, shows proxy use and buffering per source, and times the compositor on the CPU. Pausing keeps measurements. Reset before comparing preview resolutions. Monitor updates include repeated frames and differ from the export frame rate.
+- **My export presets** — Save named delivery settings in Export Studio. Paths, job IDs and In/Out ranges are excluded. The last successful AI sample timestamp applies to the matching settings, GPU and engine location. Every AI export checks its own opening sample again.
+
+### Files & Exports
+
+Choose **Files & Exports** on a Project Hub card or in the editor's ShutDaCut menu. Search the Hub by project name or export filename. Each card shows its latest available export. Play videos, copy a path or show a file in Explorer. Video details come from the file itself, including average frame rate.
+
+New projects default to `Projects/<project name>/` with **Project**, **Exports**, **Generated Media**, **Subtitles** and **Backups** folders. Matching names get separate folders. Original media stays where you imported it. Custom save locations still work. Unsaved projects use the shared Recovery directory until their first save.
+
+ShutDaCut uses successful jobs from the 0.8.6 render history to find earlier exports. Use **Link existing videos** for older or moved files. Removing a link keeps the file on disk. **Recover copy** creates a separate editable project and shows it in Explorer.
+
+### Review automated edits and exports
+
+Ask your agent to call `preview_timeline_edits` and wait. Open **MCP** in the editor to review field changes, displaced clips, overlaps, locked tracks and timeline duration. Apply or discard there. Alternatively, the agent can call `batch_edit_timeline` with just the returned `previewId`. Only the latest plan is valid. Changes to clips, tracks or assets invalidate it. One undo reverses the whole batch. Existing agents can still submit operations directly without a review.
+
+Call `export_video` with `previewOnly: true` to check source files, duration, dimensions and the destination without rendering. Check whether the destination exists and reuse the returned `outputPath` to keep the exact filename. This check does not reserve the file or test the GPU.
+
+Open **Export Studio → Render history** or call `get_render_history` to find this project's jobs. Pass a `jobId` to see progress and errors for one render. ShutDaCut keeps the latest 100 renders across projects locally, including each batch output. Older exports made before 0.8.6 are not imported.
+
+### 33 Built-In MCP Tools
+
 - **Inspect & Project:** `get_studio_status`, `list_projects`, `get_timeline_state`, `create_project`, `open_project`, `save_project`, `undo`, `redo`
 - **Media & Timeline Assembly:** `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe`
-- **AI & Audio Automation:** `remove_silence`, `transcribe_and_caption`, `detect_beats`
+- **Tracks and layout** — `add_track`, `remove_track`, `reorder_tracks`, `set_grid_layout`
+- **AI and audio automation** — `remove_silence`, `transcribe_and_caption`, `detect_beats`, `analyze_audio`
+- **Batch edits and render history** — `preview_timeline_edits`, `batch_edit_timeline`, `get_render_history`
 - **Titles, Grading & Appearance:** `list_title_templates` *(100 native motion titles)*, `add_title`, `apply_color_and_fx` *(including Adjustment Layers)*, `apply_transition`, `set_appearance`
 - **Vision Loop & Hardware Render:** **`capture_monitor_frame`** *(seeks playhead and returns a live `image/png` frame so the AI can visually verify framing, titles & color before exporting!)* and **`export_video`** *(Hardware GPU / Software CPU MP4 with 1:1 motion titles)*
 
@@ -207,11 +234,9 @@ ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`25` li
 
 ## 🎤 Groq Whisper subtitles & lyrics
 
-ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API key for ultra-fast word-level transcription:
+Transcription defaults to **Local only** in the Script panel and in MCP. Install faster-whisper or openai-whisper and cache the model locally first. The default model is `base`. The environment variable `SHUTDACUT_LOCAL_WHISPER_MODEL` selects a different installed model.
 
-1. Open the **Script / Captions** panel in ShutDaCut.
-2. Paste your `gsk_...` API key in Settings.
-3. Keys are stored **only** locally on your machine at `%APPDATA%\shutdacut\settings.json` — never committed to git or sent anywhere except Groq's Whisper endpoint when you click **Transcribe**.
+To use cloud transcription, choose **Groq cloud** and enter your [Groq key](https://console.groq.com/keys). This sends the selected audio segment to Groq. Translation sends caption text to Groq. MCP callers must explicitly request `provider: "groq"` for cloud transcription. Remove the saved key in the Script panel. A key configured separately in the environment remains there.
 
 ---
 
@@ -220,6 +245,15 @@ ShutDaCut uses your own free [Groq Console](https://console.groq.com/keys) API k
 ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on **any** Windows PC (AMD, Intel, or NVIDIA — no extra download needed).
 
 If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVIDIA drivers) and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–240fps`)**, and **DLSS 5 Neural Remaster**:
+
+### Choosing a Frame Gen target
+
+Start with a 30 fps base and a 60 fps target for 4K. ShutDaCut writes exact frame timestamps before sending its render to NGX. On a 6 GB RTX 4050 Laptop GPU, two-second 4K30 samples passed at 60 and 120 fps. The 4K30 to 240 fps and 4K24 to 60 fps samples failed on the same system. A 1440p30 sample passed at 240 fps. These results are specific to this machine and footage.
+
+- Export tests up to two seconds of the selected range before starting a full AI render. A failed check stops the job. If enhancement fails later, the editor keeps the base MP4 and reports its resolution and frame rate.
+- More demanding ratios can require several interpolation stages. If warned, try 30 → 60 fps, fit the output within 1440p or choose direct 60 fps. Direct export can repeat source frames.
+- At an adjacent hard cut, timeline Frame Gen holds the outgoing picture for any generated frames before the next shot. The included adapter uses the optional NGX pack's frame writer. Other pack versions may use automatic scene detection alone.
+- Clip enhancement uses the selected source file's own timing. A Frame Gen target must exceed its frame rate.
 
 ### Option A — 1-Click Install Inside ShutDaCut *(Recommended)*
 1. Select any video clip and open **Inspector → AI Upscale & Remaster**.

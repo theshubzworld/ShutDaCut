@@ -203,7 +203,7 @@ function dispatchToRenderer(method: string, params: Record<string, unknown>): Pr
       resolve({
         reqId,
         ok: false,
-        error: `Timed out waiting for ShutDaCut studio to finish "${method}" (${Math.round(timeoutMs / 1000)}s).`,
+        error: method === 'export_video' ? 'Export timed out. Check get_render_history before starting another render.' : `Timed out waiting for ShutDaCut studio to finish "${method}" (${Math.round(timeoutMs / 1000)}s).`,
       });
     }, timeoutMs);
 

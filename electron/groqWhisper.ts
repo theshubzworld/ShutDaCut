@@ -63,11 +63,12 @@ export function saveGroqKey(key: string): void {
   } catch {
     current = {};
   }
-  current.groqApiKey = key.trim();
+  if (key.trim()) current.groqApiKey = key.trim();
+  else delete current.groqApiKey;
   fs.writeFileSync(p, JSON.stringify(current, null, 2), 'utf8');
 }
 
-async function extractCompactMp3(filePath: string, bitrateKbps: number): Promise<string> {
+async function extractCompactMp3(req: GroqTranscribeRequest, bitrateKbps: number): Promise<string> {
   const ffmpeg = resolveFfmpegPath();
   const outMp3 = path.join(os.tmpdir(), `shutdacut-groq-${Date.now()}-${bitrateKbps}k.mp3`);
   await execFileAsync(
@@ -78,7 +79,9 @@ async function extractCompactMp3(filePath: string, bitrateKbps: number): Promise
       '-loglevel',
       'error',
       '-i',
-      filePath,
+      req.filePath,
+      ...(req.sourceStartMs ? ['-ss', (req.sourceStartMs / 1000).toFixed(6)] : []),
+      ...(req.sourceDurationMs ? ['-t', (req.sourceDurationMs / 1000).toFixed(6)] : []),
       '-vn',
       '-ac',
       '1',
@@ -134,9 +137,9 @@ try:
         pass
     model_name = os.environ.get("SHUTDACUT_LOCAL_WHISPER_MODEL", "base")
     try:
-        model = WhisperModel(model_name, device=device, compute_type=compute)
+        model = WhisperModel(model_name, local_files_only=True, device=device, compute_type=compute)
     except Exception:
-        model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        model = WhisperModel(model_name, local_files_only=True, device="cpu", compute_type="int8")
     segments, info = model.transcribe(
         audio_path,
         language=lang,
@@ -183,7 +186,10 @@ except Exception as e:
 try:
     import whisper
     model_name = os.environ.get("SHUTDACUT_LOCAL_WHISPER_MODEL", "base")
-    model = whisper.load_model(model_name)
+    model_path = model_name if os.path.isfile(model_name) else os.path.join(os.getenv("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "whisper", model_name + ".pt")
+    if not os.path.isfile(model_path):
+        raise RuntimeError("Install the local Whisper model first: " + model_path)
+    model = whisper.load_model(model_path)
     res = model.transcribe(
         audio_path,
         language=lang,
@@ -241,7 +247,7 @@ async function transcribeLocalWhisperFallback(
       const { stdout } = await execFileAsync(
         pyBin,
         ['-c', LOCAL_WHISPER_PY, audioPath, langArg, promptArg],
-        { timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
+        { env: { ...process.env, HF_HUB_OFFLINE: '1' }, timeout: 180_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
       );
       const trimmed = stdout.trim();
       const jsonStart = trimmed.indexOf('{');
@@ -283,7 +289,14 @@ async function transcribeLocalWhisperFallback(
 
 export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<GroqTranscribeResult> {
   const t0 = Date.now();
-  const apiKey = (req.apiKey || '').trim() || loadSavedGroqKey();
+  const apiKey = req.provider === 'groq' ? req.apiKey?.trim() : undefined;
+  if (req.provider === 'groq' && !apiKey) {
+    return { ok: false, words: [], elapsedMs: 0, error: 'Enter a Groq key or choose Local only.' };
+  }
+  if ((req.sourceStartMs !== undefined && !(Number.isFinite(req.sourceStartMs) && req.sourceStartMs >= 0)) ||
+      (req.sourceDurationMs !== undefined && !(Number.isFinite(req.sourceDurationMs) && req.sourceDurationMs > 0))) {
+    return { ok: false, words: [], elapsedMs: 0, error: 'Invalid transcription range.' };
+  }
   if (!req.filePath || !fs.existsSync(req.filePath)) {
     return { ok: false, words: [], elapsedMs: Date.now() - t0, error: 'Source media file not found.' };
   }
@@ -293,7 +306,7 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
     ? 'No Groq API key configured.'
     : '';
   try {
-    mp3Path = await extractCompactMp3(req.filePath, 64);
+    mp3Path = await extractCompactMp3(req, 64);
     if (!fs.existsSync(mp3Path) || fs.statSync(mp3Path).size < 256) {
       return {
         ok: false,
@@ -307,7 +320,7 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
       try {
         if (fs.statSync(mp3Path).size > MAX_UPLOAD_BYTES) {
           fs.rmSync(mp3Path, { force: true });
-          mp3Path = await extractCompactMp3(req.filePath, 32);
+          mp3Path = await extractCompactMp3(req, 32);
         }
         const audioBuf = fs.readFileSync(mp3Path);
         if (audioBuf.length > MAX_UPLOAD_BYTES) {
@@ -411,7 +424,7 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
       ok: false,
       words: [],
       elapsedMs: Date.now() - t0,
-      error: `${groqError} Local offline fallback also failed: ${localRes.error}. Add a Groq key (console.groq.com/keys) or run "pip install faster-whisper" for offline captions.`,
+      error: !apiKey ? `Local Whisper unavailable. Install a local model first. ${localRes.error || ''}` : `${groqError} Local offline fallback also failed: ${localRes.error}. Add a Groq key (console.groq.com/keys) or run "pip install faster-whisper" for offline captions.`,
     };
   } catch (err) {
     return {
@@ -506,7 +519,7 @@ export async function translateCaptionsWithGroq(
   req: GroqTranslateRequest
 ): Promise<GroqTranslateResult> {
   const t0 = Date.now();
-  const apiKey = (req.apiKey || '').trim() || loadSavedGroqKey();
+  const apiKey = req.apiKey?.trim();
   if (!apiKey) {
     return {
       ok: false,

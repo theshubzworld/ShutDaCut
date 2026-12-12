@@ -1,0 +1,85 @@
+# ShutDaCut changelog
+
+This history covers the Windows builds through **0.8.8**, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
+
+## 0.8.8 — Title layouts, dialogue comparison and export presets
+
+- **Titles.** Use **Accent selection** or type `*important words*` to highlight text in 20 templates. **Wrap headline** now works in 23 templates and respects manual line breaks. Older titles keep their existing settings. The MCP template list reports which features each layout supports.
+- **Dialogue.** Pause playback, select a clip with audio and open **3-Band EQ & Dynamics → Compare dialogue**. Switch between the original and Studio Voice Polish with the current denoise setting. The comparison plays up to six seconds in mono at source speed. Turn on Studio Voice Polish to apply it.
+- **Audio sync.** Compensated for about 25 ms of delay per noise reduction pass in the comparison and export. Fixed the loss of audio at the end of processed clips.
+- **Export Studio.** Save, update, load and remove named presets under **My export presets**. They remember encoding, audio and AI settings on this device. Each project keeps its own destination and In/Out range.
+- **GPU checks.** View the last successful sample for matching settings, GPU and engine location. Each AI export still runs a fresh opening check. A passing sample cannot guarantee that the entire render will succeed.
+- **Playback.** Open **Stats** above the preview to see dropped source frames, buffering, proxy use, timing drift and CPU draw time. Pause to review the measurements or reset them before comparing preview settings.
+
+## 0.8.7 — Project files and finished videos
+
+- Open **Files & Exports** from a Project Hub card or the editor menu to find editable projects, source folders, generated media, subtitles, exports and backups.
+- Search by project name or export filename. Cards show the latest available export. Check a video's date, dimensions and measured frame rate, then play it, copy its path or show it in Explorer.
+- New projects get separate folders, even when they share a name. Original media stays in place, and custom save locations still work.
+- Successful renders recorded since 0.8.6 appear under their project. Use **Link existing videos** for older or moved files. Removing a link leaves the video on disk.
+- **Recover copy** opens the location of a separate editable copy so the original project stays intact.
+
+## 0.8.6 — Edit previews and render history
+
+- Review proposed MCP edits in the editor before applying them. The preview shows changed fields, overlaps, shifted clips, locked tracks and the resulting duration. Apply the batch in one undo step or discard it.
+- Added `preview_timeline_edits` and `get_render_history`, bringing the MCP server to 33 tools. A newer preview or a change to clips, tracks or assets invalidates the previous plan. Direct batch edits remain available.
+- Use `export_video` with `previewOnly: true` to check source files, duration, dimensions and the output path without starting a render. This neither reserves the filename nor tests the GPU.
+- **Export Studio → Render history** tracks job IDs, progress, output files and errors, including cancelled and interrupted jobs. The local history keeps the latest 100 renders across projects, with a separate entry for each batch output.
+
+## 0.8.5 — NVIDIA Frame Generation
+
+- Corrected frame timestamps before AI processing. A short final frame could previously send a 30 fps render through extra interpolation stages.
+- Protected hard cuts from blended frames by holding the outgoing shot until the cut. The cut list follows the selected In/Out range and skips transitions and continuous footage. This requires a compatible NGX pack.
+- Added warnings for demanding resolution and frame rate combinations. Clip enhancement checks the source frame rate before accepting a higher target. For demanding 4K jobs, try a 30 fps base and a 60 fps target first.
+
+## 0.8.4 — Project recovery, caption privacy and export safety
+
+- **Transcription now defaults to Local only** in the Script panel and MCP. Install a supported Whisper engine and cache the model first. A saved Groq key no longer opts you into cloud transcription. Choosing Groq sends the selected audio segment. Translation sends caption text to Groq.
+- Saved transcripts with their projects. Regenerating captions for one source preserves manual corrections, other sources and motion titles. SRT export skips titles, disabled captions and hidden tracks.
+- Fixed Undo and Redo for imported or removed media, clip references, selection and canvas settings. Portrait reframing survives reopening a project.
+- Expanded Project Hub indexing beyond the recent list and kept up to three recovery snapshots per project.
+- Blocked exports that would overwrite imported media. Added checks for missing sources, empty ranges and failed motion title rendering. Cancelling final assembly preserves earlier output.
+- Fixed source timing after splitting or trimming speed ramps, improved audio alignment through speed changes and corrected exports with a single zero-volume keyframe.
+- Clarified that the AI check tests up to two seconds at the opening of the selected range. A failed check stops the job before the full render.
+- MCP rejects edits to locked or missing clips without changing ripple mode.
+
+## 0.8.3 — GPU rendering and AI fallback
+
+- Synchronized Direct3D 11 rendering and frame handoff to address flicker at the start of hardware exports.
+- Added checks for AI output dimensions, frame rate, duration and expected audio. When enhancement fails after the base render, ShutDaCut keeps the base MP4 and reports the fallback.
+
+## 0.8.2 — Project Hub and typography
+
+- Made the Project Hub grid adapt to available screen space and added pagination for large collections.
+- Introduced headline wrapping and word accents on compatible titles, exposed the controls to MCP and preloaded bundled fonts for export.
+
+## 0.8.1 — Playback and multitrack editing
+
+- Limited active preview videos to a window around the playhead and added short-keyframe preview proxies for footage that is slow to seek. Improved playback across rapid cuts.
+- Expanded multitrack mixing, stem separation, audio metering and track controls. Added impact sound effects and more grid layout, HDR and effects controls.
+- Improved media relinking, export size estimates and consistency between previewed and exported titles. Expanded MCP to 31 tools with track, audio, layout and batch editing commands.
+
+## Earlier builds
+
+| Version | Highlights |
+| --- | --- |
+| 0.7.6 | Added progress and cancellation for large imports, limited concurrent media probes, deferred preview proxy creation and added renderer recovery. |
+| 0.7.5 | Updated the startup animation and fixed it playing twice. |
+| 0.7.3–0.7.4 | Added the native Windows Direct3D 11 hardware renderer, redesigned Export Studio, added delivery presets and improved playback and GPU memory handling during export. |
+| 0.6.3 | Introduced the local MCP server with 25 tools, monitor frame capture and connection setup. |
+| 0.6.2 | Added eight appearance systems, live hover previews and selectable icon packs. |
+| 0.6.1 | Introduced the Studio Project Hub, maximized startup and a new opening animation. |
+| 0.6.0 | Added 100 motion titles, chunked NVIDIA encoding and an interactive workflow guide. |
+| 0.5.1 | Extended timeline zoom for long projects and improved Fit and ruler spacing. |
+| 0.5.0 | Added live hover previews, full-resolution WebGL LUTs, LUT thumbnails, adjustment layers, five video effects, beat detection and pack folders. |
+| 0.4.0 | Added frame-level zoom, automatic scrolling, clip dissolves and waveform sync. Improved blade cuts and fixed silent playback when starting mid-timeline. |
+| 0.3.3 | Improved trim and blade precision, panel spacing and light-theme contrast. Added NVIDIA Frame Generation targets up to 240 fps on supported systems. |
+| 0.3.2 | Introduced the shared workspace, Save As, recent projects and autosave. |
+| 0.3.1 | Improved transparent WebM overlays, stacking, split-screen alignment, LUT targeting and keyframes after cuts. Added custom font selection. |
+| 0.3.0 | Added .cube LUTs, overlay blend modes, local effects packs, transitions and split-screen editing. |
+| 0.2.1 | Added automatic discovery of available Groq translation models. |
+| 0.2.0 | Added keyframes, color matching, duration controls, audio fitting, subtitle translation and slip and slide edits. |
+| 0.1.3 | Combined neural remastering and RTX Video Super Resolution, displayed input resolution and added checks for original-source processing. |
+| 0.1.2 | Reduced GPU memory pressure for high-resolution remastering and improved error messages. |
+| 0.1.1 | Added Studio Sharp upscaling and separate installation or local import of the optional RTX NGX engine. |
+| 0.1.0 | Introduced the 60 fps timeline, word-synced captions, color and EQ controls, NVIDIA upscaling and four themes. |

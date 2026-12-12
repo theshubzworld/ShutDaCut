@@ -11,16 +11,20 @@ import type {
   GroqTranscribeRequest,
   GroqTranslateRequest,
   ImpactSfxId,
-  ProjectPayload,
+  ProjectPayload, ProjectRef,
   StabilizeVideoRequest,
-  StemSplitRequest,
+  StemSplitRequest, DialogueSample,
 } from '../shared/types';
+import { exportInfo, folders, listProjectFiles } from './projectFiles';
+import { importRenderLog, linkVideos, rememberProject, safeName as cleanName, trackFile, unlinkVideo } from './projectCatalog';
 import { syncAudioClipsOffset } from './audioSync';
 import { detectAudioBeats } from './beatDetect';
 import { generateImpactSfxAsset } from './impactSfx';
+import { dialogueSample } from './dialogue';
 import { splitAudioStems } from './stemSplitter';
 import { stabilizeVideoClip } from './videoStabilize';
-import { cancelActiveExport, checkExportAi, probeRealExportSize, runProjectExport } from './exporter';
+import { registerRenderIpc } from './renderIpc';
+import { cancelActiveExport, probeRealExportSize } from './exporter';
 import {
   beginTitleOverlayEncode,
   cleanupTitleOverlays,
@@ -35,6 +39,7 @@ import {
 } from './effectsPack';
 import {
   clearProjectAutosave,
+  saveProjectAtomic,
   deleteProjectFile,
   duplicateProjectFile,
   getWorkspaceInfo,
@@ -298,11 +303,37 @@ function createWindow(): void {
 }
 
 function registerIpc(): void {
+  importRenderLog(app.getPath('userData'));
+  ipcMain.handle('sdc:project-files', (_ev, ref:ProjectRef, sources?:string[]) => listProjectFiles(ref,sources));
+  ipcMain.handle('sdc:export-info', (_ev, file:string) => exportInfo(file));
+  ipcMain.handle('sdc:project-export-dir', (_ev, ref:ProjectRef, preview:boolean) => folders(ref,preview).exports);
+  ipcMain.handle('sdc:link-exports', async (_ev, ref:ProjectRef) => {
+    if (!mainWindow) return 0;
+    const selected = await dialog.showOpenDialog(mainWindow, {
+      title:'Link existing videos without moving them', defaultPath:getWorkspaceInfo().exportsDir,
+      properties:['openFile','multiSelections'], filters:[{name:'Videos',extensions:['mp4','m4v','webm','mov','mkv']}]
+    });
+    return selected.canceled ? 0 : linkVideos(ref,selected.filePaths);
+  });
+  ipcMain.handle('sdc:unlink-export', (_ev, ref:ProjectRef,file:string)=>unlinkVideo(ref,file));
+  const generatedDir = (ref?:ProjectRef) => ref ? folders(ref).generated : undefined;
+  const generated = (ref:ProjectRef|undefined,file?:string) => trackFile(ref,file,'generated');
+
   ipcMain.handle('sdc:capabilities', () => detectCapabilities());
   ipcMain.handle('sdc:sync-audio-clips', (_ev, req: AudioSyncRequest) => syncAudioClipsOffset(req));
   ipcMain.handle('sdc:detect-beats', (_ev, req: BeatDetectRequest) => detectAudioBeats(req));
-  ipcMain.handle('sdc:split-audio-stems', (_ev, req: StemSplitRequest) => splitAudioStems(req));
-  ipcMain.handle('sdc:generate-impact-sfx', (_ev, sfxId: ImpactSfxId) => generateImpactSfxAsset(sfxId));
+  ipcMain.handle('sdc:dialogue-sample', (_ev,req:DialogueSample)=>dialogueSample(req));
+  ipcMain.handle('sdc:split-audio-stems', async (_ev, req: StemSplitRequest,ref?:ProjectRef) => {
+    const result = await splitAudioStems(req,generatedDir(ref));
+    generated(ref,result.vocalsAsset?.filePath);
+    generated(ref,result.instrumentalAsset?.filePath);
+    return result;
+  });
+  ipcMain.handle('sdc:generate-impact-sfx', async (_ev, sfxId: ImpactSfxId,ref?:ProjectRef) => {
+    const result = await generateImpactSfxAsset(sfxId,generatedDir(ref));
+    generated(ref,result.asset?.filePath);
+    return result;
+  });
   ipcMain.handle(
     'sdc:render-frame-fallback',
     async (_ev, req: { filePath: string; timeSec: number; width: number; height: number }) => {
@@ -368,7 +399,11 @@ function registerIpc(): void {
       });
     }
   );
-  ipcMain.handle('sdc:stabilize-video', (_ev, req: StabilizeVideoRequest) => stabilizeVideoClip(req));
+  ipcMain.handle('sdc:stabilize-video', async (_ev, req: StabilizeVideoRequest,ref?:ProjectRef) => {
+    const result = await stabilizeVideoClip(req,generatedDir(ref));
+    generated(ref,result.asset?.filePath);
+    return result;
+  });
 
   ipcMain.handle('sdc:pick-media', async () => {
     if (!mainWindow) return [];
@@ -491,43 +526,49 @@ function registerIpc(): void {
   ipcMain.handle('sdc:translate-groq', (_ev, req: GroqTranslateRequest) => translateCaptionsWithGroq(req));
   ipcMain.handle('sdc:get-groq-key', () => loadSavedGroqKey());
   ipcMain.handle('sdc:save-groq-key', (_ev, key: string) => saveGroqKey(key));
-  ipcMain.handle('sdc:export-srt', async (_ev, srtContent: string, defaultName: string) => {
+  ipcMain.handle('sdc:export-srt', async (_ev, srtContent: string, defaultName: string, ref?:ProjectRef) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export Subtitles (.SRT)',
-      defaultPath: path.join(ws.exportsDir, `${defaultName || 'subtitles'}.srt`),
+      defaultPath: path.join(ref ? folders(ref).subtitles : ws.exportsDir, cleanName(defaultName || 'subtitles')+'.srt'),
       filters: [{ name: 'SubRip Subtitles', extensions: ['srt'] }],
     });
     if (res.canceled || !res.filePath) return null;
     fs.writeFileSync(res.filePath, srtContent, 'utf8');
+    trackFile(ref,res.filePath,'subtitles');
     return res.filePath;
   });
 
-  ipcMain.handle('sdc:save-snapshot-png', async (_ev, dataUrl: string, defaultName: string) => {
+  ipcMain.handle('sdc:save-snapshot-png', async (_ev, dataUrl: string, defaultName: string, ref?:ProjectRef) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Save Monitor Frame Snapshot (PNG)',
-      defaultPath: path.join(ws.snapshotsDir, `${defaultName || 'ShutDaCut-Frame'}.png`),
+      defaultPath: path.join(generatedDir(ref) ?? ws.snapshotsDir, cleanName(defaultName || 'ShutDaCut-Frame')+'.png'),
       filters: [{ name: 'PNG Image', extensions: ['png'] }],
     });
     if (res.canceled || !res.filePath) return null;
     const base64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
     fs.writeFileSync(res.filePath, Buffer.from(base64, 'base64'));
+    generated(ref,res.filePath);
     return res.filePath;
   });
 
-  ipcMain.handle('sdc:extract-freeze-frame', (_ev, filePath: string, timeSec: number) =>
-    extractFreezeFrame(filePath, timeSec, getWorkspaceInfo().snapshotsDir)
-  );
+  ipcMain.handle('sdc:extract-freeze-frame', async (_ev, filePath: string, timeSec: number,ref?:ProjectRef) => {
+    const frame = await extractFreezeFrame(filePath,timeSec,generatedDir(ref) ?? getWorkspaceInfo().snapshotsDir);
+    generated(ref,frame.filePath);
+    return frame;
+  });
 
   ipcMain.handle('sdc:upscale-capabilities', () => getUpscaleCapabilities());
-  ipcMain.handle('sdc:run-ai-upscale', async (_ev, req: AiUpscaleRequest) =>
-    runAiUpscale(req, (event) => {
+  ipcMain.handle('sdc:run-ai-upscale', async (_ev, req: AiUpscaleRequest,ref?:ProjectRef) => {
+    const result = await runAiUpscale(req, (event) => {
       mainWindow?.webContents.send('sdc:upscale-progress', event);
-    })
-  );
+    },false,undefined,[],generatedDir(ref));
+    if (result.ok) generated(ref,result.outputPath);
+    return result;
+  });
   ipcMain.handle('sdc:cancel-ai-upscale', () => {
     cancelActiveUpscale();
   });
@@ -567,23 +608,23 @@ function registerIpc(): void {
 
   ipcMain.handle('sdc:generate-samples', () => generateSampleMediaFiles());
 
-  ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string) => {
+  ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string, ref?:ProjectRef) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
     const res = await dialog.showSaveDialog(mainWindow, {
       title: 'Export MP4 Video',
-      defaultPath: path.join(ws.exportsDir, defaultFileName),
+      defaultPath: path.join(ref ? folders(ref).exports : ws.exportsDir, path.basename(defaultFileName)),
       filters: [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath || null;
   });
 
-  ipcMain.handle('sdc:pick-export-folder', async () => {
+  ipcMain.handle('sdc:pick-export-folder', async (_ev,ref?:ProjectRef) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
     const res = await dialog.showOpenDialog(mainWindow, {
       title: 'Choose Folder for Batch Multi-Aspect Export (16:9 + 9:16)',
-      defaultPath: ws.exportsDir,
+      defaultPath: ref ? folders(ref).exports : ws.exportsDir,
       properties: ['openDirectory', 'createDirectory'],
     });
     return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0];
@@ -593,18 +634,7 @@ function registerIpc(): void {
     return await probeRealExportSize(project, config);
   });
 
-  ipcMain.handle('sdc:check-export-ai', (_ev, project: ProjectPayload, config: ExportConfig) => checkExportAi(project, config));
-  ipcMain.handle('sdc:start-export', async (ev, project: ProjectPayload, config: ExportConfig) => {
-    return await runProjectExport(project, config, (progress) => {
-      if (!ev.sender.isDestroyed()) {
-        ev.sender.send('sdc:export-progress', progress);
-      }
-    });
-  });
-
-  ipcMain.handle('sdc:cancel-export', () => {
-    cancelActiveExport();
-  });
+  registerRenderIpc(ipcMain, app.getPath('userData'));
 
   ipcMain.handle(
     'sdc:title-overlay-begin',
@@ -685,13 +715,14 @@ function registerIpc(): void {
     ) => {
       if (!mainWindow) return null;
       const ws = getWorkspaceInfo();
-      const safeName = (defaultName || 'Untitled').replace(/[<>:"/\\|?*]+/g, '_').trim() || 'Untitled';
+      const safeName = cleanName(defaultName || 'Untitled');
 
       // Instant in-place Ctrl+S when project already has a saved path
       if (existingFilePath && !forceSaveAs) {
         const resolved = path.resolve(existingFilePath);
         fs.mkdirSync(path.dirname(resolved), { recursive: true });
-        fs.writeFileSync(resolved, json, 'utf8');
+        saveProjectAtomic(resolved, json);
+        rememberProject(resolved,json,ws.projectsDir);
         recordRecentProject(resolved, defaultName);
         return resolved;
       }
@@ -699,7 +730,7 @@ function registerIpc(): void {
       const defaultDest =
         existingFilePath && fs.existsSync(path.dirname(existingFilePath))
           ? existingFilePath
-          : path.join(ws.projectsDir, `${safeName}.sdcproj`);
+          : path.join(folders({name:safeName,projectId:JSON.parse(json).projectId,projectPath:null}).project, safeName+'.sdcproj');
 
       const res = await dialog.showSaveDialog(mainWindow, {
         title: forceSaveAs ? 'Save ShutDaCut Project As…' : 'Save ShutDaCut Project',
@@ -707,7 +738,8 @@ function registerIpc(): void {
         filters: [{ name: 'ShutDaCut Project', extensions: ['sdcproj', 'json'] }],
       });
       if (res.canceled || !res.filePath) return null;
-      fs.writeFileSync(res.filePath, json, 'utf8');
+      saveProjectAtomic(res.filePath, json);
+      rememberProject(res.filePath,json,ws.projectsDir);
       recordRecentProject(res.filePath, defaultName);
       return res.filePath;
     }
@@ -736,6 +768,13 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('sdc:list-projects', () => listWorkspaceProjects());
+  ipcMain.handle('sdc:recover-copy', (_ev, file:string) => {
+    if (!readProjectAutosave(file)) throw new Error('This backup is missing or unreadable.');
+    const copy = duplicateProjectFile(file,true);
+    if (!copy) throw new Error('Could not save recovery copy.');
+    shell.showItemInFolder(copy.filePath);
+    return copy.filePath;
+  });
   ipcMain.handle('sdc:duplicate-project', (_ev, filePath: string) => duplicateProjectFile(filePath));
   ipcMain.handle('sdc:delete-project', async (_ev, filePath: string) => {
     const resolved = path.resolve(filePath);
@@ -779,18 +818,32 @@ function registerIpc(): void {
       shell.openPath(target);
     }
   );
-  ipcMain.handle('sdc:autosave-write', (_ev, json: string) => writeProjectAutosave(json));
-  ipcMain.handle('sdc:autosave-read', () => readProjectAutosave());
+  ipcMain.handle('sdc:autosave-write', (_ev, json: string, projectPath?: string) => writeProjectAutosave(json, projectPath));
+  ipcMain.on('sdc:autosave-exit', (ev, json: string, projectPath?: string) => {
+    try { writeProjectAutosave(json, projectPath); ev.returnValue = true; }
+    catch { ev.returnValue = false; }
+  });
+  ipcMain.handle('sdc:autosave-read', async (_ev, choose?: boolean) => {
+    const latest = readProjectAutosave();
+    if (!latest || !choose || !mainWindow) return latest;
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Recover project snapshot', defaultPath: latest.filePath, properties: ['openFile'],
+      filters: [{ name: 'Recovery snapshots', extensions: ['sdcproj'] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return readProjectAutosave(result.filePaths[0]);
+  });
   ipcMain.handle('sdc:autosave-clear', () => clearProjectAutosave());
 
-  ipcMain.handle('sdc:save-snapshot-direct', (_ev, dataUrl: string, fileName?: string) => {
+  ipcMain.handle('sdc:save-snapshot-direct', (_ev, dataUrl: string, fileName?: string,ref?:ProjectRef) => {
     const ws = getWorkspaceInfo();
     fs.mkdirSync(ws.snapshotsDir, { recursive: true });
     const base = (fileName || `mcp_frame_${Date.now()}`).replace(/[^a-zA-Z0-9-_]/g, '_');
     const finalName = base.endsWith('.png') ? base : `${base}.png`;
-    const outPath = path.join(ws.snapshotsDir, finalName);
+    const outPath = path.join(generatedDir(ref) ?? ws.snapshotsDir, finalName);
     const b64 = dataUrl.replace(/^data:image\/\w+;base64,/, '');
     fs.writeFileSync(outPath, Buffer.from(b64, 'base64'));
+    generated(ref,outPath);
     return outPath;
   });
 
@@ -799,12 +852,13 @@ function registerIpc(): void {
     (_ev, json: string, projectName: string, explicitPath?: string) => {
       const ws = getWorkspaceInfo();
       fs.mkdirSync(ws.projectsDir, { recursive: true });
-      const safeName = (projectName || 'ShutDaCut-Project').replace(/[<>:"/\\|?*]/g, '').trim() || 'ShutDaCut-Project';
-      const targetPath = explicitPath
-        ? path.resolve(explicitPath)
-        : path.join(ws.projectsDir, `${safeName}.sdcproj`);
+      const safeName = cleanName(projectName || 'ShutDaCut-Project');
+      const targetPath = explicitPath ? path.resolve(explicitPath)
+        : path.join(folders({name:safeName,projectId:JSON.parse(json).projectId,projectPath:null}).project, safeName+'.sdcproj');
+      if (!explicitPath && fs.existsSync(targetPath)) throw new Error('Choose a different project name or path.');
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-      fs.writeFileSync(targetPath, json, 'utf8');
+      saveProjectAtomic(targetPath, json);
+      rememberProject(targetPath,json,ws.projectsDir);
       recordRecentProject(targetPath, projectName);
       return targetPath;
     }

@@ -25,6 +25,13 @@ export interface MasterAudioConfig {
   masterVolume: number; // 0..2 (default 1)
 }
 
+export interface DialogueSample {
+  filePath:string;
+  startMs:number;
+  durationMs:number;
+  denoise:number;
+}
+
 export interface StemSplitRequest {
   filePath: string;
   mode?: 'ai_or_dsp' | 'fast_dsp';
@@ -200,7 +207,31 @@ export interface LocalEffectItem {
   sizeBytes?: number;
 }
 
+export interface ProjectRef {
+  name: string;
+  projectId?: string;
+  projectPath: string | null;
+}
+export type FileGroup = 'exports' | 'generated' | 'subtitles' | 'sources' | 'backups' | 'project';
+export interface ProjectFile {
+  filePath: string;
+  group: FileGroup;
+  updatedAt: number;
+  size: number;
+  missing: boolean;
+  linked?: boolean;
+}
+export interface ExportInfo {
+  width?: number;
+  height?: number;
+  fps?: number;
+  thumbnail?: string | null;
+}
+
 export interface RecentProjectEntry {
+  projectId?: string;
+  exportPaths?: string[];
+  latestExport?: string;
   name: string;
   filePath: string;
   updatedAt: number;
@@ -411,6 +442,9 @@ export interface ClipTextStyle {
 }
 
 export interface TimelineClip {
+  captionSourceId?: string;
+  captionOriginalText?: string;
+  curveWindow?: [number, number];
   id: string;
   trackId: string;
   assetId: string | null;
@@ -464,6 +498,9 @@ export interface TranscriptWord {
 }
 
 export interface GroqTranscribeRequest {
+  provider?: 'local' | 'groq';
+  sourceStartMs?: number;
+  sourceDurationMs?: number;
   filePath: string;
   apiKey?: string;
   model: GroqWhisperModel;
@@ -501,6 +538,10 @@ export interface GroqTranslateResult {
 }
 
 export interface ProjectPayload {
+  projectId?: string;
+  nativeWidth?: number;
+  nativeHeight?: number;
+  transcriptWords?: TranscriptWord[];
   name: string;
   aspectRatio: AspectRatioId;
   fps: number;
@@ -514,7 +555,37 @@ export interface ProjectPayload {
   masterAudio?: MasterAudioConfig;
 }
 
+export interface RenderRequest {
+  id: string;
+  source: 'studio' | 'batch' | 'mcp';
+  projectPath: string | null;
+}
+
+export interface RenderStep {
+  at: number;
+  stage: ExportProgressEvent['stage'];
+  percent: number;
+  message: string;
+}
+
+export interface RenderJob extends RenderRequest {
+  projectId?: string;
+  projectName: string;
+  startedAt: number;
+  finishedAt?: number;
+  requestedPath: string;
+  outputPath?: string;
+  available?: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  warning?: string;
+  steps: RenderStep[];
+}
+
 export interface ExportConfig {
+  job?: RenderRequest;
+  uniqueOutput?: boolean;
   outputPath: string;
   width: number;
   height: number;
@@ -592,6 +663,7 @@ export interface AiUpscaleResult {
 }
 
 export interface ExportResult {
+  jobId?: string;
   ok: boolean;
   outputPath?: string;
   error?: string;
@@ -599,6 +671,7 @@ export interface ExportResult {
 }
 
 export interface ExportProgressEvent {
+  jobId?: string;
   stage: 'preparing' | 'encoding' | 'done' | 'error' | 'cancelled';
   percent: number;
   message: string;
@@ -806,18 +879,19 @@ export interface ShutDaCutBridge {
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
   syncAudioClips: (req: AudioSyncRequest) => Promise<AudioSyncResult>;
   detectBeats: (req: BeatDetectRequest) => Promise<BeatDetectResult>;
-  splitAudioStems: (req: StemSplitRequest) => Promise<StemSplitResult>;
-  generateImpactSfx?: (sfxId: ImpactSfxId) => Promise<{ ok: boolean; asset?: MediaAsset; error?: string }>;
-  stabilizeVideoClip: (req: StabilizeVideoRequest) => Promise<StabilizeVideoResult>;
+  dialogueSample: (req: DialogueSample) => Promise<Uint8Array>;
+  splitAudioStems: (req: StemSplitRequest, ref?: ProjectRef) => Promise<StemSplitResult>;
+  generateImpactSfx?: (sfxId: ImpactSfxId, ref?: ProjectRef) => Promise<{ ok: boolean; asset?: MediaAsset; error?: string }>;
+  stabilizeVideoClip: (req: StabilizeVideoRequest, ref?: ProjectRef) => Promise<StabilizeVideoResult>;
   transcribeGroq: (req: GroqTranscribeRequest) => Promise<GroqTranscribeResult>;
   translateCaptionsGroq: (req: GroqTranslateRequest) => Promise<GroqTranslateResult>;
   getGroqKey: () => Promise<string>;
   saveGroqKey: (key: string) => Promise<void>;
-  exportSrtFile: (srtContent: string, defaultName: string) => Promise<string | null>;
-  saveSnapshotPng: (dataUrl: string, defaultName: string) => Promise<string | null>;
-  extractFreezeFrame: (filePath: string, timeSec: number) => Promise<MediaAsset>;
+  exportSrtFile: (srtContent: string, defaultName: string, ref?: ProjectRef) => Promise<string | null>;
+  saveSnapshotPng: (dataUrl: string, defaultName: string, ref?: ProjectRef) => Promise<string | null>;
+  extractFreezeFrame: (filePath: string, timeSec: number, ref?: ProjectRef) => Promise<MediaAsset>;
   getUpscaleCapabilities: () => Promise<UpscaleCapabilities>;
-  runAiUpscale: (req: AiUpscaleRequest) => Promise<AiUpscaleResult>;
+  runAiUpscale: (req: AiUpscaleRequest, ref?: ProjectRef) => Promise<AiUpscaleResult>;
   cancelAiUpscale: () => Promise<void>;
   onUpscaleProgress: (cb: (event: AiUpscaleProgressEvent) => void) => () => void;
   downloadNgxEngine: () => Promise<NgxInstallResult>;
@@ -826,9 +900,12 @@ export interface ShutDaCutBridge {
   locateNgxEngineFolder: () => Promise<NgxInstallResult>;
   onNgxInstallProgress: (cb: (event: NgxInstallProgressEvent) => void) => () => void;
   generateSampleMedia: () => Promise<MediaAsset[]>;
-  pickExportPath: (defaultFileName: string) => Promise<string | null>;
-  pickExportFolder?: () => Promise<string | null>;
+  pickExportPath: (defaultFileName: string, ref?: ProjectRef) => Promise<string | null>;
+  pickExportFolder?: (ref?: ProjectRef) => Promise<string | null>;
   probeExportSize?: (project: ProjectPayload, config: ExportConfig) => Promise<ExportSizeProbeResult>;
+  getRenderHistory: (projectId: string, projectPath: string | null, jobId?: string) => Promise<RenderJob[]>;
+  endRenderPreparation: (id: string, error: string, cancelled: boolean) => Promise<void>;
+  previewRender: (project: ProjectPayload, config: ExportConfig) => Promise<{error?: string; exists: boolean; durationMs: number}>;
   checkExportAi: (project: ProjectPayload, config: ExportConfig) => Promise<ExportResult>;
   startExport: (project: ProjectPayload, config: ExportConfig) => Promise<ExportResult>;
   cancelExport: () => Promise<void>;
@@ -859,6 +936,12 @@ export interface ShutDaCutBridge {
     forceSaveAs?: boolean
   ) => Promise<string | null>;
   openProjectFile: (specificFilePath?: string) => Promise<{ filePath: string; json: string } | null>;
+  projectFiles: (ref: ProjectRef, liveSources?: string[]) => Promise<ProjectFile[]>;
+  exportInfo: (filePath: string) => Promise<ExportInfo>;
+  recoverCopy: (filePath:string) => Promise<string>;
+  linkExports: (ref: ProjectRef) => Promise<number>;
+  unlinkExport: (ref: ProjectRef, filePath: string) => Promise<void>;
+  projectExportDir: (ref: ProjectRef, preview: boolean) => Promise<string>;
   listProjects: () => Promise<RecentProjectEntry[]>;
   duplicateProjectFile: (filePath: string) => Promise<RecentProjectEntry | null>;
   deleteProjectFile: (filePath: string) => Promise<boolean>;
@@ -866,10 +949,11 @@ export interface ShutDaCutBridge {
   chooseWorkspaceFolder: () => Promise<WorkspaceInfo | null>;
   resetWorkspaceFolder: () => Promise<WorkspaceInfo>;
   openWorkspaceFolder: (subfolder?: 'root' | 'projects' | 'exports' | 'upscaled' | 'snapshots') => Promise<void>;
-  writeAutosave: (json: string) => Promise<string>;
-  readAutosave: () => Promise<{ filePath: string; json: string; updatedAt: number } | null>;
+  writeAutosave: (json: string, projectPath?: string | null) => Promise<string>;
+  writeExitAutosave: (json: string, projectPath?: string | null) => boolean;
+  readAutosave: (choose?: boolean) => Promise<{ filePath: string; json: string; updatedAt: number } | null>;
   clearAutosave: () => Promise<void>;
-  saveSnapshotDirect: (dataUrl: string, fileName?: string) => Promise<string>;
+  saveSnapshotDirect: (dataUrl: string, fileName?: string, ref?: ProjectRef) => Promise<string>;
   renderFrameFallbackFfmpeg?: (req: {
     filePath: string;
     timeSec: number;
