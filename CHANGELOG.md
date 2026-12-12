@@ -1,6 +1,12 @@
 # ShutDaCut changelog
 
-This history covers the Windows builds through **0.8.8**, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
+This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
+
+## Unreleased — 0.8.9-dev.0
+
+- New original material uses the [ShutDaCut Source-Available License](LICENSE). Video editing stays free, including monetized channels and client work. Commercial redistribution of the covered software and paid hosted editing require permission.
+- Added [attribution](NOTICE), [branding guidance](TRADEMARKS.md) and third-party notices for desktop packages.
+- [v0.8.8 and earlier](https://github.com/theshubzworld/ShutDaCut/tree/v0.8.8) keep their [Apache 2.0 permissions](LICENSES/Apache-2.0.txt).
 
 ## 0.8.8 — Title layouts, dialogue comparison and export presets
 

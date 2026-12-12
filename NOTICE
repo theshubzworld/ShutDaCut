@@ -1,0 +1,21 @@
+ShutDaCut
+Copyright (c) 2026 Shubam Kundal @theshubzworld
+Original project: https://github.com/theshubzworld/ShutDaCut
+Official releases: https://github.com/theshubzworld/ShutDaCut/releases
+
+Credit for redistributions of covered software:
+Based on ShutDaCut by Shubam Kundal @theshubzworld
+https://github.com/theshubzworld/ShutDaCut
+
+This credit concerns software distributions. It is not required in videos.
+
+The Apache 2.0 baseline is v0.8.8, commit
+801df3a341afe182b3dd125ac6d5d07af2178a69.
+https://github.com/theshubzworld/ShutDaCut/tree/v0.8.8
+
+Earlier grants remain in force. This notice does not add conditions to
+Apache-licensed code. See LICENSE for new material, LICENSES/Apache-2.0.txt
+for the earlier license and TRADEMARKS.md for brand use.
+
+Third-party components remain under their respective licenses. See
+THIRD_PARTY.md and, in Windows builds, THIRD_PARTY_NOTICES.txt.

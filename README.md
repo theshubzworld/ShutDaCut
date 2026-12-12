@@ -19,7 +19,7 @@
 [![Downloads](https://img.shields.io/github/downloads/theshubzworld/ShutDaCut/total?style=flat-square&color=f59e0b)](https://github.com/theshubzworld/ShutDaCut/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-f97316?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/releases)
 [![Built with](https://img.shields.io/badge/Electron%20%2B%20React%20%2B%20D3D11%20C%2B%2B-181920?style=flat-square)](#-building-from-source)
-[![License](https://img.shields.io/badge/license-Apache%202.0-10b981?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/license-Source%20available-10b981?style=flat-square)](LICENSE)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-f59e0b?style=flat-square)](https://github.com/theshubzworld/ShutDaCut/issues)
 
 <br>
@@ -34,7 +34,7 @@
 [**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
 [**Privacy**](#-privacy-by-design) ·
 [**Build**](#-building-from-source) ·
-[**Changelog**](CHANGELOG.md)
+[**Changelog**](CHANGELOG.md) · [**License**](LICENSE)
 
 </div>
 
@@ -67,7 +67,7 @@ Modern desktop editors either lock captions and 4K export behind monthly paywall
 
 | | **ShutDaCut** | CapCut Desktop | Premiere Pro |
 | :-- | :-: | :-: | :-: |
-| Price | **Free, open source (Apache 2.0)** | Pro subscription paywalls | Monthly subscription |
+| Price | **Free for personal and client editing** | Pro subscription paywalls | Monthly subscription |
 | Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
 | Hardware GPU Export (`4K60`) | ✅ **Native C++ D3D11 (`150–170 fps`)** | ✅ | ✅ Mercury GPU |
 | 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Hardware GPU + FFmpeg fallback | 🔒 Pro curves | ✅ |
@@ -264,7 +264,7 @@ Start with a 30 fps base and a 60 fps target for 4K. ShutDaCut writes exact fram
 1. Download **[`ShutDaCut-NGX-Engine.zip` (452.7 MB)](https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip)** from [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1).
 2. Open **Inspector → AI Upscale & Remaster** in ShutDaCut and click **`Import .zip`** (or **`Locate Folder`** if you already have an extracted `engine/ngx` folder on disk).
 
-<sub>The optional NGX pack contains third-party NVIDIA NGX runtime binaries kept separate from the Apache-2.0 source repository and lightweight base installer.</sub>
+<sub>The optional NGX pack contains third-party NVIDIA NGX runtime binaries kept separate from the source repository and lightweight base installer.</sub>
 
 ---
 
@@ -315,6 +315,8 @@ cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\
 ## 🤝 Contributing
 
 Contributions are very welcome — whether that's new caption presets, timeline tools, D3D11 HLSL shader / export optimizations, or bug fixes.
+
+Read the [contribution terms](CONTRIBUTING.md) before submitting changes.
 
 1. Fork the repo and branch from `main`:
    ```powershell
@@ -394,7 +396,12 @@ Found a bug or have an idea? [Open an issue](https://github.com/theshubzworld/Sh
 
 ## 📄 License
 
-Released under the **Apache License 2.0**. See [LICENSE](LICENSE) for the full terms.
+**Free for creators, including paid work.** You can edit client projects, run a studio and monetize videos. No royalty, watermark or credit in the finished video is required by ShutDaCut. Check the rights to your media separately.
+
+- **Through [v0.8.8](https://github.com/theshubzworld/ShutDaCut/tree/v0.8.8)** the code remains available under [Apache 2.0](LICENSES/Apache-2.0.txt), including its commercial permissions.
+- **New original material after v0.8.8** is source-available under the [ShutDaCut Source-Available License](LICENSE). Free noncommercial forks must keep the credit, share the covered source and clearly distinguish their builds. Commercial redistribution, paid rebrands and paid hosted editing services using this material require prior written permission.
+
+Copyright (c) 2026 Shubam Kundal @theshubzworld. See [attribution](NOTICE), [name and logo use](TRADEMARKS.md) and [third-party terms](THIRD_PARTY.md). Contact [@theshubzworld](https://github.com/theshubzworld) for commercial licensing.
 
 <br>
 

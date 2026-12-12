@@ -1,9 +1,9 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.8.8",
+  "version": "0.8.9-dev.0",
   "description": "Free, local-first AI video editor for Windows — built-in 33-tool MCP Server with Vision Frame Inspection, 8 Full-Transformation Design Systems with Live Hover Preview, 60fps multi-track timeline, Groq Whisper lyrics, and NVIDIA NVENC + NGX 4K upscaling.",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "author": {
     "name": "theshubzworld",
     "url": "https://github.com/theshubzworld"
@@ -64,13 +64,20 @@
   },
   "build": {
     "appId": "com.shutdacut.studio",
+    "copyright": "Copyright (c) 2026 Shubam Kundal @theshubzworld",
+    "afterPack": "./scripts/package-notices.cjs",
     "productName": "ShutDaCut",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
-      "dist-electron/**/*"
+      "dist-electron/**/*",
+      "LICENSE",
+      "NOTICE",
+      "LICENSES/Apache-2.0.txt",
+      "TRADEMARKS.md",
+      "THIRD_PARTY.md"
     ],
     "asarUnpack": [
       "node_modules/ffmpeg-static/**/*",
