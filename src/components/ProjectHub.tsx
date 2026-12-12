@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   FolderCog,
   Minus,
@@ -47,6 +49,10 @@ const CARD_GRADIENTS = [
   'from-[#113D37] via-[#111E20] to-[#0B0D12]',
   'from-[#4A2512] via-[#1F1512] to-[#0B0D12]',
 ];
+
+const PROJECT_GRID_GAP = 12;
+const PROJECT_CARD_MIN_WIDTH = 224;
+const PROJECT_CARD_MIN_HEIGHT = 132;
 
 function formatDuration(ms?: number): string {
   if (!ms || ms <= 0) return '00:00';
@@ -102,6 +108,23 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
   const [query, setQuery] = useState('');
   const [loadingProjects, setLoadingProjects] = useState(false);
   const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
+  const [projectOffset, setProjectOffset] = useState(0);
+  const [projectArea, setProjectArea] = useState({ width: 0, height: 0 });
+  const projectAreaRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const area = projectAreaRef.current;
+    if (!area) return;
+    const measure = () => {
+      const width = area.clientWidth;
+      const height = area.clientHeight;
+      setProjectArea((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, []);
 
   const refreshHubData = useCallback(async () => {
     if (!window.shutdacut) return;
@@ -134,6 +157,21 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
         p.filePath.toLowerCase().includes(q)
     );
   }, [projects, query]);
+
+  const columns = Math.max(1, Math.floor((projectArea.width + PROJECT_GRID_GAP) / (PROJECT_CARD_MIN_WIDTH + PROJECT_GRID_GAP)));
+  const rows = Math.max(1, Math.floor((projectArea.height + PROJECT_GRID_GAP) / (PROJECT_CARD_MIN_HEIGHT + PROJECT_GRID_GAP)));
+  const pageSize = columns * rows;
+  const pageCount = Math.max(1, Math.ceil(filteredProjects.length / pageSize));
+  const pageIndex = Math.min(pageCount - 1, Math.floor(projectOffset / pageSize));
+  const firstProject = pageIndex * pageSize;
+  const pageProjects = filteredProjects.slice(firstProject, firstProject + pageSize);
+  const availableRowHeight = Math.floor((projectArea.height - (rows - 1) * PROJECT_GRID_GAP) / rows);
+  const cardHeight = Math.max(0, Math.min(188, availableRowHeight));
+
+  const showProjectPage = (index: number) => {
+    setConfirmDeletePath(null);
+    setProjectOffset(index * pageSize);
+  };
 
   const handleCreateNew = () => {
     startNewProject(newName.trim() || 'Untitled Cut', newAspect, newFps);
@@ -228,6 +266,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
     const info = await window.shutdacut.chooseWorkspaceFolder();
     if (info) {
       setWorkspaceInfo(info);
+      setProjectOffset(0);
+      setConfirmDeletePath(null);
       pushToast(`Workspace set to ${info.rootDir}`, 'success');
       void refreshHubData();
     }
@@ -337,211 +377,241 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
         </div>
       </header>
 
-      {/* Main Scrollable Hub Content */}
-      <main className="flex-1 min-h-0 overflow-y-auto sidebar-scroll">
-        <div className="max-w-6xl mx-auto px-6 py-7 space-y-7">
-          {/* Active Session Resume Banner (when user returns Home from an active edit) */}
-          {clips.length > 0 && (
-            <div className="p-3.5 rounded-lg bg-signal-500/12 border border-signal-500/40 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-md bg-signal-500/20 border border-signal-500/40 grid place-items-center shrink-0">
-                  <DuotonePlay className="w-4 h-4 text-signal-500" />
-                </div>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-bold text-ink truncate">
-                    Active Timeline: {activeProjectName}
-                  </div>
-                  <div className="text-[11px] text-ink-2">
-                    {clips.length} clip{clips.length > 1 ? 's' : ''} currently open in your session
-                  </div>
-                </div>
+      <main className="flex-1 min-h-0 min-w-0 flex flex-col gap-3 overflow-hidden px-4 py-3 sm:px-6">
+        {/* Active Session Resume Banner (when user returns Home from an active edit) */}
+        {clips.length > 0 && (
+          <div className="shrink-0 p-2.5 rounded-lg bg-signal-500/12 border border-signal-500/40 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-md bg-signal-500/20 border border-signal-500/40 grid place-items-center shrink-0">
+                <DuotonePlay className="w-4 h-4 text-signal-500" />
               </div>
-              <button
-                onClick={() => setAppView('editor')}
-                className="h-8 px-4 studio-cta hover:opacity-90 text-xs font-bold flex items-center gap-1.5 transition-opacity shrink-0"
-              >
-                <span>Resume Editing</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Hero Section: New Project Creator + Quick Actions */}
-          <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Create New Project Card */}
-            <div className="lg:col-span-8 p-5 studio-panel studio-panel-glow space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h1 className="font-display text-lg font-bold tracking-tight text-ink">Start a New Cut</h1>
-                  <p className="text-[11.5px] text-ink-2">
-                    Choose your canvas aspect ratio and framerate — jump straight into the timeline.
-                  </p>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-bold text-ink truncate">
+                  Active Timeline: {activeProjectName}
                 </div>
-                <div className="flex items-center bg-carbon-850 border border-[var(--hairline)] rounded-md p-0.5 text-[11px] font-mono">
-                  {([30, 60] as const).map((fpsOpt) => (
-                    <button
-                      key={fpsOpt}
-                      onClick={() => setNewFps(fpsOpt)}
-                      className={`px-2.5 py-1 rounded transition-colors ${
-                        newFps === fpsOpt
-                          ? 'bg-signal-500 text-signal-fg font-bold'
-                          : 'text-ink-2 hover:text-ink'
-                      }`}
-                    >
-                      {fpsOpt} fps
-                    </button>
-                  ))}
+                <div className="text-[11px] text-ink-2">
+                  {clips.length} clip{clips.length > 1 ? 's' : ''} currently open in your session
                 </div>
-              </div>
-
-              {/* Aspect Ratio Selector Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {ASPECT_CARDS.map((card) => {
-                  const active = newAspect === card.id;
-                  return (
-                    <button
-                      key={card.id}
-                      onClick={() => setNewAspect(card.id)}
-                      className={`p-3 rounded-lg border text-left transition-all flex flex-col gap-2 ${
-                        active
-                          ? 'bg-signal-500/12 border-signal-500/70 ring-1 ring-signal-500/35'
-                          : 'bg-carbon-850 border-[var(--hairline)] hover:border-[var(--hairline-strong)] hover:bg-carbon-800'
-                      }`}
-                    >
-                      <div className="h-7 flex items-center">
-                        <div
-                          className={`${card.ratioClass} rounded-[3px] border-2 ${
-                            active ? 'border-signal-500 bg-signal-500/20' : 'border-ink-muted bg-carbon-900'
-                          }`}
-                        />
-                      </div>
-                      <div>
-                        <div className="font-display text-xs font-bold text-ink">{card.title}</div>
-                        <div className="text-[10px] text-ink-2">{card.tag}</div>
-                        <div className="text-[9.5px] font-mono text-ink-muted mt-0.5">{card.dims}</div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Project Name + Create CTA */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
-                <input
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleCreateNew();
-                  }}
-                  placeholder="Project name (e.g. Documentary Ep. 04)"
-                  className="flex-1 h-9 px-3 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] focus:border-signal-500 outline-none text-xs text-ink placeholder:text-ink-muted"
-                />
-                <button
-                  onClick={handleCreateNew}
-                  className="h-9 px-5 studio-cta hover:opacity-90 font-display text-xs font-bold flex items-center justify-center gap-1.5 transition-opacity shrink-0 shadow-lg"
-                >
-                  <DuotonePlus className="w-3.5 h-3.5" />
-                  <span>Create Project</span>
-                </button>
               </div>
             </div>
+            <button
+              onClick={() => setAppView('editor')}
+              className="h-8 px-4 studio-cta hover:opacity-90 text-xs font-bold flex items-center gap-1.5 transition-opacity shrink-0"
+            >
+              <span>Resume Editing</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-            {/* Quick Start Actions Column */}
-            <div className="lg:col-span-4 flex flex-col gap-2.5">
-              <button
-                onClick={() => void handleOpenFile()}
-                className="flex-1 p-3.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
-              >
-                <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
-                  <DuotoneFolder className="w-4 h-4 text-signal-500" />
-                </div>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-semibold text-ink">Open Project File</div>
-                  <div className="text-[10.5px] text-ink-2 truncate">Browse for any .sdcproj on your PC</div>
-                </div>
-              </button>
-
-              <button
-                onClick={() => void handleRecoverAutosave()}
-                disabled={!workspaceInfo?.hasAutosave}
-                className={`flex-1 p-3.5 rounded-xl border transition-colors flex items-center gap-3 text-left ${
-                  workspaceInfo?.hasAutosave
-                    ? 'bg-amber-500/8 hover:bg-amber-500/14 border-amber-500/35'
-                    : 'bg-carbon-900/60 border-[var(--hairline)] opacity-50 cursor-not-allowed'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 grid place-items-center shrink-0">
-                  <RotateCcw className="w-4 h-4 text-amber-400" />
-                </div>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-semibold text-ink">Recover Autosave</div>
-                  <div className="text-[10.5px] text-ink-2 truncate">
-                    {workspaceInfo?.hasAutosave
-                      ? `Last backup ${formatRelativeTime(workspaceInfo.autosaveUpdatedAt)}`
-                      : 'No autosave backup available yet'}
-                  </div>
-                </div>
-              </button>
-
-              <button
-                onClick={() => void handleSampleKit()}
-                className="flex-1 p-3.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-3 text-left"
-              >
-                <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
-                  <DuotoneFilm className="w-4 h-4 text-sky-400" />
-                </div>
-                <div className="min-w-0">
-                  <div className="font-display text-xs font-semibold text-ink">Load Sample Reel Kit</div>
-                  <div className="text-[10.5px] text-ink-2 truncate">Demo video + B-roll + beat + title</div>
-                </div>
-              </button>
-            </div>
-          </section>
-
-          {/* Recent & Workspace Projects Grid */}
-          <section className="space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-signal-500" />
-                <h2 className="font-display text-sm font-bold text-ink">Your Projects</h2>
-                <span className="px-1.5 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-ink-2">
-                  {projects.length}
-                </span>
+        {/* Hero Section: New Project Creator + Quick Actions */}
+        <section className="shrink-0 grid grid-cols-1 lg:grid-cols-12 gap-3">
+          {/* Create New Project Card */}
+          <div className="lg:col-span-8 p-3.5 studio-panel studio-panel-glow space-y-2.5 [@media(max-height:760px)]:p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="font-display text-lg font-bold tracking-tight text-ink">Start a New Cut</h1>
+                <p className="text-[11.5px] text-ink-2 [@media(max-height:760px)]:hidden">
+                  Choose your canvas aspect ratio and framerate — jump straight into the timeline.
+                </p>
               </div>
-
-              <div className="flex items-center gap-2">
-                {projects.length > 0 && (
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="Filter projects…"
-                      className="h-7 w-44 pl-8 pr-2.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500 outline-none text-[11px] text-ink placeholder:text-ink-muted"
-                    />
-                  </div>
-                )}
-                <button
-                  onClick={() => void refreshHubData()}
-                  className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
-                  title="Refresh project list"
-                >
-                  <RefreshCw className={`w-3 h-3 ${loadingProjects ? 'animate-spin' : ''}`} />
-                  <span>Refresh</span>
-                </button>
-                {window.shutdacut && (
+              <div className="flex items-center bg-carbon-850 border border-[var(--hairline)] rounded-md p-0.5 text-[11px] font-mono">
+                {([30, 60] as const).map((fpsOpt) => (
                   <button
-                    onClick={() => window.shutdacut?.openWorkspaceFolder('projects')}
-                    className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
-                    title="Open Projects folder in Windows Explorer"
+                    key={fpsOpt}
+                    onClick={() => setNewFps(fpsOpt)}
+                    className={`px-2.5 py-1 rounded transition-colors ${
+                      newFps === fpsOpt
+                        ? 'bg-signal-500 text-signal-fg font-bold'
+                        : 'text-ink-2 hover:text-ink'
+                    }`}
                   >
-                    <DuotoneFolder className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Projects Folder</span>
+                    {fpsOpt} fps
                   </button>
-                )}
+                ))}
               </div>
             </div>
 
+            {/* Aspect Ratio Selector Grid */}
+            <div className="grid grid-cols-4 gap-2">
+              {ASPECT_CARDS.map((card) => {
+                const active = newAspect === card.id;
+                return (
+                  <button
+                    key={card.id}
+                    onClick={() => setNewAspect(card.id)}
+                    className={`p-2 rounded-lg border text-left transition-all flex flex-col gap-1.5 ${
+                      active
+                        ? 'bg-signal-500/12 border-signal-500/70 ring-1 ring-signal-500/35'
+                        : 'bg-carbon-850 border-[var(--hairline)] hover:border-[var(--hairline-strong)] hover:bg-carbon-800'
+                    }`}
+                  >
+                    <div className="h-6 flex items-center">
+                      <div
+                        className={`${card.ratioClass} rounded-[3px] border-2 ${
+                          active ? 'border-signal-500 bg-signal-500/20' : 'border-ink-muted bg-carbon-900'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <div className="font-display text-xs font-bold text-ink">{card.title}</div>
+                      <div className="hidden sm:block text-[10px] text-ink-2 [@media(max-height:760px)]:hidden">{card.tag}</div>
+                      <div className="hidden sm:block text-[9.5px] font-mono text-ink-muted mt-0.5 [@media(max-height:760px)]:hidden">{card.dims}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Project Name + Create CTA */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+              <input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateNew();
+                }}
+                placeholder="Project name (e.g. Documentary Ep. 04)"
+                className="flex-1 h-9 px-3 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] focus:border-signal-500 outline-none text-xs text-ink placeholder:text-ink-muted"
+              />
+              <button
+                onClick={handleCreateNew}
+                className="h-9 px-5 studio-cta hover:opacity-90 font-display text-xs font-bold flex items-center justify-center gap-1.5 transition-opacity shrink-0 shadow-lg"
+              >
+                <DuotonePlus className="w-3.5 h-3.5" />
+                <span>Create Project</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Quick Start Actions Column */}
+          <div className="lg:col-span-4 grid grid-cols-3 lg:flex lg:flex-col gap-2">
+            <button
+              onClick={() => void handleOpenFile()}
+              className="min-w-0 flex-1 p-2.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-2 text-left"
+            >
+              <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
+                <DuotoneFolder className="w-4 h-4 text-signal-500" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-semibold text-ink">Open Project File</div>
+                <div className="text-[10.5px] text-ink-2 truncate">Browse for any .sdcproj on your PC</div>
+              </div>
+            </button>
+
+            <button
+              onClick={() => void handleRecoverAutosave()}
+              disabled={!workspaceInfo?.hasAutosave}
+              className={`min-w-0 flex-1 p-2.5 rounded-xl border transition-colors flex items-center gap-2 text-left ${
+                workspaceInfo?.hasAutosave
+                  ? 'bg-amber-500/8 hover:bg-amber-500/14 border-amber-500/35'
+                  : 'bg-carbon-900/60 border-[var(--hairline)] opacity-50 cursor-not-allowed'
+              }`}
+            >
+              <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 grid place-items-center shrink-0">
+                <RotateCcw className="w-4 h-4 text-amber-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-semibold text-ink">Recover Autosave</div>
+                <div className="text-[10.5px] text-ink-2 truncate">
+                  {workspaceInfo?.hasAutosave
+                    ? `Last backup ${formatRelativeTime(workspaceInfo.autosaveUpdatedAt)}`
+                    : 'No autosave backup available yet'}
+                </div>
+              </div>
+            </button>
+
+            <button
+              onClick={() => void handleSampleKit()}
+              className="min-w-0 flex-1 p-2.5 studio-panel hover:border-[var(--hairline-strong)] transition-colors flex items-center gap-2 text-left"
+            >
+              <div className="w-9 h-9 rounded-lg bg-carbon-850 border border-[var(--hairline)] grid place-items-center shrink-0">
+                <DuotoneFilm className="w-4 h-4 text-sky-400" />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-semibold text-ink">Load Sample Reel Kit</div>
+                <div className="text-[10.5px] text-ink-2 truncate">Demo video + B-roll + beat + title</div>
+              </div>
+            </button>
+          </div>
+        </section>
+
+        {/* Recent & Workspace Projects Grid */}
+        <section aria-labelledby="project-hub-heading" className="min-h-0 flex-1 flex flex-col gap-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Clock className="w-4 h-4 text-signal-500" />
+              <h2 id="project-hub-heading" className="font-display text-sm font-bold text-ink">Your Projects</h2>
+              <span className="px-1.5 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-ink-2">
+                {filteredProjects.length}
+              </span>
+              {pageCount > 1 && (
+                <nav aria-label="Project pages" className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    title="Previous project page"
+                    aria-label="Previous project page"
+                    disabled={pageIndex === 0}
+                    onClick={() => showProjectPage(pageIndex - 1)}
+                    className="h-7 w-7 grid place-items-center rounded bg-carbon-900 border border-[var(--hairline)] text-ink-2 enabled:hover:text-ink enabled:hover:bg-carbon-850 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span aria-live="polite" className="text-[10px] font-mono text-ink-2 whitespace-nowrap">
+                    Page {pageIndex + 1} of {pageCount}
+                  </span>
+                  <button
+                    type="button"
+                    title="Next project page"
+                    aria-label="Next project page"
+                    disabled={pageIndex + 1 === pageCount}
+                    onClick={() => showProjectPage(pageIndex + 1)}
+                    className="h-7 w-7 grid place-items-center rounded bg-carbon-900 border border-[var(--hairline)] text-ink-2 enabled:hover:text-ink enabled:hover:bg-carbon-850 disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </nav>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {projects.length > 0 && (
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={query}
+                    aria-label="Filter projects"
+                    onChange={(e) => {
+                      setQuery(e.target.value);
+                      showProjectPage(0);
+                    }}
+                    placeholder="Filter projects…"
+                    className="h-7 w-44 pl-8 pr-2.5 rounded bg-carbon-900 border border-[var(--hairline)] focus:border-signal-500 outline-none text-[11px] text-ink placeholder:text-ink-muted"
+                  />
+                </div>
+              )}
+              <button
+                onClick={() => void refreshHubData()}
+                className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
+                title="Refresh project list"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingProjects ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+              {window.shutdacut && (
+                <button
+                  onClick={() => window.shutdacut?.openWorkspaceFolder('projects')}
+                  className="h-7 px-2.5 rounded bg-carbon-900 hover:bg-carbon-850 border border-[var(--hairline)] text-[11px] text-ink-2 hover:text-ink flex items-center gap-1.5"
+                  title="Open Projects folder in Windows Explorer"
+                >
+                  <DuotoneFolder className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Projects Folder</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div ref={projectAreaRef} className="min-h-0 min-w-0 flex-1 overflow-hidden">
             {filteredProjects.length === 0 ? (
               <div className="p-10 rounded-xl bg-carbon-900/70 border border-dashed border-[var(--hairline-strong)] text-center space-y-2">
                 <DuotoneFilm className="w-8 h-8 text-ink-muted mx-auto" />
@@ -557,29 +627,40 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                {filteredProjects.map((proj, idx) => {
+              <div
+                className="grid content-start"
+                style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridAutoRows: cardHeight, gap: PROJECT_GRID_GAP }}
+              >
+                {pageProjects.map((proj, idx) => {
                   const isConfirming = confirmDeletePath === proj.filePath;
                   return (
-                    <div
+                    <article
                       key={proj.filePath}
-                      onClick={() => void handleOpenFile(proj.filePath)}
                       onMouseLeave={() => {
                         if (isConfirming) setConfirmDeletePath(null);
                       }}
-                      className="group rounded-xl bg-carbon-900 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden cursor-pointer transition-all hover:-translate-y-0.5 shadow-md hover:shadow-xl flex flex-col"
+                      onBlur={(e) => {
+                        if (isConfirming && !e.currentTarget.contains(e.relatedTarget)) setConfirmDeletePath(null);
+                      }}
+                      className="relative group rounded-xl bg-carbon-900 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden transition-colors flex flex-col min-w-0"
                     >
+                      <button
+                        type="button"
+                        aria-label={`Open ${proj.name}`}
+                        onClick={() => void handleOpenFile(proj.filePath)}
+                        className="absolute inset-0 z-10 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-signal-500"
+                      />
                       {/* Project Thumbnail Area */}
-                      <div className="relative h-36 bg-[#0B0D12] overflow-hidden">
+                      <div className="relative flex-1 min-h-0 bg-[#0B0D12] overflow-hidden">
                         {proj.thumbnailDataUrl ? (
                           <img
                             src={proj.thumbnailDataUrl}
-                            alt={proj.name}
+                            alt=""
                             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                           />
                         ) : (
                           <div
-                            className={`w-full h-full bg-gradient-to-br ${CARD_GRADIENTS[idx % CARD_GRADIENTS.length]} flex flex-col items-center justify-center gap-1.5`}
+                            className={`w-full h-full bg-gradient-to-br ${CARD_GRADIENTS[(firstProject + idx) % CARD_GRADIENTS.length]} flex flex-col items-center justify-center gap-1.5`}
                           >
                             <BrandMark size={34} className="opacity-85" />
                             <span className="text-[9.5px] font-mono uppercase tracking-widest text-white/70">
@@ -608,7 +689,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                         </div>
 
                         {/* Hover Quick Actions */}
-                        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="absolute z-20 top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                           <button
                             onClick={(e) => void handleDuplicate(e, proj.filePath)}
                             className="p-1.5 rounded bg-black/75 hover:bg-signal-500 text-white hover:text-signal-fg transition-colors"
@@ -641,7 +722,7 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                       </div>
 
                       {/* Card Footer Metadata */}
-                      <div className="p-3 space-y-1">
+                      <div className="shrink-0 px-2.5 py-2 space-y-0.5">
                         <div className="font-display text-xs font-semibold text-ink truncate group-hover:text-signal-500 transition-colors">
                           {proj.name}
                         </div>
@@ -650,13 +731,13 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
                           <span className="text-signal-500">{formatRelativeTime(proj.updatedAt)}</span>
                         </div>
                       </div>
-                    </div>
+                    </article>
                   );
                 })}
               </div>
             )}
-          </section>
-        </div>
+          </div>
+        </section>
       </main>
 
       {/* Bottom Workspace Footer */}
