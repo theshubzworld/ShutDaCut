@@ -2,6 +2,11 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.10 — Native Hardware GPU Support for WebM Alpha Stickers & Universal Codecs
+
+- **Native GPU Renderer (`shutdacut-gpu-render.exe`):** Added a lazy per-clip FFmpeg RGBA pipe decoder (with `libvpx-vp9` / `libvpx` alpha preservation) inside the D3D11 Hardware GPU renderer so `.webm` transparent stickers, `.gif`, AV1, ProRes, and alpha-channel overlays composite directly on GPU with full HLSL transforms, LUTs, FX, masks, and blend modes — without falling back to the slower multi-chunk FFmpeg pipeline.
+- **Automatic Runtime Resilience:** Standard H.264/HEVC clips stay on zero-copy NVDEC D3D11VA Media Foundation; if Media Foundation or WIC cannot open a clip, the native GPU renderer seamlessly falls back to the RGBA pipe instead of aborting Hardware GPU export.
+
 ## 0.8.9 — Built-in Studio LUTs, GPU Shader FX, Transitions & Motion Titles
 
 - **Built-in Studio 3D LUTs (`Effects → LUTs`):** Added 24 clean-room mathematically synthesized 3D `.cube` LUTs across 6 categories (`Cinema`, `35mm Film`, `Mood`, `Portrait`, `Vivid`, `B&W`) with live WebGL2 `TEXTURE_3D` preview and 1:1 Native D3D11 GPU & FFmpeg export parity.

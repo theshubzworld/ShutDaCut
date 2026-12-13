@@ -216,6 +216,11 @@ struct KeyframePt {
 struct ClipSpec {
     bool isImage = false;
     std::string filePath;
+    int srcWHint = 0;
+    int srcHHint = 0;
+    double srcFpsHint = 0.0;
+    std::string codecHint;
+    bool forceFfmpegPipe = false;
     double tlStartMs = 0.0;
     double durMs = 0.0;
     double srcStartMs = 0.0;
@@ -384,6 +389,7 @@ struct RenderJob {
     float bgR = 0.03f, bgG = 0.035f, bgB = 0.045f;
     double rangeStartMs = 0.0;
     double rangeEndMs = 0.0;
+    std::string ffmpegPath;
     std::vector<ClipSpec> clips;
     std::vector<GradeSpec> grades;
     std::vector<TextSpec> texts;
@@ -436,6 +442,8 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
             job.rangeStartMs = std::stod(p[9]);
             job.rangeEndMs = std::stod(p[10]);
             if (p.size() >= 12) job.qualityVsSpeed = std::clamp(std::stoi(p[11]), 10, 100);
+        } else if (p[0] == "FFMPEG" && p.size() >= 2) {
+            job.ffmpegPath = p[1];
         } else if ((p[0] == "CLIP" || p[0] == "IMG") && p.size() >= 18) {
             ClipSpec c;
             c.isImage = (p[0] == "IMG");
@@ -457,6 +465,16 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
             c.outTailType = p[16];
             c.outTailMs = std::stod(p[17]);
             job.clips.push_back(c);
+        } else if (p[0] == "CLIP_MEDIA" && p.size() >= 7) {
+            int idx = std::stoi(p[1]);
+            if (idx >= 0 && idx < (int)job.clips.size()) {
+                auto& c = job.clips[idx];
+                c.srcWHint = std::stoi(p[2]);
+                c.srcHHint = std::stoi(p[3]);
+                c.srcFpsHint = std::stod(p[4]);
+                c.codecHint = p[5];
+                c.forceFfmpegPipe = (std::stoi(p[6]) != 0);
+            }
         } else if (p[0] == "CLIP_XFORM" && p.size() >= 12) {
             int idx = std::stoi(p[1]);
             if (idx >= 0 && idx < (int)job.clips.size()) {
@@ -1388,6 +1406,128 @@ public:
     bool eof = false;
     bool opened = false;
 
+    // FFmpeg RGBA pipe fallback (for .webm VP8/VP9 alpha stickers, GIF, AV1, ProRes, or any non-MF codec)
+    HANDLE hPipeRead = nullptr;
+    HANDLE hProc = nullptr;
+    std::vector<uint8_t> ffFrameBuf;
+    int ffCurrentIdx = -1;
+    double ffStreamFps = 30.0;
+    bool isRgbaStream = false;
+
+    ~ClipDecoder() { close(); }
+
+    static bool readExactPipe(HANDLE h, uint8_t* dst, size_t n) {
+        size_t got = 0;
+        while (got < n) {
+            DWORD r = 0;
+            if (!ReadFile(h, dst + got, (DWORD)std::min<size_t>(n - got, 1 << 20), &r, nullptr) || r == 0) {
+                return false;
+            }
+            got += r;
+        }
+        return true;
+    }
+
+    bool openFfmpegRgba(ID3D11Device* dev, const std::string& ffmpegPath, int jobFps) {
+        if (opened) return true;
+        if (ffmpegPath.empty() || spec.filePath.empty()) return false;
+
+        UINT w = (spec.srcWHint > 0) ? (UINT)spec.srcWHint : 1920u;
+        UINT h = (spec.srcHHint > 0) ? (UINT)spec.srcHHint : 1080u;
+        double sFps = (spec.srcFpsHint > 0.5 && spec.srcFpsHint <= 240.0)
+            ? spec.srcFpsHint
+            : (double)std::max(1, jobFps);
+
+        SECURITY_ATTRIBUTES sa = {};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE hReadTmp = nullptr, hWrite = nullptr;
+        if (!CreatePipe(&hReadTmp, &hWrite, &sa, 4 * 1024 * 1024)) return false;
+        SetHandleInformation(hReadTmp, HANDLE_FLAG_INHERIT, 0);
+        HANDLE hNul = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+
+        std::string lowCodec = spec.codecHint;
+        std::transform(lowCodec.begin(), lowCodec.end(), lowCodec.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        std::string lowPath = spec.filePath;
+        std::transform(lowPath.begin(), lowPath.end(), lowPath.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        bool isWebm = (lowPath.size() >= 5 && lowPath.substr(lowPath.size() - 5) == ".webm");
+
+        std::wstring decArg;
+        if (lowCodec == "vp9" || (isWebm && lowCodec.empty())) {
+            decArg = L" -c:v libvpx-vp9";
+        } else if (lowCodec == "vp8") {
+            decArg = L" -c:v libvpx";
+        }
+
+        std::wstring seekArg;
+        if (!spec.isImage && spec.srcStartMs > 50.0) {
+            wchar_t sb[64];
+            swprintf_s(sb, L" -ss %.4f", spec.srcStartMs / 1000.0);
+            seekArg = sb;
+        }
+
+        wchar_t fpsBuf[64];
+        swprintf_s(fpsBuf, L"%.4f", sFps);
+
+        std::wstring cmd = L"\"" + utf8ToWide(ffmpegPath) +
+            L"\" -hide_banner -loglevel error" + decArg + seekArg +
+            L" -i \"" + utf8ToWide(spec.filePath) + L"\"";
+        if (spec.isImage) {
+            cmd += L" -frames:v 1";
+        } else {
+            cmd += L" -vsync cfr -r " + std::wstring(fpsBuf);
+        }
+        cmd += L" -vf scale=" + std::to_wstring(w) + L":" + std::to_wstring(h) +
+            L" -f rawvideo -pix_fmt rgba -";
+
+        STARTUPINFOW si = {};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdOutput = hWrite;
+        si.hStdError = hNul ? hNul : hWrite;
+        si.hStdInput = nullptr;
+        PROCESS_INFORMATION pi = {};
+        std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
+        cmdBuf.push_back(L'\0');
+
+        BOOL ok = CreateProcessW(nullptr, cmdBuf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        CloseHandle(hWrite);
+        if (hNul) CloseHandle(hNul);
+        if (!ok) {
+            fprintf(stderr, "WARN: CLIP FFmpeg RGBA pipe CreateProcess failed (err=%lu) for %s\n", GetLastError(), spec.filePath.c_str());
+            CloseHandle(hReadTmp);
+            return false;
+        }
+        CloseHandle(pi.hThread);
+        hProc = pi.hProcess;
+        hPipeRead = hReadTmp;
+
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(dev->CreateTexture2D(&td, nullptr, &gpuRgba)) ||
+            FAILED(dev->CreateShaderResourceView(gpuRgba.Get(), nullptr, &srvRgba))) {
+            close();
+            return false;
+        }
+
+        ffFrameBuf.resize((size_t)w * (size_t)h * 4);
+        srcW = texW = w;
+        srcH = texH = h;
+        ffStreamFps = sFps;
+        ffCurrentIdx = -1;
+        isRgbaStream = true;
+        opened = true;
+        eof = false;
+        return true;
+    }
+
     bool openImage(ID3D11Device* dev, IWICImagingFactory* wic) {
         if (opened) return srvRgba != nullptr;
         if (!wic) return false;
@@ -1453,19 +1593,25 @@ public:
         }
     }
 
-    bool open(ID3D11Device* dev, IMFDXGIDeviceManager* dxgiMgr, IWICImagingFactory* wic) {
+    bool open(ID3D11Device* dev, IMFDXGIDeviceManager* dxgiMgr, IWICImagingFactory* wic, const std::string& ffmpegPath, int jobFps) {
         if (opened) return true;
-        if (spec.isImage) return openImage(dev, wic);
+        if (spec.isImage) {
+            if (openImage(dev, wic)) return true;
+            return openFfmpegRgba(dev, ffmpegPath, jobFps);
+        }
+        if (spec.forceFfmpegPipe) {
+            return openFfmpegRgba(dev, ffmpegPath, jobFps);
+        }
 
         ComPtr<IMFAttributes> attrs;
-        if (FAILED(MFCreateAttributes(&attrs, 4))) return false;
+        if (FAILED(MFCreateAttributes(&attrs, 4))) return openFfmpegRgba(dev, ffmpegPath, jobFps);
         attrs->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, dxgiMgr);
         attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
         attrs->SetUINT32(MF_SOURCE_READER_DISABLE_DXVA, FALSE);
 
         std::wstring wpath = utf8ToWide(spec.filePath);
         if (FAILED(MFCreateSourceReaderFromURL(wpath.c_str(), attrs.Get(), &reader))) {
-            return false;
+            return openFfmpegRgba(dev, ffmpegPath, jobFps);
         }
         reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
         reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE);
@@ -1476,7 +1622,7 @@ public:
         outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
         if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, outType.Get()))) {
             reader.Reset();
-            return false;
+            return openFfmpegRgba(dev, ffmpegPath, jobFps);
         }
 
         ComPtr<IMFMediaType> curType;
@@ -1501,6 +1647,16 @@ public:
     }
 
     void close() {
+        if (hPipeRead) { CloseHandle(hPipeRead); hPipeRead = nullptr; }
+        if (hProc) {
+            TerminateProcess(hProc, 0);
+            WaitForSingleObject(hProc, 500);
+            CloseHandle(hProc);
+            hProc = nullptr;
+        }
+        ffFrameBuf.clear();
+        ffCurrentIdx = -1;
+        isRgbaStream = false;
         srvY.Reset();
         srvUV.Reset();
         gpuNv12.Reset();
@@ -1546,6 +1702,25 @@ public:
     }
 
     bool advanceTo(ID3D11Device* dev, ID3D11DeviceContext* ctx, double targetSrcMs) {
+        if (isRgbaStream) {
+            if (!opened || !gpuRgba || !srvRgba) return false;
+            int targetIdx = spec.isImage
+                ? 0
+                : std::max(0, (int)std::floor(std::max(0.0, targetSrcMs - spec.srcStartMs) * ffStreamFps / 1000.0 + 1e-4));
+            bool uploaded = false;
+            while (!eof && hPipeRead && ffCurrentIdx < targetIdx) {
+                if (!readExactPipe(hPipeRead, ffFrameBuf.data(), ffFrameBuf.size())) {
+                    eof = true;
+                    break;
+                }
+                ffCurrentIdx++;
+                uploaded = true;
+            }
+            if (uploaded && gpuRgba) {
+                ctx->UpdateSubresource(gpuRgba.Get(), 0, nullptr, ffFrameBuf.data(), srcW * 4, 0);
+            }
+            return srvRgba != nullptr && ffCurrentIdx >= 0;
+        }
         if (spec.isImage) return srvRgba != nullptr;
         if (!opened || !reader) return false;
         LONGLONG target100ns = (LONGLONG)(targetSrcMs * 10000.0);
@@ -2293,7 +2468,7 @@ static int runRender(const RenderJob& job) {
             }
             if (tMs < cStart - 500.0) continue;
             if (!dec.opened) {
-                if (!dec.open(dev.Get(), dxgiMgr.Get(), wicFactory.Get())) {
+                if (!dec.open(dev.Get(), dxgiMgr.Get(), wicFactory.Get(), job.ffmpegPath, job.fps)) {
                     fprintf(stderr, "ERROR: Failed to open clip %s\n", c.filePath.c_str());
                     return 21;
                 }
@@ -2469,7 +2644,7 @@ static int runRender(const RenderJob& job) {
                     cb->params1[1] = wipeProg;
                     cb->params1[2] = (float)dec.srcW / (float)std::max(1u, dec.texW);
                     cb->params1[3] = (float)dec.srcH / (float)std::max(1u, dec.texH);
-                    cb->params2[0] = c.isImage ? 1.0f : 0.0f;
+                    cb->params2[0] = (c.isImage || dec.isRgbaStream) ? 1.0f : 0.0f;
                     cb->params2[1] = c.flipH ? 1.0f : 0.0f;
                     cb->params2[2] = c.flipV ? 1.0f : 0.0f;
                     cb->params2[3] = (c.borderRadiusPx > 0.5f) ? (c.borderRadiusPx / 1080.0f) : 0.0f;

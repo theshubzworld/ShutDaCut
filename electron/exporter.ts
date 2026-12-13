@@ -1352,15 +1352,8 @@ function canUseNativeGpuRenderer(
 
     const asset = clip.assetId ? assetMap.get(clip.assetId) : null;
     if (!asset || !asset.filePath || !fs.existsSync(asset.filePath)) return false;
-    const ext = path.extname(asset.filePath).toLowerCase();
 
-    if (clip.kind === 'image') {
-      if (!NATIVE_GPU_SUPPORTED_IMAGE_EXTS.has(ext)) return false;
-    } else if (clip.kind === 'video') {
-      if (!NATIVE_GPU_SUPPORTED_VIDEO_EXTS.has(ext)) return false;
-      const codecLow = (asset.codec || '').toLowerCase().trim();
-      if (codecLow && !NATIVE_GPU_SUPPORTED_CODECS.has(codecLow)) return false;
-    } else {
+    if (clip.kind !== 'image' && clip.kind !== 'video') {
       return false;
     }
 
@@ -1410,6 +1403,7 @@ function writeNativeGpuManifest(
 
   const lines: string[] = [
     `OUT|${outVideoPath}|${outW}|${outH}|${fps}|${bitrateBps}|${codec}|${gopFrames}|${bg}|${rangeStartMs.toFixed(2)}|${rangeEndMs.toFixed(2)}|${qVsSpeed}`,
+    `FFMPEG|${ffmpegPath}`,
   ];
 
   const layerClips = visualClips.filter(
@@ -1440,6 +1434,22 @@ function writeNativeGpuManifest(
 
     lines.push(
       `${tagKind}|${asset.filePath}|${clip.timelineStartMs.toFixed(2)}|${clip.durationMs.toFixed(2)}|${clip.sourceStartMs.toFixed(2)}|${(clip.speed || 1).toFixed(4)}|${tr.scale.toFixed(4)}|${tr.x.toFixed(4)}|${tr.y.toFixed(4)}|${tr.rotation.toFixed(3)}|${tr.opacity.toFixed(4)}|${tr.fit || 'cover'}|${(clip.fadeInMs || 0).toFixed(1)}|${(clip.fadeOutMs || 0).toFixed(1)}|${trType}|${trDur.toFixed(1)}|${outTailType}|${outTailMs.toFixed(1)}`
+    );
+
+    const extLow = path.extname(asset.filePath || '').toLowerCase();
+    const codecLow = (asset.codec || '').toLowerCase().trim();
+    const pixFmtLow = (asset.pixFmt || '').toLowerCase().trim();
+    const hasAlphaPixFmt = /yuva|rgba|bgra|argb|abgr|gbrap|ya8|pal8/.test(pixFmtLow);
+    const forceFfmpegPipe =
+      clip.kind === 'video' &&
+      (!NATIVE_GPU_SUPPORTED_VIDEO_EXTS.has(extLow) ||
+        (codecLow !== '' && !NATIVE_GPU_SUPPORTED_CODECS.has(codecLow)) ||
+        hasAlphaPixFmt);
+    const hintW = Math.max(2, Math.round(asset.width || outW));
+    const hintH = Math.max(2, Math.round(asset.height || outH));
+    const hintFps = asset.fps && asset.fps > 0.5 && asset.fps <= 240 ? asset.fps : fps;
+    lines.push(
+      `CLIP_MEDIA|${clipIdx}|${hintW}|${hintH}|${hintFps.toFixed(4)}|${codecLow}|${forceFfmpegPipe ? 1 : 0}`
     );
 
     const hasExtraXform =
