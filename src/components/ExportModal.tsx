@@ -283,6 +283,7 @@ export const ExportModal: React.FC = () => {
   const [openFolderOnDone, setOpenFolderOnDone] = useState(false);
   const [chimeOnDone, setChimeOnDone] = useState(true);
   const [finishingOpen, setFinishingOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [posterUrl, setPosterUrl] = useState<string | null>(null);
   const [ngxCaps, setNgxCaps] = useState<UpscaleCapabilities | null>(null);
@@ -911,37 +912,54 @@ export const ExportModal: React.FC = () => {
     aiEnhance !== 'none' ? `NGX ${aiEnhance.toUpperCase()}` : null,
   ].filter(Boolean) as string[];
 
+  const advancedSummary = [
+    encoder === 'x264' ? `CPU ${codec === 'hevc' ? 'x265' : 'x264'}` : 'Hardware GPU',
+    rateControl === 'vbr' ? `VBR ${targetBitrateMbps}M` : 'Auto CQ',
+    `GOP ${gopFrames}`,
+    targetSizeMb !== null ? `≤ ${targetSizeMb} MB` : null,
+  ].filter(Boolean).join(' · ');
+
+  const cleanProgressTitle = (() => {
+    if (!progress) return 'Ready to render';
+    if (progress.stage === 'done') return 'Export complete';
+    if (progress.stage === 'error') return 'Export failed';
+    if (progress.stage === 'cancelled') return 'Export cancelled';
+    const msg = progress.message || '';
+    if (/finaliz|mux/i.test(msg)) return 'Finalizing MP4…';
+    if (/audio|mix/i.test(msg)) return 'Mixing audio…';
+    if (/initializ/i.test(msg)) return 'Initializing encoder…';
+    if (/stage 2|ai|ngx|vsr|dlss/i.test(msg)) return 'AI GPU Enhance (Stage 2)…';
+    if (progress.stage === 'encoding') return 'Encoding video…';
+    if (progress.stage === 'preparing') return 'Preparing timeline…';
+    return msg;
+  })();
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-[3px] flex items-center justify-center p-4 sm:p-6">
-      <div className="relative w-full max-w-5xl max-h-[90vh] flex flex-col rounded-xl bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
+      <div className="relative w-[92vw] max-w-[1220px] max-h-[88vh] flex flex-col rounded-xl bg-carbon-850 border border-[var(--hairline-strong)] shadow-2xl overflow-hidden">
         {showHistory && <RenderHistoryPanel projectId={projectId} projectPath={currentProjectPath}
           onClose={() => setShowHistory(false)} />}
         {/* Header */}
-        <div className="px-6 py-3.5 border-b border-[var(--hairline)] flex items-center justify-between shrink-0 bg-carbon-900/60">
+        <div className="px-6 py-3 border-b border-[var(--hairline)] flex items-center justify-between shrink-0 bg-carbon-900/60">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-signal-500/15 border border-signal-500/35 flex items-center justify-center text-signal-400">
               <Film className="w-4 h-4" />
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-bold tracking-tight text-[#F1F3F5]">Export Studio</h2>
-                <span className="px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-signal-400">
-                  {plannedEngine}
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-sm font-bold tracking-tight text-[#F1F3F5]">Export Studio</h2>
+              <span className="px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-signal-400">
+                {plannedEngine}
+              </span>
+              {capabilities.gpuName && (
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                  {capabilities.gpuName.replace(/^NVIDIA GeForce\s+/i, '')}
+                  {gpuVramGb ? ` · ${gpuVramGb} GB` : ''}
                 </span>
-                {capabilities.gpuName && (
-                  <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-carbon-800 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
-                    {capabilities.gpuName.replace(/^NVIDIA GeForce\s+/i, '')}
-                    {gpuVramGb ? ` · ${gpuVramGb} GB VRAM` : ''}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-[#636976]">
-                Rec.709 color-accurate · Hardware-accelerated MP4 (+faststart)
-              </p>
+              )}
             </div>
           </div>
           <button onClick={() => setShowHistory(true)}
-            className="ml-auto mr-2 shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs text-ink border border-[var(--hairline)] hover:bg-carbon-750">
+            className="ml-auto mr-2 shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-ink border border-[var(--hairline)] hover:bg-carbon-750">
             <Clock className="w-3.5 h-3.5" /> Render history
           </button>
           <button
@@ -959,15 +977,14 @@ export const ExportModal: React.FC = () => {
           {/* LEFT COLUMN (~58%): Presets & Encoding Controls */}
           <div className="lg:col-span-7 p-5 sm:p-6 space-y-4">
             <SavedPresets settings={settings} apply={restoreSettings} disabled={exporting} caps={ngxCaps}/>
-            {/* Platform Delivery Presets — Spacious 2-column grid, ZERO text truncation */}
+            {/* Platform Delivery Presets — Compact 4-column pills (2 neat rows) */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                  Platform Delivery Presets
+                  Delivery Presets
                 </span>
-                <span className="text-[10px] font-mono text-[#636976]">Rec.709 · MP4 +faststart</span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {presetCards.map((p) => {
                   const active = preset === p.id && width===p.width && height===p.height && fps===p.fps;
                   return (
@@ -975,33 +992,26 @@ export const ExportModal: React.FC = () => {
                       key={p.id}
                       disabled={exporting}
                       onClick={() => applyPreset(p.id)}
-                      className={`px-3 py-2 rounded-lg border text-left transition-all ${
+                      className={`px-2.5 py-2 rounded-lg border text-left transition-all ${
                         active
                           ? 'bg-carbon-750 border-signal-500 text-[#F1F3F5] shadow-[0_0_0_1px_rgba(242,140,40,0.25)]'
                           : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:border-[var(--hairline-strong)] hover:text-[#F1F3F5]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold">{p.label}</span>
-                        <span
-                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
-                            active ? 'bg-signal-500/20 text-signal-400' : 'bg-carbon-850 text-[#636976]'
-                          }`}
-                        >
-                          {p.badge}
-                        </span>
+                      <div className="text-[11px] font-semibold truncate">{p.label}</div>
+                      <div className="text-[10px] font-mono text-[#636976] mt-0.5 truncate">
+                        {p.width}×{p.height} · {p.fps}p
                       </div>
-                      <div className="text-[10px] font-mono text-[#636976] mt-0.5">{p.desc}</div>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Video Encoding Panel */}
+            {/* Video & Audio Encoding Panel */}
             <div className="rounded-xl bg-carbon-900/75 border border-[var(--hairline)] p-4 space-y-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                Video Encoding
+                Format &amp; Quality
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -1061,33 +1071,7 @@ export const ExportModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[#9AA0AC]">Encoder</label>
-                  <select
-                    disabled={exporting}
-                    value={encoder === 'x264' ? 'x264' : 'auto'}
-                    onChange={(e) => setEncoder(e.target.value as 'auto' | 'x264')}
-                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
-                  >
-                    {capabilities.nvencAvailable && <option value="auto">Hardware GPU</option>}
-                    <option value="x264">Software CPU ({codec === 'hevc' ? 'x265' : 'x264'})</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[#9AA0AC]">Rate Control</label>
-                  <select
-                    disabled={exporting}
-                    value={rateControl}
-                    onChange={(e) => setRateControl(e.target.value as 'cq' | 'vbr')}
-                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
-                  >
-                    <option value="cq">Auto Quality</option>
-                    <option value="vbr">Custom Bitrate (VBR)</option>
-                  </select>
-                </div>
-
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-[#9AA0AC]">Quality Tier</label>
                   <select
@@ -1101,6 +1085,29 @@ export const ExportModal: React.FC = () => {
                     <option value="high">Master Quality</option>
                   </select>
                 </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-signal-400" />
+                    <span>Audio (AAC)</span>
+                  </label>
+                  <select
+                    disabled={exporting}
+                    value={`${audioSampleRate}-${audioBitrateKbps}`}
+                    onChange={(e) => {
+                      const [sr, br] = e.target.value.split('-').map(Number);
+                      setAudioSampleRate(sr as 44100 | 48000);
+                      setAudioBitrateKbps(br as 128 | 192 | 256 | 320);
+                    }}
+                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                  >
+                    <option value="48000-320">48 kHz · 320k (Studio)</option>
+                    <option value="48000-256">48 kHz · 256k (Reels)</option>
+                    <option value="48000-192">48 kHz · 192k (Standard)</option>
+                    <option value="48000-128">48 kHz · 128k (Social)</option>
+                    <option value="44100-128">44.1 kHz · 128k (Compact)</option>
+                  </select>
+                </div>
               </div>
 
               {rateControl === 'vbr' && (
@@ -1108,10 +1115,7 @@ export const ExportModal: React.FC = () => {
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-[#9AA0AC]">Target Bitrate (VBR)</span>
                     <span className="font-mono font-semibold text-signal-400">
-                      {targetBitrateMbps} Mbps{' '}
-                      <span className="text-[#636976] font-normal">
-                        (max {Math.max(targetBitrateMbps, maxBitrateMbps)}M · GOP {gopFrames})
-                      </span>
+                      {targetBitrateMbps} Mbps
                     </span>
                   </div>
                   <input
@@ -1132,119 +1136,6 @@ export const ExportModal: React.FC = () => {
                 </div>
               )}
 
-              {/* Target-Size Auto-Fit (verified by real FFmpeg encode probe!) */}
-              <div className="pt-2.5 border-t border-[var(--hairline)] space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
-                    <Target className="w-3.5 h-3.5 text-signal-400" />
-                    <span>Target-Size Auto-Fit</span>
-                  </span>
-                  {targetSizeMb !== null && (
-                    <button
-                      type="button"
-                      disabled={exporting}
-                      onClick={() => {
-                        setTargetSizeMb(null);
-                        setRateControl('cq');
-                      }}
-                      className="text-[10px] font-mono text-[#636976] hover:text-[#F1F3F5]"
-                    >
-                      Reset CQ
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {[
-                    { mb: 16, label: '16 MB WhatsApp' },
-                    { mb: 25, label: '25 MB Discord' },
-                    { mb: 50, label: '50 MB Fiverr' },
-                    { mb: 100, label: '100 MB' },
-                  ].map((opt) => (
-                    <button
-                      key={opt.mb}
-                      type="button"
-                      disabled={exporting || manifest.durSec <= 0.1}
-                      onClick={() => applyTargetSizeAutoFit(opt.mb)}
-                      className={`h-6 px-2 rounded border text-[10px] font-mono transition-colors ${
-                        targetSizeMb === opt.mb
-                          ? 'bg-signal-500/20 border-signal-500 text-signal-400 font-semibold'
-                          : 'bg-carbon-850 border-[var(--hairline-strong)] text-[#9AA0AC] hover:text-[#F1F3F5]'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                  <div className="flex items-center gap-1 ml-auto">
-                    <input
-                      type="number"
-                      min={2}
-                      max={4096}
-                      disabled={exporting}
-                      value={customTargetInput}
-                      onChange={(e) => setCustomTargetInput(e.target.value)}
-                      className="w-14 h-6 px-1.5 rounded bg-carbon-850 border border-[var(--hairline-strong)] text-[10px] font-mono text-[#F1F3F5] outline-none"
-                      title="Custom target size in MB"
-                    />
-                    <button
-                      type="button"
-                      disabled={exporting || manifest.durSec <= 0.1}
-                      onClick={() => applyTargetSizeAutoFit(Number(customTargetInput))}
-                      className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/40 text-[10px] font-medium text-signal-400"
-                    >
-                      Fit MB
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Audio & GPU Performance Panel */}
-            <div className="rounded-xl bg-carbon-900/75 border border-[var(--hairline)] p-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
-                    <Volume2 className="w-3.5 h-3.5 text-signal-400" />
-                    <span>Audio Output (AAC)</span>
-                  </label>
-                  <select
-                    disabled={exporting}
-                    value={`${audioSampleRate}-${audioBitrateKbps}`}
-                    onChange={(e) => {
-                      const [sr, br] = e.target.value.split('-').map(Number);
-                      setAudioSampleRate(sr as 44100 | 48000);
-                      setAudioBitrateKbps(br as 128 | 192 | 256 | 320);
-                    }}
-                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
-                  >
-                    <option value="48000-320">48 kHz · 320k (Studio)</option>
-                    <option value="48000-256">48 kHz · 256k (Reels)</option>
-                    <option value="48000-192">48 kHz · 192k (Standard)</option>
-                    <option value="48000-128">48 kHz · 128k (Social)</option>
-                    <option value="44100-128">44.1 kHz · 128k (Compact)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Keyframe Interval (GOP)</span>
-                  </label>
-                  <select
-                    disabled={exporting}
-                    value={gopFrames}
-                    onChange={(e) => setGopFrames(Number(e.target.value))}
-                    className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
-                  >
-                    {![30,60,72,90,120].includes(gopFrames) && <option value={gopFrames}>{gopFrames} frames</option>}
-                    <option value={30}>30 frames (Fast Seek / X)</option>
-                    <option value={60}>60 frames (Social / Reels)</option>
-                    <option value={72}>72 frames (Vimeo / Master)</option>
-                    <option value={90}>90 frames (YouTube 60fps)</option>
-                    <option value={120}>120 frames (Max Compression)</option>
-                  </select>
-                </div>
-              </div>
-
               {hasValidRange && (
                 <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-[var(--hairline)]">
                   <div>
@@ -1263,6 +1154,139 @@ export const ExportModal: React.FC = () => {
                   </button>
                 </label>
               )}
+
+              {/* Collapsible Advanced Encoding & Target-Size Auto-Fit Drawer */}
+              <div className="pt-2 border-t border-[var(--hairline)]">
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  className="w-full flex items-center justify-between text-left py-1 group"
+                >
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[#9AA0AC] group-hover:text-[#F1F3F5] transition-colors">
+                    {advancedOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    <Target className="w-3.5 h-3.5 text-signal-400" />
+                    <span>Advanced Encoding &amp; Target Size</span>
+                  </span>
+                  {!advancedOpen && (
+                    <span className="text-[10px] font-mono text-[#636976] truncate ml-2">
+                      {advancedSummary}
+                    </span>
+                  )}
+                </button>
+
+                {advancedOpen && (
+                  <div className="pt-3 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-[#9AA0AC]">Encoder</label>
+                        <select
+                          disabled={exporting}
+                          value={encoder === 'x264' ? 'x264' : 'auto'}
+                          onChange={(e) => setEncoder(e.target.value as 'auto' | 'x264')}
+                          className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                        >
+                          {capabilities.nvencAvailable && <option value="auto">Hardware GPU</option>}
+                          <option value="x264">Software CPU ({codec === 'hevc' ? 'x265' : 'x264'})</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-[#9AA0AC]">Rate Control</label>
+                        <select
+                          disabled={exporting}
+                          value={rateControl}
+                          onChange={(e) => setRateControl(e.target.value as 'cq' | 'vbr')}
+                          className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs text-[#F1F3F5] outline-none"
+                        >
+                          <option value="cq">Auto Quality</option>
+                          <option value="vbr">Custom Bitrate (VBR)</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-[#9AA0AC] flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                          <span>Keyframe (GOP)</span>
+                        </label>
+                        <select
+                          disabled={exporting}
+                          value={gopFrames}
+                          onChange={(e) => setGopFrames(Number(e.target.value))}
+                          className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                        >
+                          {![30,60,72,90,120].includes(gopFrames) && <option value={gopFrames}>{gopFrames} frames</option>}
+                          <option value={30}>30f (Fast Seek)</option>
+                          <option value={60}>60f (Social)</option>
+                          <option value={72}>72f (Master)</option>
+                          <option value={90}>90f (YouTube 60p)</option>
+                          <option value={120}>120f (Compact)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[#9AA0AC]">Target-Size Auto-Fit</span>
+                        {targetSizeMb !== null && (
+                          <button
+                            type="button"
+                            disabled={exporting}
+                            onClick={() => {
+                              setTargetSizeMb(null);
+                              setRateControl('cq');
+                            }}
+                            className="text-[10px] font-mono text-[#636976] hover:text-[#F1F3F5]"
+                          >
+                            Reset CQ
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { mb: 16, label: '16 MB WhatsApp' },
+                          { mb: 25, label: '25 MB Discord' },
+                          { mb: 50, label: '50 MB Fiverr' },
+                          { mb: 100, label: '100 MB' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.mb}
+                            type="button"
+                            disabled={exporting || manifest.durSec <= 0.1}
+                            onClick={() => applyTargetSizeAutoFit(opt.mb)}
+                            className={`h-6 px-2 rounded border text-[10px] font-mono transition-colors ${
+                              targetSizeMb === opt.mb
+                                ? 'bg-signal-500/20 border-signal-500 text-signal-400 font-semibold'
+                                : 'bg-carbon-850 border-[var(--hairline-strong)] text-[#9AA0AC] hover:text-[#F1F3F5]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        <div className="flex items-center gap-1 ml-auto">
+                          <input
+                            type="number"
+                            min={2}
+                            max={4096}
+                            disabled={exporting}
+                            value={customTargetInput}
+                            onChange={(e) => setCustomTargetInput(e.target.value)}
+                            className="w-14 h-6 px-1.5 rounded bg-carbon-850 border border-[var(--hairline-strong)] text-[10px] font-mono text-[#F1F3F5] outline-none"
+                            title="Custom target size in MB"
+                          />
+                          <button
+                            type="button"
+                            disabled={exporting || manifest.durSec <= 0.1}
+                            onClick={() => applyTargetSizeAutoFit(Number(customTargetInput))}
+                            className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/40 text-[10px] font-medium text-signal-400"
+                          >
+                            Fit MB
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Collapsible Audio Finishing, Post-Actions & AI NGX Drawer */}
               <div className="pt-2 border-t border-[var(--hairline)]">
@@ -1549,9 +1573,8 @@ export const ExportModal: React.FC = () => {
                       ) : (
                         <Zap className="w-4 h-4 text-signal-500 shrink-0" />
                       )}
-                      <span className="text-xs font-medium text-[#F1F3F5] truncate">
-                        {progress?.jobId && <span className="font-mono text-signal-400 mr-2" title={progress.jobId}>#{progress.jobId.slice(0,8)}</span>}
-                  {progress ? progress.message : 'Ready to render'}
+                      <span className="text-xs font-medium text-[#F1F3F5] truncate" title={progress?.message || ''}>
+                        {cleanProgressTitle}
                       </span>
                     </div>
                     <span className="text-xl font-bold font-mono tabular-nums text-signal-400 leading-none shrink-0 ml-2">
@@ -1690,7 +1713,7 @@ export const ExportModal: React.FC = () => {
               <Cpu className="w-3.5 h-3.5" />
             )}
             <span>
-              {width}×{height} · {fps}fps · {codec.toUpperCase()} · {audioSampleRate / 1000}kHz/{audioBitrateKbps}k
+              {exporting ? `${progress?.engineLabel || plannedEngine} active` : 'Rec.709 · MP4 +faststart'}
             </span>
           </div>
 

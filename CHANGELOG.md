@@ -2,6 +2,11 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.13 — Spacious, Decluttered Export Studio UI
+
+- **Wider Export Studio (`max-w-[1220px]`):** Expanded Export Studio to a comfortable `92vw` / `1220px` two-pane layout so controls and live telemetry breathe without truncating labels.
+- **Decluttered Layout:** Compacted the 8 Delivery Presets into 2 neat rows of 4 pills, consolidated everyday Format & Audio controls into one card, moved `Encoder`, `Rate Control`, `Keyframe (GOP)`, and `Target-Size Auto-Fit` into a clean collapsible **Advanced Encoding & Target Size** drawer, removed 3× repeated spec text across the header/footer, and replaced the truncated progress string with crisp stage labels (`Encoding video…`, `Finalizing MP4…`).
+
 ## 0.8.12 — Resilient Windows MP4 Publish (Fixes Transient File-Lock Errors at 97%)
 
 - **Windows File-Lock Resilient Export Publish (`exportSafety.ts`):** Added progressive backoff retries on `EPERM`/`EBUSY`/`EACCES` plus a verified `copyFileSync` fallback when Windows Defender, Explorer thumbnailer, or Search Indexer holds a brief read handle on a freshly muxed MP4 right at `97%`, eliminating false `"Cannot write the destination"` failures. Also includes exact OS error codes in diagnostics if a destination is genuinely unwritable.
