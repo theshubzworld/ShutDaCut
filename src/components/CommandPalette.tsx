@@ -7,7 +7,9 @@ import {
   Download,
   FileText,
   Film,
+  FolderOpen,
   Palette,
+  RefreshCw,
   Scissors,
   Search,
   Sparkles,
@@ -246,6 +248,62 @@ export const CommandPalette: React.FC = () => {
         keywords: 'smart reframe vertical 9:16 crop fill reels shorts',
         icon: Sparkles,
         run: () => useEditorStore.getState().smartReframeProject('9:16', false),
+      },
+      {
+        id: 'link-asset-pack',
+        label: 'Link / Change Local Asset Pack Folder…',
+        hint: 'Custom .CUBE LUTs, Overlays, Stickers, SFX & Music',
+        keywords: 'import assets pack folder luts overlays stickers sfx music fonts link',
+        icon: FolderOpen,
+        run: async () => {
+          const s = useEditorStore.getState();
+          if (!window.shutdacut) {
+            s.pushToast('Run inside ShutDaCut desktop app to link local asset packs.', 'info');
+            return;
+          }
+          const res = await window.shutdacut.chooseEffectsPackFolder();
+          if (res.ok) {
+            if (!s.showMediaPool) s.togglePanel('media');
+            if (s.workspaceMode !== 'edit') s.setWorkspaceMode('edit');
+            window.dispatchEvent(new CustomEvent('shutdacut:open-assets-tab'));
+            window.dispatchEvent(new CustomEvent('shutdacut:assets-pack-updated', { detail: res }));
+            s.pushToast(
+              `Linked asset pack (${res.counts.lut} LUTs, ${res.counts.overlay} overlays, ${res.counts.sticker} stickers, ${res.counts.audio} audio)`,
+              'success'
+            );
+          } else if (res.error && res.error !== 'Cancelled') {
+            s.pushToast(res.error, 'error');
+          }
+        },
+      },
+      {
+        id: 'open-assets-library',
+        label: 'Open Assets Library (LUTs, Overlays, Stickers, SFX)',
+        hint: 'Jump to the Assets sidebar tab',
+        keywords: 'assets pack library luts overlays stickers sfx music custom',
+        icon: FolderOpen,
+        run: () => {
+          const s = useEditorStore.getState();
+          if (!s.showMediaPool) s.togglePanel('media');
+          if (s.workspaceMode !== 'edit') s.setWorkspaceMode('edit');
+          window.dispatchEvent(new CustomEvent('shutdacut:open-assets-tab'));
+        },
+      },
+      {
+        id: 'rescan-asset-pack',
+        label: 'Rescan Local Asset Pack Folder',
+        hint: 'Refresh newly added LUTs, overlays, stickers & audio',
+        keywords: 'rescan refresh reload asset pack folder luts overlays stickers sfx',
+        icon: RefreshCw,
+        run: () => {
+          const s = useEditorStore.getState();
+          if (!s.showMediaPool) s.togglePanel('media');
+          if (s.workspaceMode !== 'edit') s.setWorkspaceMode('edit');
+          window.dispatchEvent(new CustomEvent('shutdacut:open-assets-tab'));
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('shutdacut:assets-pack-rescan'));
+          }, 60);
+        },
       },
       {
         id: 'open-help-guide',

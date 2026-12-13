@@ -83,6 +83,7 @@ const api: ShutDaCutBridge = {
   getEffectsPackFolder: () => ipcRenderer.invoke('sdc:effects-get-folder'),
   chooseEffectsPackFolder: () => ipcRenderer.invoke('sdc:effects-choose-folder'),
   scanEffectsPack: (folderPath?: string) => ipcRenderer.invoke('sdc:effects-scan', folderPath),
+  openEffectsPackFolder: (folderPath?: string) => ipcRenderer.invoke('sdc:effects-open-folder', folderPath),
   pickCubeLutFile: () => ipcRenderer.invoke('sdc:pick-cube-lut'),
   readLutFile: (filePath: string) => ipcRenderer.invoke('sdc:read-lut-file', filePath),
   saveProjectFile: (

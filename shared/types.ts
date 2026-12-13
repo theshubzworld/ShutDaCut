@@ -937,6 +937,7 @@ export interface ShutDaCutBridge {
   getEffectsPackFolder: () => Promise<string>;
   chooseEffectsPackFolder: () => Promise<LocalEffectsScanResult>;
   scanEffectsPack: (folderPath?: string) => Promise<LocalEffectsScanResult>;
+  openEffectsPackFolder?: (folderPath?: string) => Promise<boolean>;
   pickCubeLutFile: () => Promise<{ filePath: string; name: string } | null>;
   readLutFile: (filePath: string) => Promise<string | null>;
   saveProjectFile: (

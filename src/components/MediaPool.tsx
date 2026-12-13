@@ -21,7 +21,7 @@ import type { MediaAsset, MediaKind } from '../../shared/types';
 import { importMediaPathsBatched, type BatchImportProgress } from '../engine/batchImport';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
-import { DuotoneEffects, DuotoneMedia, DuotoneTitles } from './StudioIcons';
+import { DuotoneEffects, DuotoneFolder, DuotoneMedia, DuotoneTitles } from './StudioIcons';
 import { TitlesLibrary } from './TitlesLibrary';
 
 function formatDur(ms: number): string {
@@ -44,7 +44,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
     updateAssetPreviewUrl,
     relinkAssetFiles,
   } = useEditorStore();
-  const [poolTab, setPoolTab] = useState<'media' | 'titles' | 'effects'>('media');
+  const [poolTab, setPoolTab] = useState<'media' | 'titles' | 'effects' | 'assets'>('media');
   const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
   const [buildingProxies, setBuildingProxies] = useState(false);
   const [relinking, setRelinking] = useState(false);
@@ -165,8 +165,13 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
 
   useEffect(() => {
     const onOpenTitles = () => setPoolTab('titles');
+    const onOpenAssets = () => setPoolTab('assets');
     window.addEventListener('shutdacut:open-titles-tab', onOpenTitles);
-    return () => window.removeEventListener('shutdacut:open-titles-tab', onOpenTitles);
+    window.addEventListener('shutdacut:open-assets-tab', onOpenAssets);
+    return () => {
+      window.removeEventListener('shutdacut:open-titles-tab', onOpenTitles);
+      window.removeEventListener('shutdacut:open-assets-tab', onOpenAssets);
+    };
   }, []);
   const [filter, setFilter] = useState<'all' | MediaKind>('all');
   const [search, setSearch] = useState('');
@@ -326,53 +331,71 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
           <span className="text-xs font-semibold">Drop files to import</span>
         </div>
       )}
-      {/* Header — Clean Full-Width 3-Tab Segmented Switcher */}
+      {/* Header — Clean Full-Width 4-Tab Segmented Switcher */}
       <div className="h-9 px-2 border-b border-[var(--hairline)] flex items-center shrink-0">
-        <div className="w-full grid grid-cols-3 gap-0.5 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
+        <div className="w-full grid grid-cols-4 gap-0.5 bg-carbon-900 p-0.5 rounded border border-[var(--hairline)]">
           <button
             type="button"
             onClick={() => setPoolTab('media')}
-            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
+            title="Project Media Pool (footage, audio & images)"
+            className={`h-6 px-1 rounded text-[10px] font-display font-semibold flex items-center justify-center gap-1 transition-colors min-w-0 ${
               poolTab === 'media'
                 ? 'bg-carbon-750 text-ink shadow-sm'
                 : 'text-ink-2 hover:text-ink'
             }`}
           >
-            <DuotoneMedia className="w-3.5 h-3.5 shrink-0" />
-            <span>Media</span>
+            <DuotoneMedia className="w-3 h-3 shrink-0" />
+            <span className="truncate">Media</span>
             {assets.length > 0 && (
-              <span className="text-[9px] font-mono opacity-65 tabular-nums">{assets.length}</span>
+              <span className="text-[8.5px] font-mono opacity-65 tabular-nums shrink-0">{assets.length}</span>
             )}
           </button>
           <button
             type="button"
             onClick={() => setPoolTab('titles')}
-            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
+            title="Motion Titles & Kinetic Text Templates"
+            className={`h-6 px-1 rounded text-[10px] font-display font-semibold flex items-center justify-center gap-1 transition-colors min-w-0 ${
               poolTab === 'titles'
                 ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
                 : 'text-ink-2 hover:text-ink'
             }`}
           >
-            <DuotoneTitles className="w-3.5 h-3.5 shrink-0" />
-            <span>Titles</span>
+            <DuotoneTitles className="w-3 h-3 shrink-0" />
+            <span className="truncate">Titles</span>
           </button>
           <button
             type="button"
             onClick={() => setPoolTab('effects')}
-            className={`h-6 rounded text-[10.5px] font-display font-semibold flex items-center justify-center gap-1 transition-colors ${
+            title="Built-in 3D LUTs, GPU FX, Transitions & Split-Screens"
+            className={`h-6 px-1 rounded text-[10px] font-display font-semibold flex items-center justify-center gap-1 transition-colors min-w-0 ${
               poolTab === 'effects'
                 ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
                 : 'text-ink-2 hover:text-ink'
             }`}
           >
-            <DuotoneEffects className="w-3.5 h-3.5 shrink-0" />
-            <span>Effects</span>
+            <DuotoneEffects className="w-3 h-3 shrink-0" />
+            <span className="truncate">Effects</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPoolTab('assets')}
+            title="Local Asset Pack (Custom LUTs, Overlays, Stickers, SFX & Music)"
+            className={`h-6 px-1 rounded text-[10px] font-display font-semibold flex items-center justify-center gap-1 transition-colors min-w-0 ${
+              poolTab === 'assets'
+                ? 'bg-signal-500/18 text-signal-500 border border-signal-500/40'
+                : 'text-ink-2 hover:text-ink'
+            }`}
+          >
+            <DuotoneFolder className="w-3 h-3 shrink-0" />
+            <span className="truncate">Assets</span>
           </button>
         </div>
       </div>
 
       {poolTab === 'effects' ? (
-        <EffectsLibrary />
+        <EffectsLibrary mode="effects" />
+      ) : poolTab === 'assets' ? (
+        <EffectsLibrary mode="assets" />
       ) : poolTab === 'titles' ? (
         <TitlesLibrary />
       ) : (

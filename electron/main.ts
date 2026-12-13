@@ -691,6 +691,12 @@ function registerIpc(): void {
     const target = (folderPath || '').trim() || loadEffectsPackFolder();
     return scanLocalEffectsFolder(target);
   });
+  ipcMain.handle('sdc:effects-open-folder', async (_ev, folderPath?: string) => {
+    const target = (folderPath || '').trim() || loadEffectsPackFolder();
+    if (!target || !fs.existsSync(target)) return false;
+    await shell.openPath(target);
+    return true;
+  });
   ipcMain.handle('sdc:pick-cube-lut', async () => {
     if (!mainWindow) return null;
     const res = await dialog.showOpenDialog(mainWindow, {

@@ -85,6 +85,7 @@ export const TopBar: React.FC = () => {
   const [viewFiles,setViewFiles] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceInfo | null>(null);
+  const [assetsPackFolder, setAssetsPackFolder] = useState<string>('');
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const refreshWorkspaceInfo = () => {
@@ -93,10 +94,20 @@ export const TopBar: React.FC = () => {
       .getWorkspaceInfo()
       .then((info) => setWorkspaceInfo(info))
       .catch(() => {});
+    window.shutdacut
+      .getEffectsPackFolder()
+      .then((folder) => setAssetsPackFolder(folder || ''))
+      .catch(() => {});
   };
 
   useEffect(() => {
     refreshWorkspaceInfo();
+    const onPackUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ folderPath?: string } | undefined>).detail;
+      if (detail?.folderPath) setAssetsPackFolder(detail.folderPath);
+    };
+    window.addEventListener('shutdacut:assets-pack-updated', onPackUpdated);
+    return () => window.removeEventListener('shutdacut:assets-pack-updated', onPackUpdated);
   }, []);
 
   useEffect(() => {
@@ -190,6 +201,29 @@ export const TopBar: React.FC = () => {
     const info = await window.shutdacut.resetWorkspaceFolder();
     setWorkspaceInfo(info);
     pushToast(`Workspace reset to ${info.rootDir}`, 'info');
+  };
+
+  const handleLinkAssetPack = async () => {
+    setMenuOpen(false);
+    if (!window.shutdacut) return;
+    try {
+      const res = await window.shutdacut.chooseEffectsPackFolder();
+      if (res.ok) {
+        setAssetsPackFolder(res.folderPath);
+        if (!useEditorStore.getState().showMediaPool) togglePanel('media');
+        if (workspaceMode !== 'edit') setWorkspaceMode('edit');
+        window.dispatchEvent(new CustomEvent('shutdacut:open-assets-tab'));
+        window.dispatchEvent(new CustomEvent('shutdacut:assets-pack-updated', { detail: res }));
+        pushToast(
+          `Linked asset pack (${res.counts.lut} LUTs, ${res.counts.overlay} overlays, ${res.counts.sticker} stickers, ${res.counts.audio} audio)`,
+          'success'
+        );
+      } else if (res.error && res.error !== 'Cancelled') {
+        pushToast(res.error, 'error');
+      }
+    } catch (err) {
+      pushToast(`Failed to link asset pack: ${String(err)}`, 'error');
+    }
   };
 
   const handleImport = async () => {
@@ -348,6 +382,12 @@ export const TopBar: React.FC = () => {
                 <Upload className="w-3.5 h-3.5 text-signal-500" /> Import Media…
               </button>
               <button
+                onClick={handleLinkAssetPack}
+                className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center gap-2 text-[#F1F3F5]"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-signal-500" /> Link Asset Pack…
+              </button>
+              <button
                 onClick={handleSampleKit}
                 className="w-full px-3 py-1.5 text-left hover:bg-carbon-750 flex items-center gap-2 text-[#F1F3F5]"
               >
@@ -397,6 +437,57 @@ export const TopBar: React.FC = () => {
                           window.shutdacut?.openWorkspaceFolder('root');
                         }}
                         className="h-6 px-2 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3 text-[#9AA0AC]" /> Open Folder
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {window.shutdacut && (
+                <>
+                  <div className="my-1 border-t border-[var(--hairline)]" />
+                  <div className="px-3 py-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[9px] font-mono uppercase tracking-wider text-[#636976]">
+                        Local Asset Pack
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          if (!useEditorStore.getState().showMediaPool) togglePanel('media');
+                          if (workspaceMode !== 'edit') setWorkspaceMode('edit');
+                          window.dispatchEvent(new CustomEvent('shutdacut:open-assets-tab'));
+                        }}
+                        className="text-[9px] font-mono text-signal-500 hover:text-signal-400"
+                      >
+                        Browse
+                      </button>
+                    </div>
+                    <div
+                      className="px-2 py-1 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] font-mono text-[#F1F3F5] truncate"
+                      title={assetsPackFolder || 'No asset pack linked yet'}
+                    >
+                      {assetsPackFolder || 'Not linked — LUTs, Overlays, Stickers, SFX'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleLinkAssetPack}
+                        className="h-6 px-2 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
+                      >
+                        <FolderCog className="w-3 h-3 text-signal-500" /> {assetsPackFolder ? 'Change…' : 'Link…'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!assetsPackFolder}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          window.shutdacut?.openEffectsPackFolder?.(assetsPackFolder);
+                        }}
+                        className="h-6 px-2 rounded bg-carbon-900 hover:bg-carbon-750 disabled:opacity-40 border border-[var(--hairline-strong)] text-[10px] font-medium text-[#F1F3F5] flex items-center justify-center gap-1"
                       >
                         <ExternalLink className="w-3 h-3 text-[#9AA0AC]" /> Open Folder
                       </button>

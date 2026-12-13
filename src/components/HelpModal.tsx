@@ -657,10 +657,11 @@ export const HelpModal: React.FC = () => {
                     <FolderOpen className="w-3.5 h-3.5 text-signal-500" /> Workspace &amp; Effects Pack Folders
                   </div>
                   <p className="text-[11px] text-[#9AA0AC] leading-relaxed">
-                    Click the <strong>ShutDaCut</strong> logo menu (top-left) to set your Studio Workspace folder.
-                    Inside it, organize custom assets under <code>Effects/LUTs</code> (<code>.cube</code>),{' '}
-                    <code>Effects/Overlays</code>, <code>Effects/Stickers</code>, <code>Effects/Audio</code>, and{' '}
-                    <code>Effects/Fonts</code> (<code>.ttf/.otf</code>) — they appear instantly in the Effects tab.
+                    Click the <strong>ShutDaCut</strong> logo menu (top-left) to set your Studio Workspace or click{' '}
+                    <strong>Link Asset Pack…</strong> (or open the top-level <strong>Assets</strong> sidebar tab).
+                    Organize custom assets under <code>LUTs</code> (<code>.cube</code>),{' '}
+                    <code>Overlays</code>, <code>Stickers</code>, <code>Audio</code>, and{' '}
+                    <code>Fonts</code> (<code>.ttf/.otf</code>) — they appear instantly in the Assets tab.
                   </p>
                 </div>
 

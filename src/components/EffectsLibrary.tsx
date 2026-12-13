@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ExternalLink,
   Film,
   FolderOpen,
   Layers,
@@ -206,7 +207,7 @@ function SplitThumb({ id }: { id: SplitScreenPresetId }) {
   );
 }
 
-export const EffectsLibrary: React.FC = () => {
+export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode = 'effects' }) => {
   const {
     assets,
     clips,
@@ -221,7 +222,9 @@ export const EffectsLibrary: React.FC = () => {
     pushToast,
   } = useEditorStore();
 
-  const [section, setSection] = useState<'luts' | 'fx' | 'transitions' | 'split' | 'pack'>('luts');
+  const [section, setSection] = useState<'luts' | 'fx' | 'transitions' | 'split'>('luts');
+  const activeSection: 'luts' | 'fx' | 'transitions' | 'split' | 'pack' =
+    mode === 'assets' ? 'pack' : section;
   const [builtinLutCat, setBuiltinLutCat] = useState<'all' | BuiltinLutCategory>('all');
   const [builtinLutSearch, setBuiltinLutSearch] = useState('');
   const [packScan, setPackScan] = useState<LocalEffectsScanResult | null>(null);
@@ -318,7 +321,7 @@ export const EffectsLibrary: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!window.shutdacut) return;
+    if (mode !== 'assets' || !window.shutdacut) return;
     setScanning(true);
     window.shutdacut
       .scanEffectsPack()
@@ -327,11 +330,11 @@ export const EffectsLibrary: React.FC = () => {
       })
       .catch(() => {})
       .finally(() => setScanning(false));
-  }, []);
+  }, [mode]);
 
   const handleChooseFolder = async () => {
     if (!window.shutdacut) {
-      pushToast('Run inside ShutDaCut desktop app to link local effect folders.', 'info');
+      pushToast('Run inside ShutDaCut desktop app to link local asset packs.', 'info');
       return;
     }
     setScanning(true);
@@ -341,8 +344,9 @@ export const EffectsLibrary: React.FC = () => {
         setPackScan(res);
         setSelectedGroup('all');
         setVisibleLimit(48);
+        window.dispatchEvent(new CustomEvent('shutdacut:assets-pack-updated', { detail: res }));
         pushToast(
-          `Linked local pack (${res.counts.lut} LUTs, ${res.counts.overlay} overlays, ${res.counts.sticker} stickers, ${res.counts.audio} audio)`,
+          `Linked asset pack (${res.counts.lut} LUTs, ${res.counts.overlay} overlays, ${res.counts.sticker} stickers, ${res.counts.audio} audio)`,
           'success'
         );
       } else if (res.error && res.error !== 'Cancelled') {
@@ -363,10 +367,43 @@ export const EffectsLibrary: React.FC = () => {
       setPackScan(res);
       setSelectedGroup('all');
       setVisibleLimit(48);
+      window.dispatchEvent(new CustomEvent('shutdacut:assets-pack-updated', { detail: res }));
+      if (res.ok) {
+        pushToast(
+          `Rescanned asset pack (${res.items.length} items)`,
+          'success'
+        );
+      }
     } finally {
       setScanning(false);
     }
   };
+
+  const handleOpenPackFolder = () => {
+    if (!window.shutdacut?.openEffectsPackFolder) return;
+    void window.shutdacut.openEffectsPackFolder(packScan?.folderPath);
+  };
+
+  useEffect(() => {
+    if (mode !== 'assets') return;
+    const onPackUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<LocalEffectsScanResult | undefined>).detail;
+      if (detail) {
+        setPackScan(detail);
+        setSelectedGroup('all');
+        setVisibleLimit(48);
+      }
+    };
+    const onPackRescan = () => {
+      void handleRescan();
+    };
+    window.addEventListener('shutdacut:assets-pack-updated', onPackUpdated);
+    window.addEventListener('shutdacut:assets-pack-rescan', onPackRescan);
+    return () => {
+      window.removeEventListener('shutdacut:assets-pack-updated', onPackUpdated);
+      window.removeEventListener('shutdacut:assets-pack-rescan', onPackRescan);
+    };
+  }, [mode, packScan?.folderPath]);
 
   const availableGroups = useMemo(() => {
     if (!packScan?.items) return [];
@@ -448,41 +485,42 @@ export const EffectsLibrary: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-      {/* Sub-tabs: LUTs | FX | Trans | Split | Pack */}
-      <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
-        <div className="grid grid-cols-5 gap-1">
-          {(
-            [
-              { id: 'luts', label: 'LUTs', icon: Palette },
-              { id: 'fx', label: 'FX', icon: Zap },
-              { id: 'transitions', label: 'Trans', icon: Wand2 },
-              { id: 'split', label: 'Split', icon: LayoutGrid },
-              { id: 'pack', label: 'Pack', icon: Sparkles },
-            ] as const
-          ).map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                clearHoverPreview();
-                stopAudition();
-                setSection(id);
-              }}
-              className={`h-6 px-1 rounded text-[9.5px] font-medium flex items-center justify-center gap-0.5 border transition-colors min-w-0 ${
-                section === id
-                  ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
-                  : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
-              }`}
-            >
-              <Icon className="w-2.5 h-2.5 shrink-0" />
-              <span className="truncate">{label}</span>
-            </button>
-          ))}
+      {/* Sub-tabs (Effects mode only): LUTs | FX | Trans | Split */}
+      {mode === 'effects' && (
+        <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
+          <div className="grid grid-cols-4 gap-1">
+            {(
+              [
+                { id: 'luts', label: 'LUTs', icon: Palette },
+                { id: 'fx', label: 'FX', icon: Zap },
+                { id: 'transitions', label: 'Trans', icon: Wand2 },
+                { id: 'split', label: 'Split', icon: LayoutGrid },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  clearHoverPreview();
+                  stopAudition();
+                  setSection(id);
+                }}
+                className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors min-w-0 ${
+                  section === id
+                    ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
+                    : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* BUILT-IN ORIGINAL STUDIO 3D LUTs (Zero Downloads Needed · 1:1 GPU & FFmpeg Parity) */}
-      {section === 'luts' && (
+      {activeSection === 'luts' && (
         <>
           <div className="p-2.5 space-y-2 border-b border-[var(--hairline)] shrink-0">
             <div className="relative">
@@ -590,7 +628,7 @@ export const EffectsLibrary: React.FC = () => {
       )}
 
       {/* BUILT-IN VIDEO FX SHADERS & ADJUSTMENT LAYERS (Zero Downloads Needed!) */}
-      {section === 'fx' && (
+      {activeSection === 'fx' && (
         <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-3">
           {/* 1-Click Adjustment Layer Card */}
           <button
@@ -675,7 +713,7 @@ export const EffectsLibrary: React.FC = () => {
       )}
 
       {/* BUILT-IN TRANSITIONS & TRUE A→B DISSOLVES */}
-      {section === 'transitions' && (
+      {activeSection === 'transitions' && (
         <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-3">
           <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
             True <strong>A→B cross-dissolves</strong> across adjacent cuts (live 60fps + 1:1 FFmpeg export + audio crossfade). Press <code className="text-[#F1F3F5]">Shift+D</code> for quick Cross Dissolve.
@@ -793,7 +831,7 @@ export const EffectsLibrary: React.FC = () => {
       )}
 
       {/* BUILT-IN SPLIT-SCREEN LAYOUTS */}
-      {section === 'split' && (
+      {activeSection === 'split' && (
         <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-2.5">
           <p className="text-[10px] text-[#9AA0AC] leading-relaxed">
             Stack 2–4 clips on V1/V2 (or multi-select clips) and click a layout to snap them into split-screen or PiP.
@@ -815,8 +853,8 @@ export const EffectsLibrary: React.FC = () => {
         </div>
       )}
 
-      {/* LOCAL EFFECTS PACK BROWSER (.CUBE LUTs, Overlays, .WEBM Stickers, SFX/Audio) */}
-      {section === 'pack' && (
+      {/* LOCAL ASSETS PACK BROWSER (.CUBE LUTs, Overlays, .WEBM Stickers, SFX/Audio) */}
+      {activeSection === 'pack' && (
         <>
           <div className="p-2.5 space-y-2 border-b border-[var(--hairline)] shrink-0">
             <div className="flex items-center gap-1">
@@ -825,7 +863,7 @@ export const EffectsLibrary: React.FC = () => {
                 onClick={handleChooseFolder}
                 disabled={scanning}
                 className="flex-1 min-w-0 h-7 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-[var(--hairline-strong)] text-[10px] font-semibold text-[#F1F3F5] flex items-center justify-center gap-1.5 transition-colors"
-                title={packScan?.folderPath || 'Link any local folder with .cube LUTs, .mp4 overlays, .webm stickers, or .mp3 SFX'}
+                title={packScan?.folderPath ? `${packScan.folderPath} — click to change folder` : 'Link any local folder with .cube LUTs, .mp4 overlays, .webm stickers, or .mp3 SFX'}
               >
                 {scanning ? (
                   <Loader2 className="w-3 h-3 animate-spin text-signal-500 shrink-0" />
@@ -834,22 +872,32 @@ export const EffectsLibrary: React.FC = () => {
                 )}
                 <span className="truncate">
                   {packScan?.ok
-                    ? `${packScan.folderPath.split(/[\\/]/).filter(Boolean).pop() || 'Local Pack'}${
+                    ? `${packScan.folderPath.split(/[\\/]/).filter(Boolean).pop() || 'Asset Pack'}${
                         packScan.fonts && packScan.fonts.length > 0 ? ` · ${packScan.fonts.length} fonts` : ''
                       }`
-                    : 'Link Local Effects Folder'}
+                    : 'Link Asset Pack Folder…'}
                 </span>
               </button>
               {packScan?.ok && (
-                <button
-                  type="button"
-                  onClick={handleRescan}
-                  disabled={scanning}
-                  className="h-7 w-7 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] flex items-center justify-center text-[#9AA0AC] hover:text-[#F1F3F5] shrink-0"
-                  title="Rescan linked effects folder"
-                >
-                  <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleOpenPackFolder}
+                    className="h-7 w-7 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] flex items-center justify-center text-[#9AA0AC] hover:text-[#F1F3F5] shrink-0"
+                    title="Open asset pack folder in Explorer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRescan}
+                    disabled={scanning}
+                    className="h-7 w-7 rounded bg-carbon-900 hover:bg-carbon-800 border border-[var(--hairline)] flex items-center justify-center text-[#9AA0AC] hover:text-[#F1F3F5] shrink-0"
+                    title="Rescan linked asset pack folder"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${scanning ? 'animate-spin' : ''}`} />
+                  </button>
+                </>
               )}
             </div>
 
@@ -964,7 +1012,7 @@ export const EffectsLibrary: React.FC = () => {
 
           <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5">
             {!packScan?.ok ? (
-              <div className="h-full min-h-[180px] rounded-md border border-dashed border-[var(--hairline-strong)] p-4 flex flex-col items-center justify-center text-center gap-2">
+              <div className="h-full min-h-[180px] rounded-md border border-dashed border-[var(--hairline-strong)] p-4 flex flex-col items-center justify-center text-center gap-2.5">
                 <Sparkles className="w-5 h-5 text-signal-500" />
                 <div className="text-[11px] font-semibold text-[#F1F3F5]">
                   Link Any Local Asset Pack
@@ -974,6 +1022,15 @@ export const EffectsLibrary: React.FC = () => {
                   <strong>.MP4</strong> light leaks/bokeh overlays, alpha <strong>.WEBM</strong>{' '}
                   stickers, or <strong>.MP3</strong> SFX/music. Nothing is copied or uploaded.
                 </p>
+                <button
+                  type="button"
+                  onClick={handleChooseFolder}
+                  disabled={scanning}
+                  className="h-7 px-3 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-[10.5px] font-bold flex items-center gap-1.5 transition-colors"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Link Asset Pack Folder…</span>
+                </button>
               </div>
             ) : filteredItems.length === 0 ? (
               <div className="py-10 text-center text-[11px] text-[#636976]">
