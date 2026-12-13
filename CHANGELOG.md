@@ -2,8 +2,12 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
-## Unreleased — 0.8.9-dev.0
+## 0.8.9 — Built-in Studio LUTs, GPU Shader FX, Transitions & Motion Titles
 
+- **Built-in Studio 3D LUTs (`Effects → LUTs`):** Added 24 clean-room mathematically synthesized 3D `.cube` LUTs across 6 categories (`Cinema`, `35mm Film`, `Mood`, `Portrait`, `Vivid`, `B&W`) with live WebGL2 `TEXTURE_3D` preview and 1:1 Native D3D11 GPU & FFmpeg export parity.
+- **Built-in Video FX Shaders (5 → 11):** Added clean-room **Pixel Mosaic**, **Tilt-Shift Bokeh**, **Vintage 8mm**, and **Optical Light Leak** shaders across live preview, Native C++ D3D11 HLSL `ps_5_0`, FFmpeg fallback, and MCP, plus exposed **Impact Shake** and **Whip Entry Blur** cards in `Effects → FX`.
+- **Built-in Shader Transitions (12 → 18):** Added **Whip Pan Left/Right**, **Cross-Zoom Warp**, **RGB Glitch Cut**, **Optical Film Burn**, and **Split Shutter** with full 3-pipeline and MCP parity.
+- **Procedural Motion Titles (100 → 112):** Added 6 new vector motion title engines (`Kinetic Wipe Block`, `Split Shutter Opener`, `Geometric Frame Draw`, `Callout Spec Badge`, `Specular Light Sweep`, `Multi-Stripe Lower Third`) with 12 new studio presets.
 - New original material uses the [ShutDaCut Source-Available License](LICENSE). Video editing stays free, including monetized channels and client work. Commercial redistribution of the covered software and paid hosted editing require permission.
 - Added [attribution](NOTICE), [branding guidance](TRADEMARKS.md) and third-party notices for desktop packages.
 - [v0.8.8 and earlier](https://github.com/theshubzworld/ShutDaCut/tree/v0.8.8) keep their [Apache 2.0 permissions](LICENSES/Apache-2.0.txt).
