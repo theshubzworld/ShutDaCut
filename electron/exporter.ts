@@ -4145,9 +4145,11 @@ export async function runProjectExport(
     } else {
       try {
         outputPath = publishDirect(intermediatePath, outputPath, config.uniqueOutput);
-      } catch {
+      } catch (pubErr) {
         keepStaging = true;
-        throw new Error(`Cannot write the destination. Rendered MP4 kept at ${intermediatePath}`);
+        const code = (pubErr as NodeJS.ErrnoException)?.code;
+        const detail = code ? ` (${code})` : '';
+        throw new Error(`Cannot write the destination${detail}. Rendered MP4 kept at ${intermediatePath}`);
       }
     }
 

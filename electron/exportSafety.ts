@@ -48,10 +48,66 @@ export function checkExportInputs(project: ProjectPayload, config: ExportConfig)
   if (!(start < Math.min(last, end))) return 'Empty export range. Clear In/Out or select a range inside the timeline.';
 }
 
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EMFILE']);
+
+function sleepSyncMs(ms: number) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback
+    }
+  }
+}
+
+function moveFileResilient(src: string, dest: string) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const delays = [80, 120, 180, 250, 350, 500, 700, 1000];
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException)?.code ?? '';
+      if (code === 'EXDEV') break;
+      if (!TRANSIENT_FS_CODES.has(code)) throw err;
+      if (attempt < delays.length) sleepSyncMs(delays[attempt]);
+    }
+  }
+
+  // On Windows, AV/Defender/Explorer thumbnailer can hold a read-only handle on `src`
+  // that blocks renameSync with EPERM/EBUSY even though copyFileSync succeeds cleanly.
+  const srcSize = fs.statSync(src).size;
+  for (let attempt = 0; attempt <= 4; attempt++) {
+    try {
+      fs.copyFileSync(src, dest);
+      if (fs.statSync(dest).size === srcSize) {
+        try {
+          fs.unlinkSync(src);
+        } catch {
+          // Staging directory cleanup handles leftovers if source is still scanned.
+        }
+        return;
+      }
+    } catch (copyErr) {
+      lastErr = copyErr;
+      const code = (copyErr as NodeJS.ErrnoException)?.code ?? '';
+      if (!TRANSIENT_FS_CODES.has(code) || attempt === 4) break;
+      sleepSyncMs(150 * (attempt + 1));
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
 // Batch exports reserve a new name at publication time, even when another render finishes first.
 export function publishDirect(master: string, file: string, unique = false) {
   if (!unique) {
-    fs.renameSync(master, file);
+    moveFileResilient(master, file);
     return file;
   }
   const stem = file.slice(0, -4);

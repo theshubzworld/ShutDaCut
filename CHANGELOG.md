@@ -2,6 +2,10 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.12 — Resilient Windows MP4 Publish (Fixes Transient File-Lock Errors at 97%)
+
+- **Windows File-Lock Resilient Export Publish (`exportSafety.ts`):** Added progressive backoff retries on `EPERM`/`EBUSY`/`EACCES` plus a verified `copyFileSync` fallback when Windows Defender, Explorer thumbnailer, or Search Indexer holds a brief read handle on a freshly muxed MP4 right at `97%`, eliminating false `"Cannot write the destination"` failures. Also includes exact OS error codes in diagnostics if a destination is genuinely unwritable.
+
 ## 0.8.11 — 3x Faster Pipelined Hardware GPU Export (Restored & Beat v0.8.2 Speed)
 
 - **Pipelined GPU-to-NVENC Frame Sync (`shutdacut-gpu-render.exe`):** Replaced the single blocking per-frame `D3D11_QUERY_EVENT` wait (introduced in v0.8.3) with per-ring-slot event queries and a 4-frame pipelined NVENC submission queue, plus `timeBeginPeriod(1)` and normal process priority. Keeps 100% deterministic GPU-before-NVENC synchronization while eliminating per-frame GPU pipeline drains and 15.6 ms timer stalls.
