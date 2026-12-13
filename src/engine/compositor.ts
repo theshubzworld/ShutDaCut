@@ -213,18 +213,87 @@ function applyCreativeVideoFxToCanvas(
   const vhsRetro = Math.max(0, Math.min(1, videoFx.vhsRetro || 0));
   const filmGrain = Math.max(0, Math.min(1, videoFx.filmGrain || 0));
   const cinemaBars = Math.max(0, Math.min(1, videoFx.cinemaBars || 0));
-  if (dreamGlow <= 0.01 && rgbSplit <= 0.01 && vhsRetro <= 0.01 && filmGrain <= 0.01 && cinemaBars <= 0.01) {
+  const mosaic = Math.max(0, Math.min(1, videoFx.mosaic || 0));
+  const tiltShift = Math.max(0, Math.min(1, videoFx.tiltShift || 0));
+  const oldFilm = Math.max(0, Math.min(1, videoFx.oldFilm || 0));
+  const lightLeak = Math.max(0, Math.min(1, videoFx.lightLeak || 0));
+  if (
+    dreamGlow <= 0.01 &&
+    rgbSplit <= 0.01 &&
+    vhsRetro <= 0.01 &&
+    filmGrain <= 0.01 &&
+    cinemaBars <= 0.01 &&
+    mosaic <= 0.01 &&
+    tiltShift <= 0.01 &&
+    oldFilm <= 0.01 &&
+    lightLeak <= 0.01
+  ) {
     return;
   }
 
-  // Snapshot current frame once if glow / RGB split / VHS chromatic drift needs it
+  // Snapshot current frame once if any spatial pass needs it
   let snap: HTMLCanvasElement | null = null;
-  if (dreamGlow > 0.01 || rgbSplit > 0.01 || vhsRetro > 0.01) {
+  if (mosaic > 0.01 || tiltShift > 0.01 || dreamGlow > 0.01 || rgbSplit > 0.01 || vhsRetro > 0.01) {
     snap = ensureScratchCanvas('fx', width, height);
     const sctx = snap?.getContext('2d');
     if (snap && sctx) {
       sctx.clearRect(0, 0, width, height);
       sctx.drawImage(ctx.canvas, 0, 0, width, height);
+    }
+  }
+
+  // 0a. Pixel Mosaic (clean-room spatial block quantization)
+  if (mosaic > 0.01 && snap) {
+    const blockPx = Math.max(4, Math.round((4 + mosaic * 42) * (width / 1080)));
+    const smallW = Math.max(8, Math.round(width / blockPx));
+    const smallH = Math.max(8, Math.round(height / blockPx));
+    const tiny = ensureScratchCanvas('fx-mosaic', smallW, smallH);
+    const tctx = tiny?.getContext('2d');
+    if (tiny && tctx) {
+      tctx.imageSmoothingEnabled = true;
+      tctx.clearRect(0, 0, smallW, smallH);
+      tctx.drawImage(snap, 0, 0, width, height, 0, 0, smallW, smallH);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.globalAlpha = Math.min(1, alphaMul);
+      ctx.drawImage(tiny, 0, 0, smallW, smallH, 0, 0, width, height);
+      ctx.restore();
+      // Refresh snapshot if downstream passes run after mosaic
+      const sctx = snap.getContext('2d');
+      if (sctx) {
+        sctx.clearRect(0, 0, width, height);
+        sctx.drawImage(ctx.canvas, 0, 0, width, height);
+      }
+    }
+  }
+
+  // 0b. Tilt-Shift Selective Bokeh (sharp central focus plane, soft top/bottom blur)
+  if (tiltShift > 0.01 && snap) {
+    const blurCanvas = ensureScratchCanvas('fx-tilt', width, height);
+    const bctx = blurCanvas?.getContext('2d');
+    if (blurCanvas && bctx) {
+      const blurPx = Math.max(4, Math.round((6 + tiltShift * 18) * (width / 1080)));
+      bctx.clearRect(0, 0, width, height);
+      bctx.filter = `blur(${blurPx}px)`;
+      bctx.drawImage(snap, 0, 0, width, height);
+      bctx.filter = 'none';
+      // Punch out crisp focus band across vertical center using destination-in mask
+      bctx.globalCompositeOperation = 'destination-in';
+      const maskGrad = bctx.createLinearGradient(0, 0, 0, height);
+      maskGrad.addColorStop(0.0, 'rgba(0,0,0,1)');
+      maskGrad.addColorStop(0.24, 'rgba(0,0,0,0.85)');
+      maskGrad.addColorStop(0.42, 'rgba(0,0,0,0)');
+      maskGrad.addColorStop(0.58, 'rgba(0,0,0,0)');
+      maskGrad.addColorStop(0.76, 'rgba(0,0,0,0.85)');
+      maskGrad.addColorStop(1.0, 'rgba(0,0,0,1)');
+      bctx.fillStyle = maskGrad;
+      bctx.fillRect(0, 0, width, height);
+      bctx.globalCompositeOperation = 'source-over';
+
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (0.35 + tiltShift * 0.65) * alphaMul);
+      ctx.drawImage(blurCanvas, 0, 0, width, height);
+      ctx.restore();
     }
   }
 
@@ -296,6 +365,78 @@ function applyCreativeVideoFxToCanvas(
         ctx.restore();
       }
     }
+  }
+
+  // 4b. Vintage 8mm / Old Film (sepia archival wash + vertical hair scratches + gate flicker + vignette)
+  if (oldFilm > 0.01) {
+    const fTick = Math.floor(nowMs / 42);
+    const flicker = 0.04 * oldFilm * Math.sin(fTick * 1.9 + Math.cos(fTick * 0.7) * 2.1);
+    ctx.save();
+    // Warm archival sepia tint
+    ctx.globalCompositeOperation = 'color';
+    ctx.globalAlpha = Math.min(0.82, oldFilm * 0.72 * alphaMul);
+    ctx.fillStyle = '#9C7A4C';
+    ctx.fillRect(0, 0, width, height);
+    // Subtle exposure gate flicker
+    if (Math.abs(flicker) > 0.002) {
+      ctx.globalCompositeOperation = flicker > 0 ? 'screen' : 'multiply';
+      ctx.globalAlpha = Math.abs(flicker) * alphaMul;
+      ctx.fillStyle = flicker > 0 ? '#FFE8C8' : '#2A2018';
+      ctx.fillRect(0, 0, width, height);
+    }
+    // Animated vertical film scratches (2-3 fine procedural strands)
+    ctx.globalCompositeOperation = 'screen';
+    ctx.strokeStyle = 'rgba(245, 232, 200, 0.55)';
+    ctx.lineWidth = Math.max(1, width / 960);
+    const scratchCount = oldFilm > 0.5 ? 3 : 2;
+    for (let s = 0; s < scratchCount; s++) {
+      const seed = Math.sin((fTick + s * 19) * 12.9898) * 43758.5453;
+      const frac = seed - Math.floor(seed);
+      const sx = frac * width;
+      ctx.globalAlpha = (0.14 + (frac * 0.22)) * oldFilm * alphaMul;
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx + Math.sin(fTick + s) * 3, height);
+      ctx.stroke();
+    }
+    // Soft archival projector vignette
+    ctx.globalCompositeOperation = 'source-over';
+    const rOut = Math.max(width, height) * 0.72;
+    const vg = ctx.createRadialGradient(width * 0.5, height * 0.5, rOut * 0.3, width * 0.5, height * 0.5, rOut);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, `rgba(12,8,4,${Math.min(0.78, oldFilm * 0.65 * alphaMul).toFixed(3)})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+  }
+
+  // 4c. Procedural Optical Anamorphic Light Leak (warm sweeping amber/coral edge bloom)
+  if (lightLeak > 0.01) {
+    const tSec = nowMs / 1000;
+    const lx1 = width * (0.08 + 0.14 * Math.sin(tSec * 1.15));
+    const ly1 = height * (0.28 + 0.22 * Math.cos(tSec * 0.85));
+    const lx2 = width * (0.92 - 0.12 * Math.cos(tSec * 0.92));
+    const ly2 = height * (0.68 + 0.18 * Math.sin(tSec * 1.05));
+    const pulse = 0.78 + 0.22 * Math.sin(tSec * 2.4);
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    const r1 = Math.max(width, height) * 0.62;
+    const g1 = ctx.createRadialGradient(lx1, ly1, r1 * 0.04, lx1, ly1, r1);
+    g1.addColorStop(0, `rgba(255, 224, 150, ${(0.72 * lightLeak * pulse * alphaMul).toFixed(3)})`);
+    g1.addColorStop(0.38, `rgba(249, 115, 22, ${(0.44 * lightLeak * pulse * alphaMul).toFixed(3)})`);
+    g1.addColorStop(0.75, `rgba(220, 38, 38, ${(0.16 * lightLeak * pulse * alphaMul).toFixed(3)})`);
+    g1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g1;
+    ctx.fillRect(0, 0, width, height);
+
+    const r2 = Math.max(width, height) * 0.48;
+    const g2 = ctx.createRadialGradient(lx2, ly2, r2 * 0.03, lx2, ly2, r2);
+    g2.addColorStop(0, `rgba(255, 198, 120, ${(0.48 * lightLeak * alphaMul).toFixed(3)})`);
+    g2.addColorStop(0.5, `rgba(236, 72, 153, ${(0.22 * lightLeak * alphaMul).toFixed(3)})`);
+    g2.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g2;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
   }
 
   // 5. Cinema 2.39:1 Letterbox Bars
@@ -626,9 +767,13 @@ function drawVisualClip(
   let trCompositeOverride: GlobalCompositeOperation | null = null;
   let postWashWhiteAlpha = 0;
   let postFilmGlowAlpha = 0;
+  let postLightBurnAlpha = 0;
+  let trBlurPx = 0;
+  let trGlitchAmt = 0;
 
   if (inOutgoingTail && outgoingTail) {
     const u = Math.max(0, Math.min(1, (timeMs - clipEndMs) / Math.max(1, outgoingTail.durationMs)));
+    const ease = u * u * (3 - 2 * u);
     if (outgoingTail.type === 'dip_black') {
       if (u >= 0.5) return null; // Second half belongs to incoming clip rising from black
       const p = u * 2;
@@ -637,11 +782,26 @@ function drawVisualClip(
       if (u >= 0.5) return null; // Second half belongs to incoming clip emerging from white
       const p = u * 2;
       postWashWhiteAlpha = p * p * (3 - 2 * p);
+    } else if (outgoingTail.type === 'light_burn') {
+      if (u >= 0.55) return null;
+      postLightBurnAlpha = Math.sin(Math.min(1, u / 0.55) * Math.PI * 0.5) * 0.92;
     } else if (outgoingTail.type === 'additive_dissolve') {
-      const s = u * u * (3 - 2 * u);
-      trAlpha = Math.max(0, 1 - s * 1.12);
+      trAlpha = Math.max(0, 1 - ease * 1.12);
+    } else if (outgoingTail.type === 'whip_left') {
+      trOffsetX = -canvasW * ease;
+      trBlurPx = Math.sin(u * Math.PI) * 18;
+    } else if (outgoingTail.type === 'whip_right') {
+      trOffsetX = canvasW * ease;
+      trBlurPx = Math.sin(u * Math.PI) * 18;
+    } else if (outgoingTail.type === 'cross_zoom') {
+      trScaleMul = 1 + 0.36 * ease;
+      trBlurPx = Math.sin(u * Math.PI) * 16;
+      trAlpha = Math.max(0, 1 - ease * 0.95);
+    } else if (outgoingTail.type === 'glitch_cut') {
+      trGlitchAmt = Math.sin(u * Math.PI);
+      if (u >= 0.52) return null;
     }
-    // For dissolve / film_dissolve / wipe / slide / zoomin / circleopen, outgoing clip stays full underneath!
+    // For dissolve / film_dissolve / wipe / slide / zoomin / circleopen / split_open, outgoing clip stays full underneath!
   } else if (tr && tr.type !== 'none' && tr.durationMs > 30) {
     const effDur = Math.max(40, Math.min(clip.durationMs * 0.85, tr.durationMs));
     const localMs = Math.max(0, timeMs - clip.timelineStartMs);
@@ -676,13 +836,32 @@ function drawVisualClip(
         } else {
           postWashWhiteAlpha = 1 - trProgress;
         }
+      } else if (tr.type === 'light_burn') {
+        if (hasAdjacentPrev && u < 0.45) return null;
+        const p = hasAdjacentPrev ? (u - 0.45) / 0.55 : u;
+        trAlpha = Math.min(1, p * 1.6);
+        postLightBurnAlpha = Math.cos(Math.min(1, p) * Math.PI * 0.5) * 0.92;
       } else if (tr.type === 'slideleft') {
         trOffsetX = canvasW * (1 - trProgress);
       } else if (tr.type === 'slideright') {
         trOffsetX = -canvasW * (1 - trProgress);
+      } else if (tr.type === 'whip_left') {
+        trOffsetX = canvasW * (1 - trProgress);
+        trBlurPx = Math.sin(u * Math.PI) * 18;
+      } else if (tr.type === 'whip_right') {
+        trOffsetX = -canvasW * (1 - trProgress);
+        trBlurPx = Math.sin(u * Math.PI) * 18;
       } else if (tr.type === 'zoomin') {
         trScaleMul = 0.68 + 0.32 * trProgress;
         trAlpha = Math.min(1, trProgress * 1.3);
+      } else if (tr.type === 'cross_zoom') {
+        trScaleMul = 0.74 + 0.26 * trProgress;
+        trBlurPx = Math.sin(u * Math.PI) * 16;
+        trAlpha = Math.min(1, trProgress * 1.25);
+      } else if (tr.type === 'glitch_cut') {
+        if (hasAdjacentPrev && u < 0.48) return null;
+        trGlitchAmt = Math.sin(u * Math.PI);
+        trOffsetX = Math.sin(u * 48) * canvasW * 0.032 * trGlitchAmt;
       }
     }
   }
@@ -771,11 +950,16 @@ function drawVisualClip(
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(1, maxR * trProgress), 0, Math.PI * 2);
       ctx.clip();
+    } else if (tr.type === 'split_open') {
+      const halfH = (clipH * 0.5) * trProgress;
+      ctx.beginPath();
+      ctx.rect(-clipW / 2, -halfH, clipW, halfH * 2);
+      ctx.clip();
     }
   }
 
   const baseColorFilter = rawBeforeMode ? 'none' : cssFilterForColor(clip.color);
-  const totalBlurPx = Math.max(anim.blurPx, whipBlurPx);
+  const totalBlurPx = Math.max(anim.blurPx, whipBlurPx, trBlurPx);
   const animBlurFilter = totalBlurPx > 0.4 ? `blur(${totalBlurPx.toFixed(1)}px)` : '';
   ctx.filter =
     animBlurFilter && baseColorFilter !== 'none'
@@ -914,11 +1098,29 @@ function drawVisualClip(
     }
   }
 
-  // Dip-to-White & Film Dissolve optical mid-blend washes
+  // Dip-to-White, Film Dissolve, Optical Light Burn & RGB Glitch Cut mid-blend washes
   if (postFilmGlowAlpha > 0.005) {
     ctx.globalCompositeOperation = 'screen';
     ctx.fillStyle = `rgba(255, 246, 232, ${postFilmGlowAlpha.toFixed(3)})`;
     ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  if (postLightBurnAlpha > 0.005) {
+    ctx.globalCompositeOperation = 'screen';
+    const bg = ctx.createRadialGradient(0, 0, Math.min(clipW, clipH) * 0.06, 0, 0, Math.max(clipW, clipH) * 0.72);
+    bg.addColorStop(0, `rgba(255, 244, 200, ${Math.min(1, postLightBurnAlpha * 1.05).toFixed(3)})`);
+    bg.addColorStop(0.45, `rgba(249, 132, 34, ${(postLightBurnAlpha * 0.82).toFixed(3)})`);
+    bg.addColorStop(1, `rgba(185, 28, 28, ${(postLightBurnAlpha * 0.42).toFixed(3)})`);
+    ctx.fillStyle = bg;
+    ctx.fillRect(-clipW / 2, -clipH / 2, clipW, clipH);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  if (trGlitchAmt > 0.05) {
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = `rgba(244, 63, 94, ${(trGlitchAmt * 0.24).toFixed(3)})`;
+    ctx.fillRect(-clipW / 2, -clipH * 0.35, clipW, clipH * 0.16);
+    ctx.fillStyle = `rgba(56, 189, 248, ${(trGlitchAmt * 0.26).toFixed(3)})`;
+    ctx.fillRect(-clipW / 2, clipH * 0.12, clipW, clipH * 0.14);
     ctx.globalCompositeOperation = 'source-over';
   }
   if (postWashWhiteAlpha > 0.005) {

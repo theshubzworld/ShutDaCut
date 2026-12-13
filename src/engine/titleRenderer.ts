@@ -3075,6 +3075,386 @@ export function drawTitleClip(
       ctx.fill();
       break;
     }
+
+    case 'kinetic_reveal_box': {
+      // Solid color wipe block sweeps across text bounding box then retracts to unmask headline & subtitle
+      const mTrack = trackingEm * mainFontSize;
+      ctx.font = getFontString(st.bold ? 900 : 700, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.2 * subFontSize) : 0;
+      const padX = mainFontSize * 0.42;
+      const blockW = Math.max(mainW, subW) + padX * 2;
+      const blockH = mainFontSize * 1.48;
+      const fitS = applyAutoFitScale(ctx, blockW, canvasW * 0.9);
+      boxW = blockW * fitS;
+      boxH = (blockH + (subRendered ? subFontSize * 2.2 : 0)) * fitS;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const p = clamp01(phase.inP);
+      // 0..0.48: wipe block expands left->right covering text; 0.48..1.0: text revealed, block retracts left->right
+      const textVisible = p >= 0.45;
+      const blockLeft = p < 0.48 ? -blockW / 2 : -blockW / 2 + blockW * easeOutExpo((p - 0.48) / 0.52);
+      const blockRight = p < 0.48 ? -blockW / 2 + blockW * easeOutExpo(p / 0.48) : blockW / 2;
+
+      if (textVisible) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(-blockW / 2, -blockH / 2 - 8, Math.max(0, blockLeft - -blockW / 2), blockH + 16);
+        ctx.clip();
+        ctx.font = getFontString(st.bold ? 900 : 700, mainFontSize, st.fontFamily);
+        ctx.fillStyle = primaryCol;
+        ctx.shadowColor = 'rgba(0,0,0,0.5)';
+        ctx.shadowBlur = 14;
+        drawTrackedText(ctx, mainText, 0, 0, mTrack, 'center');
+        ctx.restore();
+      }
+      if (blockRight - blockLeft > 1.5) {
+        ctx.fillStyle = accentCol;
+        ctx.fillRect(blockLeft, -blockH / 2, blockRight - blockLeft, blockH);
+      }
+
+      if (subRendered) {
+        const subP = easeOutCubic(clamp01((p - 0.52) / 0.48));
+        ctx.save();
+        ctx.globalAlpha *= subP;
+        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.fillStyle = hexToRgba(primaryCol, 0.88);
+        drawTrackedText(ctx, subRendered, 0, blockH * 0.5 + subFontSize * 1.15 - (1 - subP) * 14, 0.2 * subFontSize, 'center');
+        ctx.restore();
+      }
+      break;
+    }
+
+    case 'split_shutter_opener': {
+      // Glowing horizontal center rule expands, then headline rises & subtitle drops out of twin precision clip masks
+      const mTrack = trackingEm * mainFontSize;
+      ctx.font = getFontString(st.bold ? 800 : 600, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.24 * subFontSize) : 0;
+      const ruleMaxW = Math.max(mainW, subW, mainFontSize * 5) + mainFontSize * 1.1;
+      const fitS = applyAutoFitScale(ctx, ruleMaxW, canvasW * 0.9);
+      boxW = ruleMaxW * fitS;
+      boxH = mainFontSize * 3.0 * fitS;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const ruleP = easeOutExpo(clamp01(phase.inP / 0.45));
+      const revealP = easeOutExpo(clamp01((phase.inP - 0.24) / 0.76));
+      const halfRule = (ruleMaxW * 0.5) * ruleP;
+      const ruleY = mainFontSize * 0.14;
+
+      // Top shutter mask: headline rises smoothly above the center divider
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(-ruleMaxW * 0.6, -mainFontSize * 2.1, ruleMaxW * 1.2, mainFontSize * 2.1 + ruleY - 4);
+      ctx.clip();
+      ctx.font = getFontString(st.bold ? 800 : 600, mainFontSize, st.fontFamily);
+      ctx.fillStyle = primaryCol;
+      ctx.shadowColor = 'rgba(0,0,0,0.48)';
+      ctx.shadowBlur = 14;
+      const mainY = ruleY - mainFontSize * 0.68 + (1 - revealP) * mainFontSize * 1.35;
+      drawTrackedText(ctx, mainText, 0, mainY, mTrack, 'center');
+      ctx.restore();
+
+      // Bottom shutter mask: subtitle drops smoothly below the center divider
+      if (subRendered) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(-ruleMaxW * 0.6, ruleY + 4, ruleMaxW * 1.2, subFontSize * 3.2);
+        ctx.clip();
+        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.fillStyle = accentCol;
+        const subY = ruleY + subFontSize * 1.15 - (1 - revealP) * subFontSize * 1.8;
+        drawTrackedText(ctx, subRendered, 0, subY, 0.24 * subFontSize, 'center');
+        ctx.restore();
+      }
+
+      // Glowing center laser hairline
+      ctx.save();
+      ctx.strokeStyle = accentCol;
+      ctx.lineWidth = Math.max(2, mainFontSize * 0.045);
+      ctx.shadowColor = accentCol;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(-halfRule, ruleY);
+      ctx.lineTo(halfRule, ruleY);
+      ctx.stroke();
+      ctx.restore();
+      break;
+    }
+
+    case 'geometric_frame_opener': {
+      // Animated continuous perimeter stroke draws around a centered title box from opposite corners
+      const mTrack = trackingEm * mainFontSize;
+      ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.24 * subFontSize) : 0;
+      const padX = mainFontSize * 0.9;
+      const padY = mainFontSize * 0.72;
+      const frameW = Math.max(mainW, subW, mainFontSize * 6) + padX * 2;
+      const frameH = mainFontSize * 1.45 + (subRendered ? subFontSize * 1.65 : 0) + padY * 2;
+      const fitS = applyAutoFitScale(ctx, frameW, canvasW * 0.9);
+      boxW = frameW * fitS;
+      boxH = frameH * fitS;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const drawP = easeOutExpo(clamp01(phase.inP / 0.72));
+      const textP = easeOutCubic(clamp01((phase.inP - 0.18) / 0.7));
+
+      // Subtle translucent dark glass interior
+      if (bgCol && bgCol !== 'transparent') {
+        ctx.save();
+        ctx.globalAlpha *= textP;
+        ctx.fillStyle = bgCol;
+        ctx.fillRect(-frameW / 2, -frameH / 2, frameW, frameH);
+        ctx.restore();
+      }
+
+      // Draw perimeter smoothly in two symmetric halves (top-left -> clockwise & bottom-right -> clockwise)
+      const halfPerim = frameW + frameH;
+      const seg = halfPerim * drawP;
+      const strokeW = Math.max(2.5, mainFontSize * 0.048);
+      ctx.save();
+      ctx.strokeStyle = accentCol;
+      ctx.lineWidth = strokeW;
+      ctx.lineCap = 'square';
+      // Top & Right half
+      ctx.beginPath();
+      ctx.moveTo(-frameW / 2, -frameH / 2);
+      const topLen = Math.min(frameW, seg);
+      ctx.lineTo(-frameW / 2 + topLen, -frameH / 2);
+      if (seg > frameW) {
+        ctx.lineTo(frameW / 2, -frameH / 2 + Math.min(frameH, seg - frameW));
+      }
+      // Bottom & Left half
+      ctx.moveTo(frameW / 2, frameH / 2);
+      const botLen = Math.min(frameW, seg);
+      ctx.lineTo(frameW / 2 - botLen, frameH / 2);
+      if (seg > frameW) {
+        ctx.lineTo(-frameW / 2, frameH / 2 - Math.min(frameH, seg - frameW));
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // Inner hero title + subtitle
+      ctx.save();
+      ctx.globalAlpha *= textP;
+      const s = 0.94 + 0.06 * textP;
+      ctx.scale(s, s);
+      ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
+      ctx.fillStyle = primaryCol;
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = 12;
+      drawTrackedText(ctx, mainText, 0, subRendered ? -subFontSize * 0.65 : 0, mTrack, 'center');
+      if (subRendered) {
+        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.fillStyle = accentCol;
+        drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.62, 0.24 * subFontSize, 'center');
+      }
+      ctx.restore();
+      break;
+    }
+
+    case 'callout_spec_pill': {
+      // Pulsing target dot + angled diagonal leader vector + dual-tone frosted spec pill
+      const mTrack = trackingEm * mainFontSize;
+      ctx.font = getFontString(800, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.14 * subFontSize) : 0;
+      const padX = mainFontSize * 0.58;
+      const cardW = Math.max(mainW, subW, mainFontSize * 5.2) + padX * 2;
+      const cardH = mainFontSize * 1.4 + (subRendered ? subFontSize * 1.45 : 0) + mainFontSize * 0.55;
+      const armX = mainFontSize * 1.5;
+      const armY = mainFontSize * 1.1;
+      const totalW = armX + cardW + mainFontSize * 0.8;
+      const fitS = applyAutoFitScale(ctx, totalW, canvasW * 0.9);
+      boxW = totalW * fitS;
+      boxH = (cardH + armY + mainFontSize) * fitS;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const dotP = easeOutBack(clamp01(phase.inP / 0.35));
+      const lineP = easeOutExpo(clamp01((phase.inP - 0.16) / 0.4));
+      const cardP = easeOutExpo(clamp01((phase.inP - 0.36) / 0.64));
+      const pulse = 0.5 + 0.5 * Math.sin(localMs * 0.008);
+
+      const ox = -totalW * 0.42;
+      const oy = armY * 0.55;
+      const elbowX = ox + armX * 0.55;
+      const elbowY = oy - armY;
+      const cardLeft = ox + armX;
+      const cardTop = elbowY - cardH * 0.5;
+
+      // Target pulse ring + solid core dot
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(accentCol, 0.35 + pulse * 0.45);
+      ctx.lineWidth = Math.max(2, mainFontSize * 0.06);
+      ctx.beginPath();
+      ctx.arc(ox, oy, mainFontSize * (0.24 + pulse * 0.18) * dotP, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = accentCol;
+      ctx.beginPath();
+      ctx.arc(ox, oy, mainFontSize * 0.14 * dotP, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Diagonal + horizontal leader vector
+      if (lineP > 0.01) {
+        ctx.save();
+        ctx.strokeStyle = accentCol;
+        ctx.lineWidth = Math.max(2, mainFontSize * 0.065);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        const leg1 = Math.min(1, lineP * 1.65);
+        ctx.lineTo(ox + (elbowX - ox) * leg1, oy + (elbowY - oy) * leg1);
+        if (lineP > 0.6) {
+          const leg2 = clamp01((lineP - 0.6) / 0.4);
+          ctx.lineTo(elbowX + (cardLeft - elbowX) * leg2, elbowY);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Frosted spec pill card
+      if (cardP > 0.01) {
+        ctx.save();
+        ctx.globalAlpha *= cardP;
+        ctx.translate((1 - cardP) * 18, 0);
+        ctx.fillStyle = bgCol && bgCol !== 'transparent' ? bgCol : 'rgba(12,14,20,0.88)';
+        roundRectPath(ctx, cardLeft, cardTop, cardW, cardH, mainFontSize * 0.24);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(accentCol, 0.65);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        // Left accent rail inside pill
+        ctx.fillStyle = accentCol;
+        roundRectPath(ctx, cardLeft + 6, cardTop + 8, Math.max(3, mainFontSize * 0.1), cardH - 16, 2);
+        ctx.fill();
+
+        ctx.font = getFontString(800, mainFontSize, st.fontFamily);
+        ctx.fillStyle = primaryCol;
+        drawTrackedText(ctx, mainText, cardLeft + padX, elbowY - (subRendered ? subFontSize * 0.48 : 0), mTrack, 'left');
+        if (subRendered) {
+          ctx.font = getFontString(600, subFontSize, st.fontFamily);
+          ctx.fillStyle = accentCol;
+          drawTrackedText(ctx, subRendered, cardLeft + padX, elbowY + mainFontSize * 0.56, 0.14 * subFontSize, 'left');
+        }
+        ctx.restore();
+      }
+      break;
+    }
+
+    case 'specular_light_sweep': {
+      // Luxury cinema typography with an animated diagonal light sheen sweeping across letterforms
+      const mTrack = (trackingEm + (1 - easeOutCubic(phase.inP)) * 0.12) * mainFontSize;
+      ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.26 * subFontSize) : 0;
+      const totalW = Math.max(mainW, subW) + mainFontSize * 0.8;
+      const fitS = applyAutoFitScale(ctx, totalW, canvasW * 0.92);
+      boxW = totalW * fitS;
+      boxH = mainFontSize * 2.5 * fitS;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const sweepPos = ((localMs % 2400) / 2400) * 1.8 - 0.4; // -0.4 .. 1.4
+      const gx0 = -totalW * 0.55 + totalW * 1.1 * sweepPos;
+      const sheenGrad = ctx.createLinearGradient(gx0 - mainFontSize * 2.4, -mainFontSize, gx0 + mainFontSize * 2.4, mainFontSize);
+      sheenGrad.addColorStop(0, hexToRgba(primaryCol, 0.82));
+      sheenGrad.addColorStop(0.42, primaryCol);
+      sheenGrad.addColorStop(0.5, '#FFFFFF');
+      sheenGrad.addColorStop(0.58, accentCol);
+      sheenGrad.addColorStop(1, hexToRgba(primaryCol, 0.82));
+
+      ctx.save();
+      ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
+      ctx.fillStyle = sheenGrad;
+      ctx.shadowColor = hexToRgba(accentCol, 0.45);
+      ctx.shadowBlur = 18;
+      drawTrackedText(ctx, mainText, 0, subRendered ? -subFontSize * 0.45 : 0, mTrack, 'center');
+      if (subRendered) {
+        const subP = easeOutCubic(clamp01((phase.inP - 0.25) / 0.75));
+        ctx.globalAlpha *= subP;
+        ctx.shadowBlur = 8;
+        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.fillStyle = accentCol;
+        drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.72, 0.26 * subFontSize, 'center');
+      }
+      ctx.restore();
+      break;
+    }
+
+    case 'broadcast_stripe_lt': {
+      // Triple staggered skewed accent ribbons wiping sequentially behind crisp two-tier lower-third typography
+      const mTrack = trackingEm * mainFontSize;
+      ctx.font = getFontString(900, mainFontSize, st.fontFamily);
+      const mainW = measureTrackedText(ctx, mainText, mTrack);
+      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.16 * subFontSize) : 0;
+      const padX = mainFontSize * 0.75;
+      const skew = mainFontSize * 0.34;
+      const stripeW = mainFontSize * 0.22;
+      const cardW = Math.max(mainW, subW, mainFontSize * 6.5) + padX * 2;
+      const cardH = mainFontSize * 1.45 + (subRendered ? subFontSize * 1.55 : 0) + mainFontSize * 0.45;
+      const totalW = stripeW * 4.2 + cardW + skew;
+      const fitS = applyAutoFitScale(ctx, totalW, canvasW * 0.9);
+      boxW = totalW * fitS;
+      boxH = cardH * fitS;
+      boxOffsetX = boxW / 2;
+
+      ctx.globalAlpha *= phase.visAlpha;
+      const drawSkewRect = (x: number, y: number, w: number, h: number) => {
+        ctx.beginPath();
+        ctx.moveTo(x + skew, y);
+        ctx.lineTo(x + w + skew, y);
+        ctx.lineTo(x + w, y + h);
+        ctx.lineTo(x, y + h);
+        ctx.closePath();
+        ctx.fill();
+      };
+
+      const topY = -cardH / 2;
+      // 3 staggered skewed leading accent ribbons
+      const stripeAlphas = [0.35, 0.65, 1.0];
+      for (let i = 0; i < 3; i++) {
+        const sp = easeOutExpo(clamp01((phase.inP - i * 0.08) / 0.45));
+        if (sp <= 0.01) continue;
+        ctx.save();
+        ctx.fillStyle = hexToRgba(accentCol, stripeAlphas[i]);
+        const sx = i * (stripeW * 1.25) - (1 - sp) * mainFontSize * 0.8;
+        drawSkewRect(sx, topY, stripeW, cardH * sp);
+        ctx.restore();
+      }
+
+      // Main skewed dark broadcast slab wiping out from stripes
+      const cardP = easeOutExpo(clamp01((phase.inP - 0.22) / 0.68));
+      const cardX = stripeW * 3.85;
+      if (cardP > 0.01) {
+        ctx.save();
+        ctx.fillStyle = bgCol && bgCol !== 'transparent' ? bgCol : 'rgba(12,14,20,0.92)';
+        drawSkewRect(cardX, topY, cardW * cardP, cardH);
+
+        // Clip text inside revealed card width
+        ctx.beginPath();
+        ctx.rect(cardX, topY, cardW * cardP + skew, cardH);
+        ctx.clip();
+
+        ctx.font = getFontString(900, mainFontSize, st.fontFamily);
+        ctx.fillStyle = primaryCol;
+        drawTrackedText(ctx, mainText, cardX + padX + skew * 0.3, subRendered ? -subFontSize * 0.45 : 0, mTrack, 'left');
+        if (subRendered) {
+          ctx.font = getFontString(700, subFontSize, st.fontFamily);
+          ctx.fillStyle = accentCol;
+          drawTrackedText(ctx, subRendered, cardX + padX + skew * 0.2, mainFontSize * 0.56, 0.16 * subFontSize, 'left');
+        }
+        ctx.restore();
+      }
+      break;
+    }
   }
   } finally {
     activeTitleStroke = null;
@@ -3160,7 +3540,7 @@ export function renderTitleThumbnail(
   if (isLeftAnchored) {
     previewClip.transform = { ...previewClip.transform, x: -0.78, scale: 1.5 };
     previewClip.textStyle = { ...previewClip.textStyle!, yPos: 0.54 };
-  } else if (spec.engine === 'ui_pointer_callout') {
+  } else if (spec.engine === 'ui_pointer_callout' || spec.engine === 'callout_spec_pill') {
     previewClip.transform = { ...previewClip.transform, x: -0.35, scale: 1.35 };
     previewClip.textStyle = { ...previewClip.textStyle!, yPos: 0.68 };
   } else if (spec.category === 'social' || spec.category === 'ui_hud') {

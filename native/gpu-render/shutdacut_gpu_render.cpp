@@ -274,6 +274,10 @@ struct ClipSpec {
     float rgbSplit = 0.0f;
     float vhsRetro = 0.0f;
     float cinemaBars = 0.0f;
+    float mosaic = 0.0f;
+    float tiltShift = 0.0f;
+    float oldFilm = 0.0f;
+    float lightLeak = 0.0f;
 
     // Chroma Key
     int chromaMode = 0;
@@ -324,6 +328,10 @@ struct GradeSpec {
     float rgbSplit = 0.0f;
     float vhsRetro = 0.0f;
     float cinemaBars = 0.0f;
+    float mosaic = 0.0f;
+    float tiltShift = 0.0f;
+    float oldFilm = 0.0f;
+    float lightLeak = 0.0f;
 };
 
 struct CaptionWordSpec {
@@ -517,6 +525,12 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 c.rgbSplit = std::stof(p[6]);
                 c.vhsRetro = std::stof(p[7]);
                 c.cinemaBars = std::stof(p[8]);
+                if (p.size() >= 13) {
+                    c.mosaic = std::stof(p[9]);
+                    c.tiltShift = std::stof(p[10]);
+                    c.oldFilm = std::stof(p[11]);
+                    c.lightLeak = std::stof(p[12]);
+                }
             }
         } else if (p[0] == "CLIP_CHROMA" && p.size() >= 7) {
             int idx = std::stoi(p[1]);
@@ -583,6 +597,12 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 g.rgbSplit = std::stof(p[25]);
                 g.vhsRetro = std::stof(p[26]);
                 g.cinemaBars = std::stof(p[27]);
+            }
+            if (p.size() >= 32) {
+                g.mosaic = std::stof(p[28]);
+                g.tiltShift = std::stof(p[29]);
+                g.oldFilm = std::stof(p[30]);
+                g.lightLeak = std::stof(p[31]);
             }
             job.grades.push_back(g);
         } else if (p[0] == "TEXT" && p.size() >= 11) {
@@ -688,7 +708,7 @@ VSOut mainVS(uint vid : SV_VertexID) {
 // ChromaKey (chroma/luma_dark/luma_light), Feathered Masks (circle/rect/linear),
 // Full Color + 3-Way Color Wheels + Per-Clip 3D LUT + Gradient Overlays +
 // Creative FX (Sharpen/RGBSplit/DreamGlow/VHS/FilmGrain/CinemaBars) + True Blend Modes!
-static const char* HLSL_LAYER_PS = R"(
+static const char* HLSL_LAYER_PS_A = R"(
 Texture2D<float>  texY     : register(t0);
 Texture2D<float2> texUV    : register(t1);
 Texture2D<float4> texRgba  : register(t2);
@@ -715,7 +735,8 @@ cbuffer LayerCB : register(b0) {
     float4 chroma1;    // xyz=keyRGB, w=0
     float4 mask0;      // x=shape(0..3), y=cx, z=cy, w=feather
     float4 mask1;      // x=w, y=h, z=cosRot, w=sinRot
-    float4 mask2;      // x=invert(1/0), y=0, z=0, w=0
+    float4 mask2;      // x=invert(1/0), y=animBlur, z=burnAlpha, w=glitchAmt
+    float4 fxParams3;  // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
 };
 
 struct VSOut {
@@ -860,52 +881,90 @@ float4 mainPS(VSOut i) : SV_TARGET {
         discard;
     }
 
-    // Sample base frame (with optional animation focus_pull / blur_out radial blur!)
-    float4 raw = sampleSourceRaw(suv);
+    // Optional Pixel Mosaic UV quantization & RGB Glitch Cut slice offset
+    float2 sampleUv = suv;
+    if (fxParams3.x > 0.01) {
+        float blocks = max(8.0, 220.0 * (1.0 - fxParams3.x * 0.88));
+        float2 grid = float2(blocks, max(6.0, blocks / max(0.25, srcAsp)));
+        sampleUv = (floor(sampleUv * grid) + 0.5) / grid;
+    }
+    if (mask2.w > 0.02) {
+        float sliceY = floor(i.uv.y * 18.0);
+        float j = (hash12(float2(sliceY, floor(fxParams2.y * 30.0))) - 0.5) * 0.09 * mask2.w;
+        sampleUv.x = saturate(sampleUv.x + j);
+    }
+
+    // Sample base frame (with optional animation focus_pull / blur_out / transition radial blur!)
+    float4 raw = sampleSourceRaw(sampleUv);
     float3 rgb = raw.rgb;
     float a = raw.a * saturate(params0.x);
+
+    if (mask2.w > 0.02) {
+        float goff = mask2.w * 0.022;
+        rgb.r = sampleSourceRaw(sampleUv + float2(goff, 0)).r;
+        rgb.b = sampleSourceRaw(sampleUv - float2(goff, 0)).b;
+    }
 
     if (mask2.y > 0.01) {
         float br = mask2.y * 0.018;
         float3 bAcc = rgb * 0.20;
-        bAcc += sampleSourceRaw(suv + float2( br, 0)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2(-br, 0)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2(0,  br * srcAsp)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2(0, -br * srcAsp)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2( br * 0.707,  br * 0.707 * srcAsp)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2(-br * 0.707,  br * 0.707 * srcAsp)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2( br * 0.707, -br * 0.707 * srcAsp)).rgb * 0.10;
-        bAcc += sampleSourceRaw(suv + float2(-br * 0.707, -br * 0.707 * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2( br, 0)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2(-br, 0)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2(0,  br * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2(0, -br * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2( br * 0.707,  br * 0.707 * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2(-br * 0.707,  br * 0.707 * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2( br * 0.707, -br * 0.707 * srcAsp)).rgb * 0.10;
+        bAcc += sampleSourceRaw(sampleUv + float2(-br * 0.707, -br * 0.707 * srcAsp)).rgb * 0.10;
         rgb = saturate(bAcc);
+    }
+
+    // Tilt-Shift Selective Bokeh (sharp center focus band, smooth edge blur)
+    if (fxParams3.y > 0.01) {
+        float band = smoothstep(0.11, 0.42, abs(i.uv.y - 0.5));
+        float tsAmt = band * fxParams3.y;
+        if (tsAmt > 0.01) {
+            float tr = tsAmt * 0.018;
+            float3 tAcc = rgb * 0.20;
+            tAcc += sampleSourceRaw(sampleUv + float2( tr, 0)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2(-tr, 0)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2(0,  tr * srcAsp)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2(0, -tr * srcAsp)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2( tr * 0.707,  tr * 0.707 * srcAsp)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2(-tr * 0.707,  tr * 0.707 * srcAsp)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2( tr * 0.707, -tr * 0.707 * srcAsp)).rgb * 0.10;
+            tAcc += sampleSourceRaw(sampleUv + float2(-tr * 0.707, -tr * 0.707 * srcAsp)).rgb * 0.10;
+            rgb = lerp(rgb, saturate(tAcc), saturate(tsAmt * 0.92));
+        }
     }
 
     // Sharpen (5-tap unsharp mask)
     if (color1.w > 0.02) {
         float2 px = float2(fxParams2.z, fxParams2.w) * 1.3;
-        float3 n = sampleSourceRaw(suv + float2(0, -px.y)).rgb
-                 + sampleSourceRaw(suv + float2(0,  px.y)).rgb
-                 + sampleSourceRaw(suv + float2(-px.x, 0)).rgb
-                 + sampleSourceRaw(suv + float2( px.x, 0)).rgb;
+        float3 n = sampleSourceRaw(sampleUv + float2(0, -px.y)).rgb
+                 + sampleSourceRaw(sampleUv + float2(0,  px.y)).rgb
+                 + sampleSourceRaw(sampleUv + float2(-px.x, 0)).rgb
+                 + sampleSourceRaw(sampleUv + float2( px.x, 0)).rgb;
         rgb = saturate(rgb + (rgb - n * 0.25) * (color1.w * 1.5));
     }
 
     // RGB Split (chromatic aberration)
     if (fxParams.z > 0.01) {
         float off = fxParams.z * 0.009;
-        rgb.r = sampleSourceRaw(suv + float2(off, 0)).r;
-        rgb.b = sampleSourceRaw(suv - float2(off, 0)).b;
+        rgb.r = sampleSourceRaw(sampleUv + float2(off, 0)).r;
+        rgb.b = sampleSourceRaw(sampleUv - float2(off, 0)).b;
     }
 
     // Dream Glow (highlight bloom / halation)
     if (fxParams.y > 0.01) {
         float rad = 0.008 + fxParams.y * 0.014;
         float3 bl = 0;
-        bl += max(0, sampleSourceRaw(suv + float2(rad, 0)).rgb - 0.55);
-        bl += max(0, sampleSourceRaw(suv - float2(rad, 0)).rgb - 0.55);
-        bl += max(0, sampleSourceRaw(suv + float2(0, rad * asp)).rgb - 0.55);
-        bl += max(0, sampleSourceRaw(suv - float2(0, rad * asp)).rgb - 0.55);
-        bl += max(0, sampleSourceRaw(suv + float2(rad * 0.7, rad * 0.7 * asp)).rgb - 0.55);
-        bl += max(0, sampleSourceRaw(suv - float2(rad * 0.7, rad * 0.7 * asp)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv + float2(rad, 0)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv - float2(rad, 0)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv + float2(0, rad * asp)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv - float2(0, rad * asp)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv + float2(rad * 0.7, rad * 0.7 * asp)).rgb - 0.55);
+        bl += max(0, sampleSourceRaw(sampleUv - float2(rad * 0.7, rad * 0.7 * asp)).rgb - 0.55);
         rgb = saturate(rgb + bl * (fxParams.y * 0.34));
     }
 
@@ -914,8 +973,8 @@ float4 mainPS(VSOut i) : SV_TARGET {
         float v = fxParams.w;
         float scan = sin(i.uv.y * 620.0 + fxParams2.y * 12.0) * 0.5 + 0.5;
         float drift = 0.0035 * v;
-        rgb.r = lerp(rgb.r, sampleSourceRaw(suv + float2(drift, 0)).r, 0.7);
-        rgb.b = lerp(rgb.b, sampleSourceRaw(suv - float2(drift, 0)).b, 0.7);
+        rgb.r = lerp(rgb.r, sampleSourceRaw(sampleUv + float2(drift, 0)).r, 0.7);
+        rgb.b = lerp(rgb.b, sampleSourceRaw(sampleUv - float2(drift, 0)).b, 0.7);
         rgb *= (1.0 - v * 0.14 * scan);
         rgb = saturate(rgb * float3(1.0 + 0.06 * v, 1.0, 1.0 - 0.05 * v));
     }
@@ -946,6 +1005,8 @@ float4 mainPS(VSOut i) : SV_TARGET {
     }
 
     // Per-Clip Color Grading + 3-Way Color Wheels + Per-Clip 3D LUT + Vignette + Gradient
+)";
+static const char* HLSL_LAYER_PS_B = R"(
     if (color1.z > 0.5) {
         rgb = (rgb - 0.5) * color0.y + 0.5 + color0.x;
         float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
@@ -983,6 +1044,41 @@ float4 mainPS(VSOut i) : SV_TARGET {
         rgb = saturate(rgb + g);
     }
 
+    // Vintage 8mm / Old Film (sepia archival matrix + vertical scratches + gate flicker + vignette)
+    if (fxParams3.z > 0.01) {
+        float of = fxParams3.z;
+        float3 sep = float3(
+            dot(rgb, float3(0.393, 0.769, 0.189)),
+            dot(rgb, float3(0.349, 0.686, 0.168)),
+            dot(rgb, float3(0.272, 0.534, 0.131))
+        );
+        rgb = lerp(rgb, saturate(sep), of * 0.76);
+        float fTick = floor(fxParams2.y * 24.0);
+        float flick = 1.0 + 0.045 * of * sin(fTick * 1.9 + cos(fTick * 0.7) * 2.1);
+        rgb *= flick;
+        float s1 = hash12(float2(fTick, 1.37));
+        float s2 = hash12(float2(fTick, 7.91));
+        float scratch = smoothstep(0.0022, 0.0, abs(i.uv.x - s1)) + smoothstep(0.0018, 0.0, abs(i.uv.x - s2)) * 0.7;
+        rgb = saturate(rgb + float3(0.95, 0.90, 0.78) * (scratch * 0.28 * of));
+        float d = length((i.uv - 0.5) * float2(1.2, 1.0));
+        rgb *= saturate(1.0 - smoothstep(0.35, 0.95, d) * 0.62 * of);
+    }
+
+    // Procedural Optical Anamorphic Light Leak (warm amber/crimson screen bloom)
+    if (fxParams3.w > 0.01) {
+        float ll = fxParams3.w;
+        float tS = fxParams2.y;
+        float2 p1 = float2(0.08 + 0.14 * sin(tS * 1.15), 0.28 + 0.22 * cos(tS * 0.85));
+        float2 p2 = float2(0.92 - 0.12 * cos(tS * 0.92), 0.68 + 0.18 * sin(tS * 1.05));
+        float pulse = 0.78 + 0.22 * sin(tS * 2.4);
+        float d1 = saturate(1.0 - length((i.uv - p1) * float2(1.0, 0.78)) / 0.68);
+        float d2 = saturate(1.0 - length((i.uv - p2) * float2(1.0, 0.82)) / 0.54);
+        float3 leak1 = lerp(float3(0.86, 0.15, 0.15), float3(1.0, 0.88, 0.58), d1) * (d1 * d1 * 0.74 * ll * pulse);
+        float3 leak2 = lerp(float3(0.92, 0.28, 0.60), float3(1.0, 0.78, 0.48), d2) * (d2 * d2 * 0.52 * ll);
+        float3 leak = saturate(leak1 + leak2);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - leak);
+    }
+
     // Smooth anti-aliased Rounded Corners SDF (borderRadius, safely clamped for cropped clips)
     if (params2.w > 0.001) {
         float2 cMin = float2(crop.x, crop.y);
@@ -1017,9 +1113,14 @@ float4 mainPS(VSOut i) : SV_TARGET {
         a *= saturate(mAlpha);
     }
 
-    // Dip-to-black / Dip-to-white
+    // Dip-to-black / Dip-to-white / Optical Film Burn transition flash
     rgb = lerp(rgb, float3(0.0, 0.0, 0.0), saturate(params0.y));
     rgb = lerp(rgb, float3(1.0, 1.0, 1.0), saturate(params0.z));
+    if (mask2.z > 0.005) {
+        float bd = saturate(1.0 - length((i.uv - 0.5) * float2(1.0, 0.85)) / 0.85);
+        float3 burnCol = lerp(float3(0.85, 0.22, 0.08), float3(1.0, 0.96, 0.78), bd) * saturate(mask2.z * (0.65 + 0.55 * bd));
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - saturate(burnCol));
+    }
 
     // Wipes
     int wMode = (int)(params1.x + 0.5);
@@ -1028,6 +1129,8 @@ float4 mainPS(VSOut i) : SV_TARGET {
     else if (wMode == 3) {
         float dist = length((i.uv - 0.5) * float2(asp, 1.0));
         if (dist > params1.y * length(float2(asp, 1.0)) * 0.55) a = 0.0;
+    } else if (wMode == 4) {
+        if (abs(i.uv.y - 0.5) > params1.y * 0.5) a = 0.0;
     }
 
     // Cinema 2.39:1 letterbox bars
@@ -1063,6 +1166,7 @@ cbuffer GradeCB : register(b0) {
     float4 gainVec;     // xyz=gainRGB, w=timeSec
     float4 fxParams;    // x=filmGrain, y=dreamGlow, z=rgbSplit, w=vhsRetro
     float4 texInfo;     // x=invOutW, y=invOutH, z=outAspect, w=0
+    float4 fxParams3;   // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
 };
 
 struct VSOut {
@@ -1077,31 +1181,56 @@ float hash12(float2 p) {
 }
 
 float4 mainPS(VSOut i) : SV_TARGET {
-    float3 rgb = srcTex.Sample(linSmp, i.uv).rgb;
+    float2 sampleUv = i.uv;
+    if (fxParams3.x > 0.01) {
+        float blocks = max(8.0, 220.0 * (1.0 - fxParams3.x * 0.88));
+        float2 grid = float2(blocks, max(6.0, blocks / max(0.25, texInfo.z)));
+        sampleUv = (floor(sampleUv * grid) + 0.5) / grid;
+    }
+    float3 rgb = srcTex.Sample(linSmp, sampleUv).rgb;
+
+    if (fxParams3.y > 0.01) {
+        float band = smoothstep(0.11, 0.42, abs(i.uv.y - 0.5));
+        float tsAmt = band * fxParams3.y;
+        if (tsAmt > 0.01) {
+            float tr = tsAmt * 0.018;
+            float asp = texInfo.z;
+            float3 tAcc = rgb * 0.20;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2( tr, 0)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2(-tr, 0)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2(0,  tr * asp)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2(0, -tr * asp)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2( tr * 0.707,  tr * 0.707 * asp)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2(-tr * 0.707,  tr * 0.707 * asp)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2( tr * 0.707, -tr * 0.707 * asp)).rgb * 0.10;
+            tAcc += srcTex.Sample(linSmp, sampleUv + float2(-tr * 0.707, -tr * 0.707 * asp)).rgb * 0.10;
+            rgb = lerp(rgb, saturate(tAcc), saturate(tsAmt * 0.92));
+        }
+    }
 
     if (wbParams.z > 0.02) {
         float2 px = float2(texInfo.x, texInfo.y) * 1.3;
-        float3 n = srcTex.Sample(linSmp, i.uv + float2(0, -px.y)).rgb
-                 + srcTex.Sample(linSmp, i.uv + float2(0,  px.y)).rgb
-                 + srcTex.Sample(linSmp, i.uv + float2(-px.x, 0)).rgb
-                 + srcTex.Sample(linSmp, i.uv + float2( px.x, 0)).rgb;
+        float3 n = srcTex.Sample(linSmp, sampleUv + float2(0, -px.y)).rgb
+                 + srcTex.Sample(linSmp, sampleUv + float2(0,  px.y)).rgb
+                 + srcTex.Sample(linSmp, sampleUv + float2(-px.x, 0)).rgb
+                 + srcTex.Sample(linSmp, sampleUv + float2( px.x, 0)).rgb;
         rgb = saturate(rgb + (rgb - n * 0.25) * (wbParams.z * 1.5));
     }
 
     if (fxParams.z > 0.01) {
         float off = fxParams.z * 0.009;
-        rgb.r = srcTex.Sample(linSmp, i.uv + float2(off, 0)).r;
-        rgb.b = srcTex.Sample(linSmp, i.uv - float2(off, 0)).b;
+        rgb.r = srcTex.Sample(linSmp, sampleUv + float2(off, 0)).r;
+        rgb.b = srcTex.Sample(linSmp, sampleUv - float2(off, 0)).b;
     }
 
     if (fxParams.y > 0.01) {
         float rad = 0.008 + fxParams.y * 0.014;
         float asp = texInfo.z;
         float3 bl = 0;
-        bl += max(0, srcTex.Sample(linSmp, i.uv + float2(rad, 0)).rgb - 0.55);
-        bl += max(0, srcTex.Sample(linSmp, i.uv - float2(rad, 0)).rgb - 0.55);
-        bl += max(0, srcTex.Sample(linSmp, i.uv + float2(0, rad * asp)).rgb - 0.55);
-        bl += max(0, srcTex.Sample(linSmp, i.uv - float2(0, rad * asp)).rgb - 0.55);
+        bl += max(0, srcTex.Sample(linSmp, sampleUv + float2(rad, 0)).rgb - 0.55);
+        bl += max(0, srcTex.Sample(linSmp, sampleUv - float2(rad, 0)).rgb - 0.55);
+        bl += max(0, srcTex.Sample(linSmp, sampleUv + float2(0, rad * asp)).rgb - 0.55);
+        bl += max(0, srcTex.Sample(linSmp, sampleUv - float2(0, rad * asp)).rgb - 0.55);
         rgb = saturate(rgb + bl * (fxParams.y * 0.45));
     }
 
@@ -1167,6 +1296,38 @@ float4 mainPS(VSOut i) : SV_TARGET {
         rgb = saturate(rgb + g);
     }
 
+    if (fxParams3.z > 0.01) {
+        float of = fxParams3.z;
+        float3 sep = float3(
+            dot(rgb, float3(0.393, 0.769, 0.189)),
+            dot(rgb, float3(0.349, 0.686, 0.168)),
+            dot(rgb, float3(0.272, 0.534, 0.131))
+        );
+        rgb = lerp(rgb, saturate(sep), of * 0.76);
+        float fTick = floor(gainVec.w * 24.0);
+        rgb *= (1.0 + 0.045 * of * sin(fTick * 1.9 + cos(fTick * 0.7) * 2.1));
+        float s1 = hash12(float2(fTick, 1.37));
+        float s2 = hash12(float2(fTick, 7.91));
+        float scratch = smoothstep(0.0022, 0.0, abs(i.uv.x - s1)) + smoothstep(0.0018, 0.0, abs(i.uv.x - s2)) * 0.7;
+        rgb = saturate(rgb + float3(0.95, 0.90, 0.78) * (scratch * 0.28 * of));
+        float d = length((i.uv - 0.5) * float2(1.2, 1.0));
+        rgb *= saturate(1.0 - smoothstep(0.35, 0.95, d) * 0.62 * of);
+    }
+
+    if (fxParams3.w > 0.01) {
+        float ll = fxParams3.w;
+        float tS = gainVec.w;
+        float2 p1 = float2(0.08 + 0.14 * sin(tS * 1.15), 0.28 + 0.22 * cos(tS * 0.85));
+        float2 p2 = float2(0.92 - 0.12 * cos(tS * 0.92), 0.68 + 0.18 * sin(tS * 1.05));
+        float pulse = 0.78 + 0.22 * sin(tS * 2.4);
+        float d1 = saturate(1.0 - length((i.uv - p1) * float2(1.0, 0.78)) / 0.68);
+        float d2 = saturate(1.0 - length((i.uv - p2) * float2(1.0, 0.82)) / 0.54);
+        float3 leak1 = lerp(float3(0.86, 0.15, 0.15), float3(1.0, 0.88, 0.58), d1) * (d1 * d1 * 0.74 * ll * pulse);
+        float3 leak2 = lerp(float3(0.92, 0.28, 0.60), float3(1.0, 0.78, 0.48), d2) * (d2 * d2 * 0.52 * ll);
+        float3 leak = saturate(leak1 + leak2);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - leak);
+    }
+
     if (wbParams.w > 0.01) {
         float barH = 0.125 * wbParams.w;
         if (i.uv.y < barH || i.uv.y > (1.0 - barH)) rgb = float3(0, 0, 0);
@@ -1196,6 +1357,7 @@ struct LayerCB {
     float mask0[4];
     float mask1[4];
     float mask2[4];
+    float fxParams3[4];
 };
 
 struct GradeCB {
@@ -1207,6 +1369,7 @@ struct GradeCB {
     float gainVec[4];
     float fxParams[4];
     float texInfo[4];
+    float fxParams3[4];
 };
 
 // ── Hardware Zero-Copy D3D11VA/NVDEC Video + WIC GPU Image Loader ────────────
@@ -1711,8 +1874,9 @@ static int runRender(const RenderJob& job) {
 
     // 3. Compile HLSL Shaders & Pipeline States
     ComPtr<ID3DBlob> vsBlob, layerPsBlob, gradePsBlob, ovPsBlob;
+    std::string layerPsSrc = std::string(HLSL_LAYER_PS_A) + HLSL_LAYER_PS_B;
     if (!compileShader(HLSL_COMMON_VS, "mainVS", "vs_5_0", vsBlob) ||
-        !compileShader(HLSL_LAYER_PS, "mainPS", "ps_5_0", layerPsBlob) ||
+        !compileShader(layerPsSrc.c_str(), "mainPS", "ps_5_0", layerPsBlob) ||
         !compileShader(HLSL_GRADE_PS, "mainPS", "ps_5_0", gradePsBlob) ||
         !compileShader(HLSL_OVERLAY_PS, "mainPS", "ps_5_0", ovPsBlob)) {
         return 7;
@@ -2146,6 +2310,8 @@ static int runRender(const RenderJob& job) {
             float alpha = evalKeyframes(c.opacityKf, localMs, c.opacity);
             float dipBlack = 0.0f;
             float dipWhite = 0.0f;
+            float burnAlpha = 0.0f;
+            float glitchAmt = 0.0f;
             float wipeMode = 0.0f;
             float wipeProg = 1.0f;
             float slideX = 0.0f;
@@ -2165,31 +2331,73 @@ static int runRender(const RenderJob& job) {
             float trAlpha = 1.0f;
             if (c.trDurMs > 30.0 && localMs < c.trDurMs) {
                 float p = (float)(localMs / c.trDurMs);
+                float ease = p * p * (3.0f - 2.0f * p);
                 if (c.trType == "fade" || c.trType == "dissolve" || c.trType == "film_dissolve" || c.trType == "zoomin" || c.trType == "additive_dissolve") {
                     trAlpha = p;
-                    if (c.trType == "zoomin") animScaleMul *= (1.15f - 0.15f * p);
+                    if (c.trType == "zoomin") animScaleMul *= (0.68f + 0.32f * ease);
+                } else if (c.trType == "cross_zoom") {
+                    trAlpha = std::min(1.0f, ease * 1.25f);
+                    animScaleMul *= (0.74f + 0.26f * ease);
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.15f);
                 } else if (c.trType == "dip_black") {
                     dipBlack = std::max(0.0f, 1.0f - p * 2.0f);
                 } else if (c.trType == "dip_white") {
                     dipWhite = std::max(0.0f, 1.0f - p * 2.0f);
+                } else if (c.trType == "light_burn") {
+                    if (p < 0.45f) trAlpha = 0.0f;
+                    else {
+                        float q = (p - 0.45f) / 0.55f;
+                        trAlpha = std::min(1.0f, q * 1.6f);
+                        burnAlpha = std::cos(std::min(1.0f, q) * 1.5707963f) * 0.92f;
+                    }
+                } else if (c.trType == "glitch_cut") {
+                    if (p < 0.48f) trAlpha = 0.0f;
+                    glitchAmt = std::sin(p * 3.14159265f);
+                    slideX += std::sin(p * 48.0f) * 0.06f * glitchAmt;
                 } else if (c.trType == "wipeleft") {
-                    wipeMode = 1.0f; wipeProg = p;
+                    wipeMode = 1.0f; wipeProg = ease;
                 } else if (c.trType == "wiperight") {
-                    wipeMode = 2.0f; wipeProg = p;
+                    wipeMode = 2.0f; wipeProg = ease;
                 } else if (c.trType == "circleopen") {
-                    wipeMode = 3.0f; wipeProg = p;
+                    wipeMode = 3.0f; wipeProg = ease;
+                } else if (c.trType == "split_open") {
+                    wipeMode = 4.0f; wipeProg = ease;
                 } else if (c.trType == "slideleft") {
-                    slideX += 2.0f * (1.0f - p);
+                    slideX += 2.0f * (1.0f - ease);
                 } else if (c.trType == "slideright") {
-                    slideX -= 2.0f * (1.0f - p);
+                    slideX -= 2.0f * (1.0f - ease);
+                } else if (c.trType == "whip_left") {
+                    slideX += 2.0f * (1.0f - ease);
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.25f);
+                } else if (c.trType == "whip_right") {
+                    slideX -= 2.0f * (1.0f - ease);
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.25f);
                 }
             }
             alpha *= std::min(fadeAlpha, trAlpha);
             if (c.outTailMs > 30.0 && localMs > c.durMs) {
                 float p = (float)std::clamp((localMs - c.durMs) / c.outTailMs, 0.0, 1.0);
+                float ease = p * p * (3.0f - 2.0f * p);
                 if (c.outTailType == "dip_black") dipBlack = std::min(1.0f, p * 2.0f);
                 else if (c.outTailType == "dip_white") dipWhite = std::min(1.0f, p * 2.0f);
-                else if (c.outTailType == "additive_dissolve") alpha *= (1.0f - p);
+                else if (c.outTailType == "light_burn") {
+                    if (p >= 0.55f) alpha = 0.0f;
+                    else burnAlpha = std::sin(std::min(1.0f, p / 0.55f) * 1.5707963f) * 0.92f;
+                } else if (c.outTailType == "additive_dissolve") alpha *= (1.0f - p);
+                else if (c.outTailType == "whip_left") {
+                    slideX -= 2.0f * ease;
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.25f);
+                } else if (c.outTailType == "whip_right") {
+                    slideX += 2.0f * ease;
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.25f);
+                } else if (c.outTailType == "cross_zoom") {
+                    animScaleMul *= (1.0f + 0.36f * ease);
+                    animBlur = std::max(animBlur, std::sin(p * 3.14159265f) * 1.15f);
+                    alpha *= std::max(0.0f, 1.0f - ease * 0.95f);
+                } else if (c.outTailType == "glitch_cut") {
+                    glitchAmt = std::sin(p * 3.14159265f);
+                    if (p >= 0.52f) alpha = 0.0f;
+                }
             }
 
             // Native Clip Animations (in / out / combo — including focus_pull & blur_out!)
@@ -2310,7 +2518,12 @@ static int runRender(const RenderJob& job) {
                     cb->mask1[3] = std::sin(maskRad);
                     cb->mask2[0] = c.maskInvert ? 1.0f : 0.0f;
                     cb->mask2[1] = animBlur;
-                    cb->mask2[2] = cb->mask2[3] = 0.0f;
+                    cb->mask2[2] = burnAlpha;
+                    cb->mask2[3] = glitchAmt;
+                    cb->fxParams3[0] = c.mosaic;
+                    cb->fxParams3[1] = c.tiltShift;
+                    cb->fxParams3[2] = c.oldFilm;
+                    cb->fxParams3[3] = c.lightLeak;
                     ctx->Unmap(layerCb.Get(), 0);
                 }
 
@@ -2383,6 +2596,10 @@ static int runRender(const RenderJob& job) {
                     cb->texInfo[1] = 1.0f / (float)job.height;
                     cb->texInfo[2] = outAspect;
                     cb->texInfo[3] = 0.0f;
+                    cb->fxParams3[0] = g.mosaic;
+                    cb->fxParams3[1] = g.tiltShift;
+                    cb->fxParams3[2] = g.oldFilm;
+                    cb->fxParams3[3] = g.lightLeak;
                     ctx->Unmap(gradeCb.Get(), 0);
                 }
                 ID3D11ShaderResourceView* gSrvs[2] = { canvasSrv.Get(), gLut ? gLut->srv.Get() : nullptr };

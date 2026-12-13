@@ -57,7 +57,13 @@ export type TitleEngineId =
   | 'credits_roll'
   | 'end_minimal_card'
   | 'credits_cast_grid'
-  | 'end_up_next';
+  | 'end_up_next'
+  | 'kinetic_reveal_box'
+  | 'split_shutter_opener'
+  | 'geometric_frame_opener'
+  | 'callout_spec_pill'
+  | 'specular_light_sweep'
+  | 'broadcast_stripe_lt';
 
 export interface TitleTemplateSpec {
   id: TitleTemplateId;
@@ -171,6 +177,12 @@ export const TITLE_TEMPLATES: TitleTemplateSpec[] = buildCatalog([
   ['wedding_romance', 'Ivory Wedding Serif', 'cinema', 'gold_luxury_serif', 'Soft champagne italic serif with fine bridal divider', 'Aarav & Meera', 'FOREVER BEGINS TODAY', { fontFamily: 'Georgia', fontSize: 78, letterSpacing: 0.14, uppercase: false, bold: false, color: '#FFFBEB', accentColor: '#FDE68A' }],
   ['apple_keynote', 'Minimal Keynote', 'cinema', 'minimal_cinema', 'Ultra-clean monochrome product launch hero typography', 'Reimagined.', 'DESIGNED FOR CREATORS', { fontFamily: 'Segoe UI', fontSize: 88, letterSpacing: 0.02, uppercase: false, color: '#FFFFFF', accentColor: '#94A3B8' }],
   ['vaporwave_chrome', 'Vaporwave Synth', 'cinema', 'gradient_editorial', 'Magenta-to-cyan 80s retro neon gradient headline', 'ELECTRIC DREAMS', 'OUTRUN · 1986', { fontFamily: 'Impact', fontSize: 86, letterSpacing: 0.12, color: '#F472B6', accentColor: '#38BDF8', bgColor: 'rgba(18,10,36,0.72)' }],
+  ['split_shutter_opener', 'Split Shutter Opener', 'cinema', 'split_shutter_opener', 'Center laser hairline expands while twin shutter masks reveal title & sub', 'BEYOND THE FRAME', 'A STUDIO ORIGINAL · 2026', { fontFamily: 'Space Grotesk', fontSize: 74, letterSpacing: 0.16, accentColor: '#F28C28', motionInMs: 900 }],
+  ['split_shutter_emerald', 'Emerald Shutter Card', 'cinema', 'split_shutter_opener', 'Crisp documentary split-shutter opener with emerald divider bar', 'THE DEEP WILD', 'EPISODE 03 · EXPEDITION', { fontFamily: 'Space Grotesk', fontSize: 70, letterSpacing: 0.18, accentColor: '#22C55E', motionInMs: 900 }],
+  ['geometric_frame_opener', 'Geometric Frame Draw', 'cinema', 'geometric_frame_opener', 'Animated continuous vector frame drawing cleanly around hero typography', 'MODERN CINEMA', 'DIRECTED BY SHUBZ', { fontFamily: 'Plus Jakarta Sans', fontSize: 66, letterSpacing: 0.2, accentColor: '#F28C28', bgColor: 'rgba(10,12,18,0.48)', motionInMs: 980 }],
+  ['gold_frame_premiere', 'Gold Frame Premiere', 'cinema', 'geometric_frame_opener', 'Champagne-gold drawn perimeter border for weddings & luxury films', 'ETERNAL MOMENTS', 'FEATURE HIGHLIGHTS', { fontFamily: 'Georgia', fontSize: 68, letterSpacing: 0.22, bold: false, color: '#FEF3C7', accentColor: '#D4AF37', bgColor: 'rgba(12,10,8,0.45)', motionInMs: 1020 }],
+  ['specular_light_sweep', 'Specular Light Sweep', 'cinema', 'specular_light_sweep', 'Luxury cinema title with animated diagonal light sheen across letterforms', 'SILENT HORIZON', '4K DIRECTOR’S CUT', { fontFamily: 'Georgia', fontSize: 80, letterSpacing: 0.24, bold: false, color: '#F8FAFC', accentColor: '#FDE68A', continuousMotion: true, motionInMs: 900 }],
+  ['platinum_sheen_title', 'Platinum Sheen Title', 'cinema', 'specular_light_sweep', 'Cool chrome-platinum typography with sweeping cyan studio highlight', 'FUTURE ENGINE', 'NEXT-GEN WORKFLOW', { fontFamily: 'Space Grotesk', fontSize: 78, letterSpacing: 0.18, color: '#E2E8F0', accentColor: '#38BDF8', continuousMotion: true, motionInMs: 900 }],
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 2. VIRAL HOOKS & KINETIC TYPOGRAPHY (20)
@@ -195,6 +207,8 @@ export const TITLE_TEMPLATES: TitleTemplateSpec[] = buildCatalog([
   ['outline_cyber_echo', 'Cyber Cyan Echo', 'hooks', 'outline_knockout', 'Electric cyan hollow echo layers for tech & gaming drops', 'NEXT GEN', 'LEVEL UP YOUR EDIT', { fontFamily: 'Impact', fontSize: 96, letterSpacing: 0.1, color: '#F8FAFC', accentColor: '#38BDF8' }],
   ['tape_yellow_studio', 'Amber Tape Label', 'hooks', 'tape_strip_title', 'Tilted warm-amber studio tape strip for vlog chapters', 'PART 02 · THE REVEAL', 'UNSCRIPTED', { fontSize: 54, letterSpacing: 0.06, color: '#0C0D0F', accentColor: '#F59E0B', bgColor: '#F59E0B' }],
   ['split_tone_cyan', 'Tech Split-Tone Hook', 'hooks', 'split_tone_hook', 'Electric blue alternating emphasis words for tech shorts', 'THIS AI TOOL CHANGES EVERYTHING', 'WATCH CLOSELY', { fontSize: 70, letterSpacing: 0.02, accentColor: '#38BDF8', bgColor: 'rgba(8,12,20,0.78)' }],
+  ['kinetic_reveal_box', 'Kinetic Wipe Block', 'hooks', 'kinetic_reveal_box', 'Solid accent block sweeps in and retracts to unmask bold opener typography', 'CREATE WITHOUT LIMITS', 'STUDIO EDITION · 2026', { fontFamily: 'Space Grotesk', fontSize: 74, letterSpacing: 0.08, accentColor: '#F28C28', motionInMs: 920 }],
+  ['crimson_wipe_block', 'Crimson Wipe Block', 'hooks', 'kinetic_reveal_box', 'High-impact crimson wipe block reveal for trailers & dramatic hooks', 'THE FINAL CHAPTER', 'WATCH TILL THE END', { fontFamily: 'Impact', fontSize: 84, letterSpacing: 0.06, accentColor: '#EF4444', motionInMs: 880 }],
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 3. LOWER THIRDS (20)
@@ -219,6 +233,8 @@ export const TITLE_TEMPLATES: TitleTemplateSpec[] = buildCatalog([
   ['lt_location_amber', 'Travel Stamp Amber', 'lower_third', 'lt_location_pin', 'Warm golden GPS pin for outdoor & cinematic travel', 'LADAKH, INDIA', '34.1526° N · ALT 3,500M', { accentColor: '#F28C28', bgColor: 'rgba(16,14,12,0.78)', continuousMotion: true }],
   ['lt_ribbon_cobalt', 'Sports Blue Ribbon', 'lower_third', 'lt_dual_ribbon', 'Dynamic angled blue sports highlight lower third', 'PLAYER SPOTLIGHT', 'MVP · SEASON FINALS', { accentColor: '#3B82F6', bgColor: 'rgba(10,15,28,0.9)' }],
   ['lt_bracket_amber', 'Cinema Spec Bracket', 'lower_third', 'lt_corner_bracket', 'Amber monospace [ ] bracket tag for camera & LUT callouts', 'KODAK 2383 LUT', 'SHOT ON SONY FX3 · S-LOG3', { fontFamily: 'Consolas', fontSize: 40, accentColor: '#F28C28', bgColor: 'rgba(12,12,14,0.8)' }],
+  ['broadcast_stripe_lt', 'Multi-Stripe Lower Third', 'lower_third', 'broadcast_stripe_lt', 'Triple staggered skewed accent ribbons wiping behind crisp broadcast text', 'SHUBZ STUDIO', 'FILMMAKER · AI WORKFLOWS', { fontFamily: 'Plus Jakarta Sans', fontSize: 46, accentColor: '#F28C28', bgColor: 'rgba(12,14,20,0.9)', motionInMs: 820 }],
+  ['sports_dynamic_bar', 'Sports Dynamic Bar', 'lower_third', 'broadcast_stripe_lt', 'High-energy electric cyan triple-stripe lower third for action & tech', 'LIVE REPLAY', '4K 60FPS HARDWARE ENGINE', { fontFamily: 'Space Grotesk', fontSize: 46, accentColor: '#38BDF8', bgColor: 'rgba(10,16,28,0.92)', motionInMs: 780 }],
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 4. UI, TECH & FILMMAKER HUD (16)
@@ -239,6 +255,8 @@ export const TITLE_TEMPLATES: TitleTemplateSpec[] = buildCatalog([
   ['ui_pointer_cyan', 'Tech Pointer Cyan', 'ui_hud', 'ui_pointer_callout', 'Cyan blueprint pointer callout for gear & UI walkthroughs', 'GPU ACCELERATED', '100% LOCAL NVENC PIPELINE', { fontSize: 36, accentColor: '#38BDF8', bgColor: 'rgba(8,14,24,0.88)', yPos: 0.45 }],
   ['ui_now_playing_amber', 'Vinyl Track Tag', 'ui_hud', 'ui_now_playing', 'Warm amber animated EQ bars for cinematic music credits', 'Golden Hour', 'SOUNDTRACK · STUDIO SESSIONS', { fontSize: 38, uppercase: false, accentColor: '#F28C28', bgColor: 'rgba(16,14,12,0.84)', defaultX: -0.58, yPos: 0.84, align: 'left', continuousMotion: true }],
   ['ui_vs_pro_con', 'PRO vs CON Split', 'ui_hud', 'ui_vs_split', 'Green vs Red side-by-side comparison header for reviews', 'PROS', 'CONS', { fontSize: 42, accentColor: '#22C55E', bgColor: 'rgba(12,14,18,0.86)', yPos: 0.14 }],
+  ['callout_spec_pill', 'Callout Spec Badge', 'ui_hud', 'callout_spec_pill', 'Pulsing target dot + angled leader vector + crisp frosted spec pill', 'PRECISION TRACKING', '4K ZERO-COPY PIPELINE', { fontFamily: 'Plus Jakarta Sans', fontSize: 36, accentColor: '#F28C28', bgColor: 'rgba(12,14,20,0.88)', yPos: 0.44, continuousMotion: true, motionInMs: 820 }],
+  ['camera_spec_callout', 'Camera Gear Callout', 'ui_hud', 'callout_spec_pill', 'Electric cyan pointer callout pill for lens, gear & UI feature callouts', '24MM F/1.4 GM', 'ISO 800 · 1/120S · RAW', { fontFamily: 'JetBrains Mono', fontSize: 34, accentColor: '#38BDF8', bgColor: 'rgba(8,14,24,0.9)', yPos: 0.44, continuousMotion: true, motionInMs: 820 }],
 
   // ═══════════════════════════════════════════════════════════════════════════
   // 5. EDITORIAL & SOCIAL (14)
@@ -288,6 +306,12 @@ const titleFontUpgrades = new Map<TitleTemplateId, string>([
   ['lt_accent_bar', 'Plus Jakarta Sans'],
   ['end_minimal_card', 'Space Grotesk'],
   ['lt_corner_bracket', 'JetBrains Mono'],
+  ['kinetic_reveal_box', 'Space Grotesk'],
+  ['split_shutter_opener', 'Space Grotesk'],
+  ['geometric_frame_opener', 'Plus Jakarta Sans'],
+  ['broadcast_stripe_lt', 'Plus Jakarta Sans'],
+  ['callout_spec_pill', 'Plus Jakarta Sans'],
+  ['camera_spec_callout', 'JetBrains Mono'],
 ]);
 
 // Only layouts whose masks, decorations and subtitle positions follow the headline.

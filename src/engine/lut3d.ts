@@ -2,6 +2,7 @@
  * Pure TypeScript Adobe .CUBE 3D LUT parser & trilinear Canvas2D preview renderer.
  * 100% local, zero external deps, matches FFmpeg `lut3d=interp=trilinear` 1:1.
  */
+import { getBuiltinLutSpec, isBuiltinLutPath, synthesizeBuiltinLutData } from '../../shared/builtinLuts';
 
 export interface ParsedCubeLut {
   title: string;
@@ -101,6 +102,26 @@ export function parseCubeLut(rawText: string, fallbackTitle = '3D LUT'): ParsedC
 export function getOrRequestCubeLut(filePath: string | undefined): ParsedCubeLut | null {
   if (!filePath) return null;
   if (lutCache.has(filePath)) return lutCache.get(filePath) ?? null;
+
+  // Synchronous clean-room synthesis for built-in Studio 3D LUTs (`builtin://lut/<id>`)
+  if (isBuiltinLutPath(filePath)) {
+    const spec = getBuiltinLutSpec(filePath);
+    if (!spec) {
+      lutCache.set(filePath, null);
+      return null;
+    }
+    const size = 17;
+    const parsed: ParsedCubeLut = {
+      title: spec.name,
+      size,
+      domainMin: [0, 0, 0],
+      domainMax: [1, 1, 1],
+      data: synthesizeBuiltinLutData(spec, size),
+    };
+    lutCache.set(filePath, parsed);
+    return parsed;
+  }
+
   if (lutPending.has(filePath)) return null;
 
   const reader = window.shutdacut?.readLutFile;

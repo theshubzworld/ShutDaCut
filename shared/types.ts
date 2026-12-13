@@ -110,12 +110,18 @@ export type TransitionTypeId =
   | 'additive_dissolve'
   | 'dip_black'
   | 'dip_white'
+  | 'light_burn'
   | 'fade'
   | 'wipeleft'
   | 'wiperight'
   | 'slideleft'
   | 'slideright'
+  | 'whip_left'
+  | 'whip_right'
   | 'zoomin'
+  | 'cross_zoom'
+  | 'glitch_cut'
+  | 'split_open'
   | 'circleopen';
 export type SplitScreenPresetId = '2_side' | '2_stack' | '3_triptych' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
 export type ImpactSfxId = 'whoosh' | 'riser' | 'sub_drop' | 'camera_flash' | 'impact_hit';
@@ -137,12 +143,16 @@ export interface ClipVideoFx {
   deflicker?: boolean; // FFmpeg deflicker LED/timelapse flicker removal
   blurBg?: boolean; // Live blurred video background fill (great for 16:9 inside 9:16!)
   blurBgStrength?: number; // 0.2..1.0 (default 0.65)
-  // Built-in Creative Video FX Shaders (0..1 intensity — live preview + 1:1 FFmpeg export)
+  // Built-in Creative Video FX Shaders (0..1 intensity — live preview + 1:1 GPU & FFmpeg export)
   filmGrain?: number; // 35mm organic film grain
   dreamGlow?: number; // Soft cinematic halation / highlight bloom
   rgbSplit?: number; // Chromatic aberration / RGB channel offset
   vhsRetro?: number; // Retro VHS scanlines + analog color drift
   cinemaBars?: number; // 2.39:1 widescreen cinematic letterbox bars
+  mosaic?: number; // Procedural pixel mosaic / censor block quantization
+  tiltShift?: number; // Miniature tilt-shift selective focus bokeh blur
+  oldFilm?: number; // Vintage 8mm archival sepia, scratches & gate flicker
+  lightLeak?: number; // Procedural warm anamorphic edge light leak flare
   impactShake?: number; // Beat-synced damped camera shake (0..1)
   whipBlur?: number; // Directional whip-pan motion blur on entry (0..1)
 }
@@ -198,7 +208,7 @@ export interface LocalEffectItem {
   id: string;
   name: string;
   category: LocalEffectCategory;
-  group?: string; // Auto-detected subfolder / pack name (e.g. 'ON1 · Portrait', 'Screen', 'SFX')
+  group?: string; // Auto-detected subfolder / pack name (e.g. 'Our Packs · Cinema', 'Screen', 'SFX')
   subLabel?: string; // e.g. 'SFX', 'Music', 'Screen', 'Multiply'
   filePath: string;
   mediaUrl: string;

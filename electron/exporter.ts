@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { detectAudioCrossfades, isDialogueSourceTrack } from '../shared/audioMix';
+import { getBuiltinLutSpec, isBuiltinLutPath, serializeBuiltinCubeLut } from '../shared/builtinLuts';
 import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
 import { buildSpeedCurveFfmpegSetpts, mapTimelineToSourceProgress } from '../shared/speedCurves';
 import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../shared/transitions';
@@ -29,6 +30,31 @@ import { aiError, enhanceAndVerify, finishAiExport } from './exportAi';
 
 const activeExportProcs = new Set<ChildProcess>();
 let exportCancelled = false;
+
+function resolveBuiltinLutToDisk(lutPath: string | undefined): string | undefined {
+  if (!lutPath || !isBuiltinLutPath(lutPath)) return lutPath;
+  const spec = getBuiltinLutSpec(lutPath);
+  if (!spec) return undefined;
+  const cacheDir = path.join(os.tmpdir(), 'shutdacut-builtin-luts');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const filePath = path.join(cacheDir, `v1-${spec.id}.cube`);
+  if (!fs.existsSync(filePath)) {
+    fs.writeFileSync(filePath, serializeBuiltinCubeLut(spec, 33), 'utf8');
+  }
+  return filePath;
+}
+
+function resolveProjectBuiltinLuts(project: ProjectPayload): ProjectPayload {
+  let changed = false;
+  const clips = project.clips.map((c) => {
+    if (!c.color?.lutPath || !isBuiltinLutPath(c.color.lutPath)) return c;
+    const resolved = resolveBuiltinLutToDisk(c.color.lutPath);
+    if (resolved === c.color.lutPath) return c;
+    changed = true;
+    return { ...c, color: { ...c.color, lutPath: resolved } };
+  });
+  return changed ? { ...project, clips } : project;
+}
 
 export function cancelActiveExport(): void {
   exportCancelled = true;
@@ -1456,10 +1482,12 @@ function writeNativeGpuManifest(
     if (
       vfx &&
       (vfx.blurBg || (vfx.filmGrain || 0) > 0.01 || (vfx.dreamGlow || 0) > 0.01 ||
-        (vfx.rgbSplit || 0) > 0.01 || (vfx.vhsRetro || 0) > 0.01 || (vfx.cinemaBars || 0) > 0.01)
+        (vfx.rgbSplit || 0) > 0.01 || (vfx.vhsRetro || 0) > 0.01 || (vfx.cinemaBars || 0) > 0.01 ||
+        (vfx.mosaic || 0) > 0.01 || (vfx.tiltShift || 0) > 0.01 || (vfx.oldFilm || 0) > 0.01 ||
+        (vfx.lightLeak || 0) > 0.01)
     ) {
       lines.push(
-        `CLIP_FX|${clipIdx}|${vfx.blurBg ? 1 : 0}|${(vfx.blurBgStrength ?? 0.65).toFixed(3)}|${(vfx.filmGrain || 0).toFixed(3)}|${(vfx.dreamGlow || 0).toFixed(3)}|${(vfx.rgbSplit || 0).toFixed(3)}|${(vfx.vhsRetro || 0).toFixed(3)}|${(vfx.cinemaBars || 0).toFixed(3)}`
+        `CLIP_FX|${clipIdx}|${vfx.blurBg ? 1 : 0}|${(vfx.blurBgStrength ?? 0.65).toFixed(3)}|${(vfx.filmGrain || 0).toFixed(3)}|${(vfx.dreamGlow || 0).toFixed(3)}|${(vfx.rgbSplit || 0).toFixed(3)}|${(vfx.vhsRetro || 0).toFixed(3)}|${(vfx.cinemaBars || 0).toFixed(3)}|${(vfx.mosaic || 0).toFixed(3)}|${(vfx.tiltShift || 0).toFixed(3)}|${(vfx.oldFilm || 0).toFixed(3)}|${(vfx.lightLeak || 0).toFixed(3)}`
       );
     }
 
@@ -1501,7 +1529,7 @@ function writeNativeGpuManifest(
     const gStart = adj.timelineStartMs;
     const gEnd = adj.timelineStartMs + adj.durationMs;
     lines.push(
-      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}`
+      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}`
     );
   }
 
@@ -1689,11 +1717,12 @@ export async function checkExportAi(project: ProjectPayload, config: ExportConfi
 }
 
 export async function runProjectExport(
-  project: ProjectPayload,
+  rawProject: ProjectPayload,
   config: ExportConfig,
   onProgress: (ev: ExportProgressEvent) => void
 ): Promise<ExportResult> {
   exportCancelled = false;
+  const project = resolveProjectBuiltinLuts(rawProject);
   const problem = checkExportInputs(project, config);
   if (problem) {
     onProgress({ stage: 'error', percent: 0, message: problem, error: problem });
@@ -1916,7 +1945,11 @@ export async function runProjectExport(
             (clip.videoFx.rgbSplit || 0) > 0.01 ||
             (clip.videoFx.vhsRetro || 0) > 0.01 ||
             (clip.videoFx.filmGrain || 0) > 0.01 ||
-            (clip.videoFx.cinemaBars || 0) > 0.01)
+            (clip.videoFx.cinemaBars || 0) > 0.01 ||
+            (clip.videoFx.mosaic || 0) > 0.01 ||
+            (clip.videoFx.tiltShift || 0) > 0.01 ||
+            (clip.videoFx.oldFilm || 0) > 0.01 ||
+            (clip.videoFx.lightLeak || 0) > 0.01)
       );
       const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
       const cpuColorFilters = buildColorFilters(clip.color, true);
@@ -2133,7 +2166,9 @@ export async function runProjectExport(
           (vClip.videoFx.denoise || vClip.videoFx.deflicker || vClip.videoFx.blurBg ||
             (vClip.videoFx.dreamGlow || 0) > 0.01 || (vClip.videoFx.rgbSplit || 0) > 0.01 ||
             (vClip.videoFx.vhsRetro || 0) > 0.01 || (vClip.videoFx.filmGrain || 0) > 0.01 ||
-            (vClip.videoFx.cinemaBars || 0) > 0.01)
+            (vClip.videoFx.cinemaBars || 0) > 0.01 || (vClip.videoFx.mosaic || 0) > 0.01 ||
+            (vClip.videoFx.tiltShift || 0) > 0.01 || (vClip.videoFx.oldFilm || 0) > 0.01 ||
+            (vClip.videoFx.lightLeak || 0) > 0.01)
       );
       const vCpuColors = buildColorFilters(vClip.color, true);
       const vHasLut = Boolean(vClip.color.enabled && vClip.color.lutPath && fs.existsSync(vClip.color.lutPath) && (vClip.color.intensity ?? 1) > 0.02);
@@ -2186,7 +2221,9 @@ export async function runProjectExport(
           adjClip.videoFx &&
             ((adjClip.videoFx.dreamGlow || 0) > 0.01 || (adjClip.videoFx.rgbSplit || 0) > 0.01 ||
               (adjClip.videoFx.vhsRetro || 0) > 0.01 || (adjClip.videoFx.filmGrain || 0) > 0.01 ||
-              (adjClip.videoFx.cinemaBars || 0) > 0.01)
+              (adjClip.videoFx.cinemaBars || 0) > 0.01 || (adjClip.videoFx.mosaic || 0) > 0.01 ||
+              (adjClip.videoFx.tiltShift || 0) > 0.01 || (adjClip.videoFx.oldFilm || 0) > 0.01 ||
+              (adjClip.videoFx.lightLeak || 0) > 0.01)
         );
         const adjHasLut = Boolean(adjClip.color.enabled && adjClip.color.lutPath && fs.existsSync(adjClip.color.lutPath) && (adjClip.color.intensity ?? 1) > 0.02);
 
@@ -2423,12 +2460,50 @@ export async function runProjectExport(
       const vhsRetro = Math.max(0, Math.min(1, vfx.vhsRetro || 0));
       const filmGrain = Math.max(0, Math.min(1, vfx.filmGrain || 0));
       const cinemaBars = Math.max(0, Math.min(1, vfx.cinemaBars || 0));
-      if (dreamGlow <= 0.01 && rgbSplit <= 0.01 && vhsRetro <= 0.01 && filmGrain <= 0.01 && cinemaBars <= 0.01) {
+      const mosaic = Math.max(0, Math.min(1, vfx.mosaic || 0));
+      const tiltShift = Math.max(0, Math.min(1, vfx.tiltShift || 0));
+      const oldFilm = Math.max(0, Math.min(1, vfx.oldFilm || 0));
+      const lightLeak = Math.max(0, Math.min(1, vfx.lightLeak || 0));
+      if (
+        dreamGlow <= 0.01 &&
+        rgbSplit <= 0.01 &&
+        vhsRetro <= 0.01 &&
+        filmGrain <= 0.01 &&
+        cinemaBars <= 0.01 &&
+        mosaic <= 0.01 &&
+        tiltShift <= 0.01 &&
+        oldFilm <= 0.01 &&
+        lightLeak <= 0.01
+      ) {
         return inLabel;
       }
 
       let cur = inLabel;
       const enOpt = enableExpr ? `:enable='${enableExpr}'` : '';
+
+      if (mosaic > 0.01) {
+        const blockPx = Math.max(4, Math.round((4 + mosaic * 42) * (outW / 1080)));
+        const mw = Math.max(8, Math.round(outW / blockPx));
+        const mh = Math.max(8, Math.round(outH / blockPx));
+        const mOut = `${tagPrefix}mos`;
+        filterParts.push(`[${cur}]scale=${mw}:${mh}:flags=area,scale=${outW}:${outH}:flags=neighbor[${mOut}]`);
+        cur = mOut;
+      }
+
+      if (tiltShift > 0.01) {
+        const sigma = Math.max(4, Math.round((6 + tiltShift * 18) * (outW / 1080)));
+        const ts0 = `${tagPrefix}ts0`;
+        const ts1 = `${tagPrefix}ts1`;
+        const tsb = `${tagPrefix}tsb`;
+        const tso = `${tagPrefix}tso`;
+        const wFactor = (0.35 + tiltShift * 0.65).toFixed(3);
+        filterParts.push(`[${cur}]format=yuv420p,split=2[${ts0}][${ts1}]`);
+        filterParts.push(`[${ts1}]gblur=sigma=${sigma}[${tsb}]`);
+        filterParts.push(
+          `[${ts0}][${tsb}]blend=all_expr='A*(1-${wFactor}*clip((abs(Y/H-0.5)-0.12)/0.30,0,1))+B*(${wFactor}*clip((abs(Y/H-0.5)-0.12)/0.30,0,1))'${enOpt}[${tso}]`
+        );
+        cur = tso;
+      }
 
       if (dreamGlow > 0.01) {
         const sigma = Math.max(6, Math.round((8 + dreamGlow * 18) * (outW / 1080)));
@@ -2456,6 +2531,22 @@ export async function runProjectExport(
       if (filmGrain > 0.01) {
         const strength = Math.max(4, Math.round(6 + filmGrain * 30));
         simpleChain.push('format=yuv420p', `noise=alls=${strength}:allf=t+u${enOpt}`);
+      }
+      if (oldFilm > 0.01) {
+        const k = oldFilm * 0.72;
+        const ik = 1 - k;
+        const rr = (ik + k * 0.393).toFixed(3), rg = (k * 0.769).toFixed(3), rb = (k * 0.189).toFixed(3);
+        const gr = (k * 0.349).toFixed(3), gg = (ik + k * 0.686).toFixed(3), gb = (k * 0.168).toFixed(3);
+        const br = (k * 0.272).toFixed(3), bg = (k * 0.534).toFixed(3), bb = (ik + k * 0.131).toFixed(3);
+        simpleChain.push(
+          `colorchannelmixer=${rr}:${rg}:${rb}:0:${gr}:${gg}:${gb}:0:${br}:${bg}:${bb}:0${enOpt}`,
+          `vignette=angle=${(0.4 + oldFilm * 0.65).toFixed(2)}:eval=init`
+        );
+      }
+      if (lightLeak > 0.01) {
+        const warmR = (lightLeak * 0.14).toFixed(3);
+        const warmG = (lightLeak * 0.05).toFixed(3);
+        simpleChain.push(`colorbalance=rm=${warmR}:gm=${warmG}:rh=${warmR}:gh=${warmG}${enOpt}`);
       }
       if (cinemaBars > 0.01) {
         const barH = Math.max(2, Math.round(outH * 0.135 * cinemaBars));
@@ -2866,12 +2957,18 @@ export async function runProjectExport(
               tr.type === 'dissolve' ||
               tr.type === 'film_dissolve' ||
               tr.type === 'zoomin' ||
+              tr.type === 'cross_zoom' ||
+              tr.type === 'glitch_cut' ||
+              tr.type === 'light_burn' ||
               tr.type === 'additive_dissolve' ||
               tr.type === 'wipeleft' ||
               tr.type === 'wiperight' ||
+              tr.type === 'split_open' ||
               tr.type === 'circleopen')
         );
-      const needsAlphaOutTail = outTailActiveInChunk && outTail?.type === 'additive_dissolve';
+      const needsAlphaOutTail =
+        outTailActiveInChunk &&
+        (outTail?.type === 'additive_dissolve' || outTail?.type === 'cross_zoom' || outTail?.type === 'light_burn');
 
       const needsAlphaOtherThanFade =
         sourceMayHaveAlpha ||
@@ -2901,7 +2998,7 @@ export async function runProjectExport(
         Math.abs(clip.transform.y) < 0.002 &&
         !(clip.keyframes?.x && clip.keyframes.x.length > 0) &&
         !(clip.keyframes?.y && clip.keyframes.y.length > 0) &&
-        !(trActiveInChunk && tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright')) &&
+        !(trActiveInChunk && tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright' || tr.type === 'whip_left' || tr.type === 'whip_right')) &&
         anim?.comboType !== 'ken_burns_in' &&
         anim?.comboType !== 'ken_burns_out' &&
         !ffmpegBlendMode(clip.transform.blendMode) &&
@@ -2963,15 +3060,28 @@ export async function runProjectExport(
           postChain.push(`fade=t=out:st=${cutStr}:d=${halfStr}:color=black`);
         } else if (outTail.type === 'dip_white') {
           postChain.push(`fade=t=out:st=${cutStr}:d=${halfStr}:color=white`);
-        } else if (outTail.type === 'additive_dissolve') {
+        } else if (outTail.type === 'additive_dissolve' || outTail.type === 'cross_zoom' || outTail.type === 'light_burn') {
           postChain.push(`fade=t=out:st=${cutStr}:d=${outTailSecNum.toFixed(4)}:alpha=1`);
         }
       }
       if (trActiveInChunk && tr && trDurSecNum > 0.03) {
         const trDurStr = trDurSecNum.toFixed(4);
         const trEndStr = (localTlStartNum + trDurSecNum).toFixed(4);
-        if (tr.type === 'fade' || tr.type === 'dissolve' || tr.type === 'film_dissolve' || tr.type === 'zoomin') {
+        if (tr.type === 'fade' || tr.type === 'dissolve' || tr.type === 'film_dissolve' || tr.type === 'zoomin' || tr.type === 'cross_zoom') {
           postChain.push(`fade=t=in:st=${localTlStart}:d=${trDurStr}:alpha=1`);
+          if (tr.type === 'cross_zoom') {
+            postChain.push(`gblur=sigma=8:enable='between(t,${localTlStart},${trEndStr})'`);
+          }
+        } else if (tr.type === 'whip_left' || tr.type === 'whip_right') {
+          postChain.push(`gblur=sigma=10:enable='between(t,${localTlStart},${trEndStr})'`);
+        } else if (tr.type === 'glitch_cut') {
+          postChain.push(`fade=t=in:st=${localTlStart}:d=${(trDurSecNum * 0.45).toFixed(4)}:alpha=1`);
+          postChain.push(`rgbashift=rh=-14:bh=14:enable='between(t,${localTlStart},${trEndStr})'`);
+        } else if (tr.type === 'light_burn') {
+          postChain.push(`fade=t=in:st=${localTlStart}:d=${trDurStr}:alpha=1`);
+          postChain.push(
+            `eq=brightness='if(lt(t,${trEndStr}),0.38*sin(PI*(t-${localTlStart})/${trDurStr}),0)':eval=frame`
+          );
         } else if (tr.type === 'additive_dissolve') {
           postChain.push(`fade=t=in:st=${localTlStart}:d=${trDurStr}:alpha=1`);
           postChain.push(
@@ -2996,6 +3106,10 @@ export async function runProjectExport(
         } else if (tr.type === 'circleopen') {
           postChain.push(
             `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(T,${trEndStr}),if(lte(hypot(X-W/2,Y-H/2),hypot(W,H)*0.55*(T-${localTlStart})/${trDurStr}),alpha(X,Y),0),alpha(X,Y))'`
+          );
+        } else if (tr.type === 'split_open') {
+          postChain.push(
+            `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(T,${trEndStr}),if(lte(abs(Y-H/2),(H/2)*(T-${localTlStart})/${trDurStr}),alpha(X,Y),0),alpha(X,Y))'`
           );
         }
       }
@@ -3124,9 +3238,9 @@ export async function runProjectExport(
           : null;
 
       let slideTerm = '';
-      if (trActiveInChunk && tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright')) {
+      if (trActiveInChunk && tr && trDurSecNum > 0.03 && (tr.type === 'slideleft' || tr.type === 'slideright' || tr.type === 'whip_left' || tr.type === 'whip_right')) {
         const trEndStr = (localTlStartNum + trDurSecNum).toFixed(4);
-        const sign = tr.type === 'slideleft' ? '+' : '-';
+        const sign = tr.type === 'slideleft' || tr.type === 'whip_left' ? '+' : '-';
         slideTerm = `${sign}if(lt(t,${trEndStr}),W*(1-(t-${localTlStart})/${trDurSecNum.toFixed(4)}),0)`;
       }
       const baseOxInner = xKfExpr
@@ -4079,9 +4193,10 @@ let activeProbeSeq = 0;
  * AAC audio bitrate, measures real encoded bytes on disk, and cleans up the temp file immediately.
  */
 export async function probeRealExportSize(
-  project: ProjectPayload,
+  rawProject: ProjectPayload,
   config: ExportConfig
 ): Promise<ExportSizeProbeResult> {
+  const project = resolveProjectBuiltinLuts(rawProject);
   const mySeq = ++activeProbeSeq;
   if (activeProbeChild) {
     try {

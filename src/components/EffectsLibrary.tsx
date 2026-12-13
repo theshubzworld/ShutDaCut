@@ -17,6 +17,12 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
+import {
+  BUILTIN_LUTS,
+  BUILTIN_LUT_CATEGORIES,
+  makeBuiltinLutPath,
+  type BuiltinLutCategory,
+} from '../../shared/builtinLuts';
 import { TRANSITION_CATALOG } from '../../shared/transitions';
 import type {
   ClipVideoFx,
@@ -43,7 +49,20 @@ function loadFavoritePaths(): Set<string> {
 }
 
 const BUILTIN_VIDEO_FX: Array<{
-  key: keyof Pick<ClipVideoFx, 'filmGrain' | 'dreamGlow' | 'rgbSplit' | 'vhsRetro' | 'cinemaBars'>;
+  key: keyof Pick<
+    ClipVideoFx,
+    | 'filmGrain'
+    | 'dreamGlow'
+    | 'rgbSplit'
+    | 'vhsRetro'
+    | 'cinemaBars'
+    | 'mosaic'
+    | 'tiltShift'
+    | 'oldFilm'
+    | 'lightLeak'
+    | 'impactShake'
+    | 'whipBlur'
+  >;
   label: string;
   desc: string;
   defaultVal: number;
@@ -57,11 +76,32 @@ const BUILTIN_VIDEO_FX: Array<{
     previewGrad: 'radial-gradient(circle at 60% 40%, rgba(255,220,170,0.85), rgba(242,140,40,0.25) 55%, #12151f 100%)',
   },
   {
+    key: 'lightLeak',
+    label: 'Optical Light Leak',
+    desc: 'Procedural warm amber & coral anamorphic edge flare',
+    defaultVal: 0.6,
+    previewGrad: 'radial-gradient(circle at 18% 32%, rgba(255,220,140,0.92), rgba(249,115,22,0.5) 45%, rgba(185,28,28,0.25) 75%, #11131a 100%)',
+  },
+  {
     key: 'filmGrain',
     label: '35mm Film Grain',
     desc: 'Organic 24fps analog film texture',
     defaultVal: 0.55,
     previewGrad: 'linear-gradient(135deg, #272b36 0%, #3d3f4a 50%, #171a21 100%)',
+  },
+  {
+    key: 'oldFilm',
+    label: 'Vintage 8mm',
+    desc: 'Archival sepia matrix, vertical scratches & projector flicker',
+    defaultVal: 0.65,
+    previewGrad: 'radial-gradient(circle at 50% 50%, #9b7a4c 0%, #5c4527 65%, #181108 100%)',
+  },
+  {
+    key: 'tiltShift',
+    label: 'Tilt-Shift Bokeh',
+    desc: 'Selective miniature focus band with creamy top/bottom blur',
+    defaultVal: 0.7,
+    previewGrad: 'linear-gradient(180deg, rgba(14,18,28,0.9) 0%, #38bdf8 46%, #f8fafc 50%, #38bdf8 54%, rgba(14,18,28,0.9) 100%)',
   },
   {
     key: 'rgbSplit',
@@ -78,11 +118,32 @@ const BUILTIN_VIDEO_FX: Array<{
     previewGrad: 'repeating-linear-gradient(0deg, #1b1830 0px, #1b1830 2px, #2b2448 2px, #2b2448 4px)',
   },
   {
+    key: 'mosaic',
+    label: 'Pixel Mosaic',
+    desc: 'Clean block-quantized pixelate / censor shader',
+    defaultVal: 0.5,
+    previewGrad: 'repeating-conic-gradient(#263042 0% 25%, #3b4b66 0% 50%) 0 0 / 12px 12px',
+  },
+  {
     key: 'cinemaBars',
     label: 'Cinema 2.39:1',
     desc: 'Crisp anamorphic widescreen letterbox bars',
     defaultVal: 1.0,
     previewGrad: 'linear-gradient(180deg, #000 0%, #000 24%, #253449 25%, #3b4f6b 75%, #000 76%, #000 100%)',
+  },
+  {
+    key: 'impactShake',
+    label: 'Impact Shake',
+    desc: 'Beat-synced damped camera jolt at clip entry',
+    defaultVal: 0.65,
+    previewGrad: 'linear-gradient(115deg, #0f172a 0%, #f97316 45%, #ef4444 55%, #0f172a 100%)',
+  },
+  {
+    key: 'whipBlur',
+    label: 'Whip Entry Blur',
+    desc: 'Fast directional kinetic blur decaying into sharp focus',
+    defaultVal: 0.7,
+    previewGrad: 'linear-gradient(90deg, #0f172a 0%, #38bdf8 35%, #e2e8f0 50%, #38bdf8 65%, #0f172a 100%)',
   },
 ];
 
@@ -160,7 +221,9 @@ export const EffectsLibrary: React.FC = () => {
     pushToast,
   } = useEditorStore();
 
-  const [section, setSection] = useState<'pack' | 'fx' | 'transitions' | 'split'>('pack');
+  const [section, setSection] = useState<'luts' | 'fx' | 'transitions' | 'split' | 'pack'>('luts');
+  const [builtinLutCat, setBuiltinLutCat] = useState<'all' | BuiltinLutCategory>('all');
+  const [builtinLutSearch, setBuiltinLutSearch] = useState('');
   const [packScan, setPackScan] = useState<LocalEffectsScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -338,6 +401,15 @@ export const EffectsLibrary: React.FC = () => {
     });
   }, [packScan, category, selectedGroup, search, favoritesOnly, favorites]);
 
+  const filteredBuiltinLuts = useMemo(() => {
+    const q = builtinLutSearch.trim().toLowerCase();
+    return BUILTIN_LUTS.filter((lut) => {
+      if (builtinLutCat !== 'all' && lut.category !== builtinLutCat) return false;
+      if (q && !lut.name.toLowerCase().includes(q) && !lut.desc.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [builtinLutCat, builtinLutSearch]);
+
   const handleApplyEffectItem = async (item: LocalEffectItem) => {
     clearHoverPreview();
     if (item.category === 'lut') {
@@ -376,15 +448,16 @@ export const EffectsLibrary: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-      {/* Sub-tabs: Pack | FX | Trans | Split */}
+      {/* Sub-tabs: LUTs | FX | Trans | Split | Pack */}
       <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           {(
             [
-              { id: 'pack', label: 'Pack', icon: Sparkles },
+              { id: 'luts', label: 'LUTs', icon: Palette },
               { id: 'fx', label: 'FX', icon: Zap },
               { id: 'transitions', label: 'Trans', icon: Wand2 },
               { id: 'split', label: 'Split', icon: LayoutGrid },
+              { id: 'pack', label: 'Pack', icon: Sparkles },
             ] as const
           ).map(({ id, label, icon: Icon }) => (
             <button
@@ -395,7 +468,7 @@ export const EffectsLibrary: React.FC = () => {
                 stopAudition();
                 setSection(id);
               }}
-              className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors min-w-0 ${
+              className={`h-6 px-1 rounded text-[9.5px] font-medium flex items-center justify-center gap-0.5 border transition-colors min-w-0 ${
                 section === id
                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
                   : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
@@ -407,6 +480,114 @@ export const EffectsLibrary: React.FC = () => {
           ))}
         </div>
       </div>
+
+      {/* BUILT-IN ORIGINAL STUDIO 3D LUTs (Zero Downloads Needed · 1:1 GPU & FFmpeg Parity) */}
+      {section === 'luts' && (
+        <>
+          <div className="p-2.5 space-y-2 border-b border-[var(--hairline)] shrink-0">
+            <div className="relative">
+              <Search className="w-3 h-3 text-[#636976] absolute left-2 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={builtinLutSearch}
+                onChange={(e) => setBuiltinLutSearch(e.target.value)}
+                placeholder={`Search ${BUILTIN_LUTS.length} built-in Studio 3D LUTs…`}
+                className="w-full h-6 pl-6 pr-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder-[#636976] outline-none focus:border-signal-500/60"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {BUILTIN_LUT_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setBuiltinLutCat(cat.id)}
+                  className={`h-5 px-1.5 rounded text-[9px] font-medium border transition-colors ${
+                    builtinLutCat === cat.id
+                      ? 'bg-signal-500/20 text-signal-500 border-signal-500/50 font-bold'
+                      : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+            {activeLutPath && (
+              <div className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-signal-500/12 border border-signal-500/35 text-[9px]">
+                <span className="text-signal-500 font-semibold truncate">
+                  LUT: {activeLutClip?.color.lutName || 'Active'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => applyCubeLutToSelected(null, undefined, { preferMainFootage: true })}
+                  className="text-rose-400 hover:text-rose-300 font-mono shrink-0"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5">
+            <div className="grid grid-cols-2 gap-1.5">
+              {filteredBuiltinLuts.map((lut) => {
+                const lutUri = makeBuiltinLutPath(lut.id);
+                const isActive = activeLutPath === lutUri;
+                const thumb = getOrQueueLutThumb(lutUri);
+                return (
+                  <button
+                    key={lut.id}
+                    type="button"
+                    onMouseEnter={() =>
+                      scheduleHoverPreview({
+                        kind: 'lut',
+                        label: `${lut.name} (Studio LUT)`,
+                        lutPath: lutUri,
+                      })
+                    }
+                    onMouseLeave={clearHoverPreview}
+                    onClick={() => {
+                      clearHoverPreview();
+                      applyCubeLutToSelected(isActive ? null : lutUri, isActive ? undefined : lut.name, {
+                        preferMainFootage: true,
+                      });
+                    }}
+                    title={`${lut.name} — ${lut.desc}. Hover to preview, click to ${isActive ? 'clear' : 'apply'}.`}
+                    className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors ${
+                      isActive
+                        ? 'border-signal-500 ring-1 ring-signal-500/40'
+                        : 'border-[var(--hairline)] hover:border-signal-500/60'
+                    }`}
+                  >
+                    <div className="h-14 bg-[#08090B] relative flex items-center justify-center overflow-hidden">
+                      {thumb ? (
+                        <img
+                          src={thumb}
+                          alt={lut.name}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                        />
+                      ) : (
+                        <Palette className="w-4 h-4 text-signal-500/80" />
+                      )}
+                      <span
+                        className={`absolute top-1 left-1 px-1 py-0.5 rounded text-[8px] font-mono uppercase ${
+                          isActive ? 'bg-signal-500 text-[#0C0D0F] font-bold' : 'bg-black/75 text-white'
+                        }`}
+                      >
+                        {isActive ? 'ACTIVE' : lut.category}
+                      </span>
+                    </div>
+                    <div className="px-1.5 py-1">
+                      <div className="text-[10px] font-semibold text-[#F1F3F5] truncate">{lut.name}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[9px] text-[#636976] leading-relaxed mt-2.5">
+              Synthesized clean-room 3D LUTs. Use the <strong>Pack</strong> tab to link external .CUBE packs like Shubz AI Labs 100 Cinema LUTs.
+            </p>
+          </div>
+        </>
+      )}
 
       {/* BUILT-IN VIDEO FX SHADERS & ADJUSTMENT LAYERS (Zero Downloads Needed!) */}
       {section === 'fx' && (

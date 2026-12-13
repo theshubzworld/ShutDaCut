@@ -1492,6 +1492,46 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       onChange={(cinemaBars) => updateSelectedVideoFx({ cinemaBars })}
                     />
                     <ProSliderRow
+                      label="Optical Light Leak"
+                      value={visualClip.videoFx?.lightLeak ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.lightLeak ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(lightLeak) => updateSelectedVideoFx({ lightLeak })}
+                    />
+                    <ProSliderRow
+                      label="Tilt-Shift Bokeh"
+                      value={visualClip.videoFx?.tiltShift ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.tiltShift ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(tiltShift) => updateSelectedVideoFx({ tiltShift })}
+                    />
+                    <ProSliderRow
+                      label="Vintage 8mm"
+                      value={visualClip.videoFx?.oldFilm ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.oldFilm ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(oldFilm) => updateSelectedVideoFx({ oldFilm })}
+                    />
+                    <ProSliderRow
+                      label="Pixel Mosaic"
+                      value={visualClip.videoFx?.mosaic ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.mosaic ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(mosaic) => updateSelectedVideoFx({ mosaic })}
+                    />
+                    <ProSliderRow
                       label="Impact Shake"
                       value={visualClip.videoFx?.impactShake ?? 0}
                       min={0}
