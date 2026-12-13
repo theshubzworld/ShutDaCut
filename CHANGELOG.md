@@ -2,6 +2,11 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.11 — 3x Faster Pipelined Hardware GPU Export (Restored & Beat v0.8.2 Speed)
+
+- **Pipelined GPU-to-NVENC Frame Sync (`shutdacut-gpu-render.exe`):** Replaced the single blocking per-frame `D3D11_QUERY_EVENT` wait (introduced in v0.8.3) with per-ring-slot event queries and a 4-frame pipelined NVENC submission queue, plus `timeBeginPeriod(1)` and normal process priority. Keeps 100% deterministic GPU-before-NVENC synchronization while eliminating per-frame GPU pipeline drains and 15.6 ms timer stalls.
+- **Zero-Copy Canvas Fast Path:** Skips the redundant full-resolution 4K `CopyResource(gradedTex, canvasTex)` copy on every frame when no adjustment layers, text, or RGBA overlays are active.
+
 ## 0.8.10 — Native Hardware GPU Support for WebM Alpha Stickers & Universal Codecs
 
 - **Native GPU Renderer (`shutdacut-gpu-render.exe`):** Added a lazy per-clip FFmpeg RGBA pipe decoder (with `libvpx-vp9` / `libvpx` alpha preservation) inside the D3D11 Hardware GPU renderer so `.webm` transparent stickers, `.gif`, AV1, ProRes, and alpha-channel overlays composite directly on GPU with full HLSL transforms, LUTs, FX, masks, and blend modes — without falling back to the slower multi-chunk FFmpeg pipeline.

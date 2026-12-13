@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -38,8 +39,10 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <timeapi.h>
 
 #pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "winmm.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "d2d1.lib")
@@ -2271,25 +2274,29 @@ static int runRender(const RenderJob& job) {
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC vpInDesc = {};
     vpInDesc.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-    ComPtr<ID3D11VideoProcessorInputView> vpInView;
-    if (FAILED(vdev->CreateVideoProcessorInputView(gradedTex.Get(), vpEnum.Get(), &vpInDesc, &vpInView))) {
+    ComPtr<ID3D11VideoProcessorInputView> vpInView, vpCanvasInView;
+    if (FAILED(vdev->CreateVideoProcessorInputView(gradedTex.Get(), vpEnum.Get(), &vpInDesc, &vpInView)) ||
+        FAILED(vdev->CreateVideoProcessorInputView(canvasTex.Get(), vpEnum.Get(), &vpInDesc, &vpCanvasInView))) {
         fprintf(stderr, "ERROR: CreateVideoProcessorInputView failed\n");
         return 11;
     }
 
     // The Media Foundation encoder can consume a shared surface on a separate GPU queue.
-    // Reference counts alone don't tell us when the video processor has finished writing it.
+    // Use per-slot event queries + a 4-frame pipelined submission queue so GPU rendering
+    // overlaps NVENC encoding at full speed while still guaranteeing every surface is
+    // finished before WriteSample touches it!
     D3D11_QUERY_DESC readyDesc = { D3D11_QUERY_EVENT, 0 };
-    ComPtr<ID3D11Query> frameReady;
-    if (FAILED(dev->CreateQuery(&readyDesc, &frameReady))) {
-        fprintf(stderr, "ERROR: Cannot synchronize hardware encoder surfaces\n");
-        return 18;
-    }
     constexpr int RING_N = 12;
+    constexpr size_t DEFER_ENC_FRAMES = 4;
+    ComPtr<ID3D11Query> frameReady[RING_N];
     ComPtr<ID3D11Texture2D> outNv12Ring[RING_N];
     ComPtr<ID3D11VideoProcessorOutputView> vpOutViews[RING_N];
     ULONG ringBaseRef[RING_N] = {};
     for (int i = 0; i < RING_N; ++i) {
+        if (FAILED(dev->CreateQuery(&readyDesc, &frameReady[i]))) {
+            fprintf(stderr, "ERROR: Cannot synchronize hardware encoder surfaces\n");
+            return 18;
+        }
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = job.width;
         td.Height = job.height;
@@ -2439,6 +2446,53 @@ static int runRender(const RenderJob& job) {
     const float blendFactor[4] = { 0, 0, 0, 0 };
 
     auto tStart = std::chrono::steady_clock::now();
+
+    struct PendingEncFrame {
+        int frameIdx;
+        int ringIdx;
+    };
+    std::deque<PendingEncFrame> pendingEnc;
+
+    auto submitReadyFrame = [&](const PendingEncFrame& pf) -> int {
+        const auto waitStart = std::chrono::steady_clock::now();
+        for (;;) {
+            const HRESULT ready = ctx->GetData(frameReady[pf.ringIdx].Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            if (ready == S_OK) break;
+            const auto waited = std::chrono::steady_clock::now() - waitStart;
+            if (FAILED(ready) || waited >= std::chrono::seconds(5)) {
+                fprintf(stderr, "ERROR: GPU frame %d did not complete (hr=0x%08X)\n", pf.frameIdx, (unsigned)ready);
+                return 18;
+            }
+            if (waited < std::chrono::milliseconds(1)) SwitchToThread();
+            else Sleep(1);
+        }
+
+        // Pass 5: Zero-Copy WriteSample to Hardware NVENC MFT straight from VRAM!
+        ComPtr<IMFMediaBuffer> outBuf;
+        if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), outNv12Ring[pf.ringIdx].Get(), 0, FALSE, &outBuf))) {
+            fprintf(stderr, "ERROR: MFCreateDXGISurfaceBuffer failed at frame %d\n", pf.frameIdx);
+            return 18;
+        }
+        ComPtr<IMF2DBuffer> buf2d;
+        if (SUCCEEDED(outBuf.As(&buf2d))) {
+            DWORD len = 0;
+            if (SUCCEEDED(buf2d->GetContiguousLength(&len))) outBuf->SetCurrentLength(len);
+        }
+        ComPtr<IMFSample> outSample;
+        MFCreateSample(&outSample);
+        outSample->AddBuffer(outBuf.Get());
+        outSample->SetSampleTime((LONGLONG)pf.frameIdx * frameDur100ns);
+        outSample->SetSampleDuration(frameDur100ns);
+
+        HRESULT whr = writer->WriteSample(streamIdx, outSample.Get());
+        if (FAILED(whr)) {
+            fprintf(stderr, "ERROR: WriteSample failed at frame %d (hr=0x%08X)\n", pf.frameIdx, (unsigned)whr);
+            return 19;
+        }
+        return 0;
+    };
+
+    const bool hasAnyPostComposite = !job.texts.empty() || !job.overlays.empty();
 
     for (int f = 0; f < totalFrames; ++f) {
         double tMs = job.rangeStartMs + ((double)f * 1000.0) / (double)job.fps;
@@ -2730,8 +2784,13 @@ static int runRender(const RenderJob& job) {
             if (g.enabled && tMs >= g.tlStartMs && tMs < g.tlEndMs) activeGrades.push_back(&g);
         }
 
+        bool usedGradedTex = true;
         if (activeGrades.empty()) {
-            ctx->CopyResource(gradedTex.Get(), canvasTex.Get());
+            if (hasAnyPostComposite) {
+                ctx->CopyResource(gradedTex.Get(), canvasTex.Get());
+            } else {
+                usedGradedTex = false;
+            }
         } else {
             ctx->PSSetShader(gradePs.Get(), nullptr, 0);
             for (size_t gi = 0; gi < activeGrades.size(); ++gi) {
@@ -2984,48 +3043,21 @@ static int runRender(const RenderJob& job) {
         }
         D3D11_VIDEO_PROCESSOR_STREAM stream = {};
         stream.Enable = TRUE;
-        stream.pInputSurface = vpInView.Get();
+        stream.pInputSurface = usedGradedTex ? vpInView.Get() : vpCanvasInView.Get();
         HRESULT blt = vctx->VideoProcessorBlt(vp.Get(), vpOutViews[ringIdx].Get(), (UINT)f, 1, &stream);
         if (FAILED(blt)) {
             fprintf(stderr, "ERROR: Video conversion failed at frame %d (hr=0x%08X)\n", f, (unsigned)blt);
             return 18;
         }
-        ctx->End(frameReady.Get());
+        ctx->End(frameReady[ringIdx].Get());
         ctx->Flush();
-        const auto waitStart = std::chrono::steady_clock::now();
-        for (;;) {
-            const HRESULT ready = ctx->GetData(frameReady.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
-            if (ready == S_OK) break;
-            const auto waited = std::chrono::steady_clock::now() - waitStart;
-            if (FAILED(ready) || waited >= std::chrono::seconds(5)) {
-                fprintf(stderr, "ERROR: GPU frame %d did not complete (hr=0x%08X)\n", f, (unsigned)ready);
-                return 18;
-            }
-            if (waited < std::chrono::milliseconds(1)) SwitchToThread();
-            else Sleep(1);
-        }
+        pendingEnc.push_back({ f, ringIdx });
 
-        // Pass 5: Zero-Copy WriteSample to Hardware NVENC MFT straight from VRAM!
-        ComPtr<IMFMediaBuffer> outBuf;
-        if (FAILED(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), outNv12Ring[ringIdx].Get(), 0, FALSE, &outBuf))) {
-            fprintf(stderr, "ERROR: MFCreateDXGISurfaceBuffer failed at frame %d\n", f);
-            return 18;
-        }
-        ComPtr<IMF2DBuffer> buf2d;
-        if (SUCCEEDED(outBuf.As(&buf2d))) {
-            DWORD len = 0;
-            if (SUCCEEDED(buf2d->GetContiguousLength(&len))) outBuf->SetCurrentLength(len);
-        }
-        ComPtr<IMFSample> outSample;
-        MFCreateSample(&outSample);
-        outSample->AddBuffer(outBuf.Get());
-        outSample->SetSampleTime((LONGLONG)f * frameDur100ns);
-        outSample->SetSampleDuration(frameDur100ns);
-
-        HRESULT whr = writer->WriteSample(streamIdx, outSample.Get());
-        if (FAILED(whr)) {
-            fprintf(stderr, "ERROR: WriteSample failed at frame %d (hr=0x%08X)\n", f, (unsigned)whr);
-            return 19;
+        if (pendingEnc.size() >= DEFER_ENC_FRAMES) {
+            PendingEncFrame pf = pendingEnc.front();
+            pendingEnc.pop_front();
+            int subRc = submitReadyFrame(pf);
+            if (subRc != 0) return subRc;
         }
 
         if (f % 30 == 0 || f == totalFrames - 1) {
@@ -3035,6 +3067,13 @@ static int runRender(const RenderJob& job) {
             fprintf(stderr, "PROGRESS|%d|%d|%.2f|%.2f|%.1f\n", f + 1, totalFrames, renSec, spd, spd * job.fps);
             fflush(stderr);
         }
+    }
+
+    while (!pendingEnc.empty()) {
+        PendingEncFrame pf = pendingEnc.front();
+        pendingEnc.pop_front();
+        int subRc = submitReadyFrame(pf);
+        if (subRc != 0) return subRc;
     }
 
     for (auto& d : decoders) d.close();
@@ -3057,18 +3096,18 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-
     RenderJob job;
     if (!loadRenderManifest(argv[1], job)) {
         fprintf(stderr, "ERROR: Failed to load render manifest: %s\n", argv[1]);
         return 2;
     }
 
+    timeBeginPeriod(1);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION);
     int rc = runRender(job);
     MFShutdown();
     CoUninitialize();
+    timeEndPeriod(1);
     return rc;
 }
