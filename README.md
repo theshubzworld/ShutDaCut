@@ -5,7 +5,8 @@
 <br>
 
 ### Cut. Caption. Grade. Upscale.
-**A free, Windows-first AI video studio with 60fps editing, a native C++ Direct3D 11 Hardware GPU render engine, Groq Whisper word-synced lyrics, Premiere-style Color &amp; EQ, and NVIDIA NGX 4K upscaling — no account, no watermark, no subscription.**
+
+**Free video editing for Windows 10 and 11.** No account, subscription or watermark.
 
 <br>
 
@@ -28,184 +29,140 @@
 [**Quick start**](#-quick-start) ·
 [**Features**](#-features) ·
 [**Design Systems**](#-appearance-studio--8-design-systems) ·
-[**MCP Server**](#-shutdacut-mcp-server-ai-agent-editing) ·
+[**AI editing**](#-shutdacut-mcp-server-ai-agent-editing) ·
 [**Shortcuts**](#-keyboard-shortcuts) ·
-[**Groq Whisper**](#-groq-whisper-subtitles--lyrics) ·
-[**NVIDIA NGX**](#-optional-nvidia-ngx-ai-upscaler) ·
+[**Captions**](#-groq-whisper-subtitles--lyrics) ·
+[**RTX upscaling**](#-optional-nvidia-ngx-ai-upscaler) ·
 [**Privacy**](#-privacy-by-design) ·
 [**Build**](#-building-from-source) ·
 [**Changelog**](CHANGELOG.md) · [**License**](LICENSE)
 
 </div>
 
-<sub>
-
-> The v0.8.8 Windows installer is unsigned. Download it from the official release and compare its SHA-256 with `3d2c68e965c4f8dd17b81e212f713053a0bf39972222fe7c7897038e3ad2a29e`. Stop if the hashes differ.
-
-</sub>
-
 ---
 
 ## ✨ Why ShutDaCut
 
-Modern desktop editors either lock captions and 4K export behind monthly paywalls, or require accounts and cloud uploads just to trim a 30-second clip. **ShutDaCut** is a native Windows desktop studio built for instant speed, Premiere-style control, and 100% local ownership.
-
-| You want to… | Shortcut / Tool | What happens |
-| :-- | :-: | :-- |
-| ✂️ Split, ripple-trim, dissolve or slip/slide | `B` / `Q` / `W` / `Y` / `Shift+D` | Zero-glitch blade cuts, true A→B Cross Dissolves, 1-frame stepping (`←`/`→`), and edge auto-scroll. |
-| ⚡ Speed curves, animations & cleanup | **Inspector → Video** | 6 Speed Curves + Smooth Slow-Mo, 15 In/Out/Combo animations, Blurred Bg, De-Noise, De-Flicker & 2-Pass Stabilize. |
-| ◆ Keyframe motion & volume | **Inspector `◆`** | Animate Scale, Pos X/Y, Rotation, Opacity & Volume with timeline diamonds and 1:1 Hardware GPU export. |
-| 🎨 Grade with WebGL2 3D `.CUBE` LUTs & Adjustment Layers | **Color / Effects** | Full-res GPU LUTs with Live Hover Preview, auto-generated LUT thumbnails, AI Color Match & Adjustment Layers. |
-| ✨ Stack overlays, built-in Video FX & custom fonts | **Media \| Effects** | Link any local folder (`.cube`, `.mp4`, `.png`, `.webm`, `.mp3`, `.ttf`) with Pack folders, ★ Favorites, ▶ Audio Audition & 5 built-in FX shaders. |
-| 🎙️ Detect Beats, Sync Audio, Voice FX & Captions | **Timeline / Audio / Script** | 1-click Beat Detection (snap markers + BPM), Audio Waveform Sync, 6 Voice Changers & multi-track karaoke. |
-| 📁 Keep everything in one folder | **Universal Workspace** | One customizable `ShutDaCut\` folder holds `Projects`, `Exports`, `Upscaled`, `Snapshots`, Recent & Autosave. |
-| 🔌 Built-in 33-Tool MCP Server | **Top Bar → `MCP`** | Let **Antigravity, Claude Desktop, or Cursor** edit your live timeline, remove silence, add 100 motion titles, inspect live PNG frames (`capture_monitor_frame`) & export Hardware GPU MP4s. |
-| 🎨 Full-Transformation Design Systems | **Appearance Studio** | **8 Design Systems** (Nixtio Bento, Apple Liquid Glass, Alabaster Ink, Obsidian Dot & more) with **LUT-style Live Hover Preview**, live Icon Packs & Floating/Docked layouts. |
-| 🚀 Export a 4K60 project | **Export Studio (`Hardware GPU`)** | A 4m 58s timeline exported in 2m 20.8s on an RTX 4050 Laptop GPU. Results vary by project and hardware. |
-
-### ShutDaCut at a glance
-
-| | **ShutDaCut** | CapCut Desktop | Premiere Pro |
-| :-- | :-: | :-: | :-: |
-| Price | **Free for personal and client editing** | Pro subscription paywalls | Monthly subscription |
-| Watermarks & login | **Zero watermarks, no account** | Account + Pro locks | Creative Cloud required |
-| Hardware GPU Export (`4K60`) | ✅ **Native C++ D3D11** | ✅ | ✅ Mercury GPU |
-| 60fps multi-track timeline + Keyframing + Speed Curves | ✅ Hardware GPU + FFmpeg fallback | 🔒 Pro curves | ✅ |
-| 1-Click Audio Waveform Sync & 2-Pass Video Stabilize | ✅ Built-in (`vidstab`) | 🔒 Pro | ✅ |
-| 3D `.CUBE` LUTs, Blend Modes & Local Asset Packs | ✅ + Custom `.TTF`/`.OTF` Fonts | 🔒 Pro | ✅ |
-| Word-synced karaoke, Hinglish & AI Translation | ✅ Free BYOK Groq | 🔒 Pro | ⚠️ Basic |
-| Live WebAudio 3-Band EQ, Voice Changer & Cut Silence | ✅ Real-time + exported | ⚠️ Limited | ✅ |
-| Original-vs-AI Split-Wipe (NVIDIA NGX 4K) | ✅ VSR + DLSS-FG + DLSS 5 | ❌ | ❌ |
-| Built-in MCP Server (AI Agent Video Editing + Vision Loop) | ✅ **33 tools** + live `127.0.0.1` bridge + 1-click config | ❌ | ❌ |
-| Appearance Studio & Design Systems | ✅ **8 Design Systems** + Live Hover Preview + 4 Icon Packs | ❌ | ❌ |
-
----
+Edit and export on your PC, even offline. Use ShutDaCut for personal projects, monetized videos or paid client work. If you want help with an edit, connect your own AI assistant to the timeline.
 
 ## 🚀 Quick start
 
-1. **[Download v0.8.8 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.8/ShutDaCut.Setup.0.8.8.exe)** or check the [latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
-2. **Run the installer.** Pick your install folder; it creates Desktop and Start Menu shortcuts with the **Playhead Slice** icon.
-3. **Drop your clips** into the Media Pool (or click **Sample Kit** to try a built-in demo timeline immediately).
-4. **Cut, caption, grade & export** straight to local MP4 — no login, no watermark.
+1. [Download ShutDaCut v0.8.8 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.8/ShutDaCut.Setup.0.8.8.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
+2. Install the editor and open **Sample Kit** to try a ready-made timeline, or drag your clips into the **Media Pool**.
+3. Press `Space` to play, `C` to split a clip and `Ctrl+E` to export an MP4.
+
+<details>
+<summary>Verify the unsigned v0.8.8 installer</summary>
+
+In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.8.8.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
+
+`3d2c68e965c4f8dd17b81e212f713053a0bf39972222fe7c7897038e3ad2a29e`
+
+</details>
 
 ---
 
 ## 🧰 Features
 
-### 🎬 60fps Multi-Track Timeline, Frame Zoom, Auto-Scroll & Pro Multi-Select
-- **Dynamic Multi-Track Stacking (`+V/-V`, `+T/-T`, `+A/-A`):** Stack unlimited video (`V1`, `V2`, `V3`…), caption/title (`T1`, `T2`, `T3`…), and audio (`A1`, `A2`, `A3`…) tracks — or simply drag any clip up/down past the boundary to auto-spawn a new track.
-- **Premiere-Grade Frame Inspection & Edge Auto-Scroll:** Deep zoom up to `1400 px/sec` with an adaptive SMPTE `MM:SS:FF` frame ruler, 1-frame playhead highlight bar, instant `←` / `→` (1-frame) and `Shift + ←` / `→` (5-frame) stepping, high-res zoomed filmstrips, and continuous Premiere-style edge auto-scroll while scrubbing or dragging clips.
-- **Zero-Glitch Blade Cuts & True A→B Transitions:** Continuous blade-split clips share a single live decoder (zero spin-up audio lag or echo across cuts on stacked tracks), and cut seams support 13 true A→B transitions (`Cross Dissolve`, `Film Dissolve`, `Additive Dissolve`, `Dip to Black/White`, `Push`, `Wipe`, `Zoom`, `Iris Open`) via clickable seam pills or `Shift+D`.
-- **Full Keyframing & On-Screen Direct Transform:** Animate `Scale`, `Pos X/Y`, `Rotation`, `Opacity`, and `Volume` with golden timeline diamonds (`◆`), drag all 4 corners + 4 middle edge handles right on the Cinema Monitor, and toggle smart `Fit` / `Fill` aspect handling.
-- **Marquee & Premiere Editing Tools:** `Ctrl+Click` / `Shift+Click` / drag marquee selection, Select (`V`), Blade (`B`/`C`), **Slip / Slide (`Y` or `Alt+Drag` / `Shift+Y`)**, Ripple Trim (`Q`/`W`), Copy/Cut/Paste, Copy/Paste Attributes (`Ctrl+Shift+C` / `Ctrl+Alt+V`), Enable/Disable (`E`), Track Solo (`S`), Extract Audio (`Ctrl+Shift+A`), Freeze Frame (2s), and Monitor Snapshot PNG.
+| What you want to do | How ShutDaCut helps |
+| --- | --- |
+| ✂️ Cut a video | Stack video, audio and title tracks. Trim by frame, close gaps and add transitions. |
+| 🎙️ Clean up a recording | Remove long pauses with **Cut Da Silence** and compare the original voice with **Studio Voice Polish**. |
+| 🎵 Edit to music | Sync clips by their audio waveforms, detect beats and snap cuts to the music. |
+| 💬 Add captions | Transcribe with local Whisper, highlight words as they’re spoken and export an `.srt` file. [Set up captions](#-groq-whisper-subtitles--lyrics) |
+| 🔤 Animate titles | Choose from **100 motion titles**, load your own fonts and highlight key words on supported templates. |
+| 🎨 Match colors across shots | Preview `.cube` LUTs, compare before and after, or grade several clips with one adjustment layer. |
+| 🎬 Control motion | Use keyframes for zooms and fades, change speed with curves and stabilize shaky footage. |
+| 🤖 Edit with an assistant | Connect through [MCP](#-shutdacut-mcp-server-ai-agent-editing) to inspect frames, preview timeline changes and export. |
+| 📤 Export for YouTube or Shorts | Choose landscape, vertical or square video. Save presets and export 4K60 video with GPU acceleration or CPU rendering. |
+| 🔍 Upscale footage | Use **Studio Sharp** or add the [optional NVIDIA pack](#-optional-nvidia-ngx-ai-upscaler) for up to **4×** upscaling and frame generation on compatible hardware. |
 
-### ⚡ Speed Curves, Smooth Slow-Mo, Animations & Video Cleanup
-- **Speed Curves (Speed Ramps) + Smooth Slow-Mo:** Switch between Normal speed (with **Sync Captions & Lyrics** toggle so lyrics stay locked when speeding up/down!) and 6 Speed Curve presets (`Montage`, `Hero`, `Bullet`, `Jump Cut`, `Flash In`, `Flash Out`) plus optical-flow **Smooth Slow-Mo** (`minterpolate`) on export.
-- **15 Clip & Caption Animations (`In / Out / Combo`):** Live 60fps preview + 1:1 Hardware GPU export for **In** (`Pop In`, `Slide Up/Down`, `Focus Pull`, `Spin In`), **Out** (`Fade Out`, `Zoom Out`, `Slide Out`, `Blur Out`), and **Combo** (`Slow Zoom In/Out`, `Pendulum Sway`, `Beat Pulse`, `Handheld Drift`).
-- **Blurred Video Background, De-Noise, De-Flicker & 2-Pass Stabilize:** 1-click **Blurred Video Background** behind vertical/letterboxed footage, **Reduce Image Noise** (`hqdn3d`), **Remove Flicker** (`deflicker`), and Hollywood **2-Pass Video Stabilization** (`vidstabdetect` → `vidstabtransform`) saved cleanly into your workspace.
+<details>
+<summary>More editing controls and playback tips</summary>
 
-### 🎨 1:1 WYSIWYG Color Grading, WebGL2 3D `.CUBE` LUTs, Adjustment Layers & Video FX
-- **Full-Res WebGL2 GPU 3D `.CUBE` LUT Engine + Live Hover Preview:** Glide your mouse over any `.CUBE` LUT, FX Overlay, Sticker, Transition, Animation, or built-in Video FX card to see it live at full native HD resolution on your Cinema Monitor (zero Undo clutter!). Missing `.CUBE` thumbnails auto-generate on the GPU using a frame from your active video.
-- **Adjustment Layers:** Drop a single violet **Adjustment Layer** onto `V2`/`V3` above 10+ cut clips to apply a LUT, Color Grade, Vignette, or Video FX across every clip underneath at once — with 1:1 Hardware GPU export parity.
-- **5 Built-In Video FX Shaders (Zero Downloads Needed):** **Dream Glow (Halation)**, **35mm Film Grain**, **RGB Split (Chromatic Aberration)**, **VHS Retro Scanlines**, and **Cinema 2.39:1 Letterbox Bars** — live hover preview, `0%–100%` intensity sliders, and exact 1:1 Hardware GPU export.
-- **Smart Local Effects Pack (`Pack | FX | Trans | Split`):** Link any local folder on your PC (`.cube`, `.mp4`, transparent `.png` frames/bars, alpha `.webm` stickers, `.mp3`/`.wav` SFX & music, `.ttf`/`.otf` fonts) with **automatic subfolder `Pack` filters**, **`★` Favorites**, and **1-click `▶` Audio Audition**.
-- **AI Color Palette, Blend Modes & Split-Wipe Compare:** Local reference-image color match, `Screen`/`Add`/`Lighten`/`Multiply`/`Overlay` blend modes, 5 cinematic Gradient Washes, and interactive **Before / After Split-Wipe** right on the Cinema Monitor.
+- **Timeline** — Use `Q` or `W` to trim to the playhead. Step one frame with the arrow keys or five with Shift. Press `Shift+Z` to fit the timeline.
+- **Effects** — Add film grain, glow, RGB split, VHS scanlines or letterbox bars. Link local folders of overlays, stickers, sound effects and fonts.
+- **Titles** — Select words and choose **Accent selection**, or type `*important words*` on a compatible title. **Wrap headline** balances long lines.
+- **Audio** — Adjust EQ, compression, pan and volume. To hear a six-second comparison, pause, select a clip with sound and open **3-Band EQ & Dynamics**.
+- **Playback** — Open **Stats** above the monitor to check dropped frames, buffering and proxy use.
 
-### 🎙️ Live WebAudio Mixing, Beat Detection, Voice Changer, Waveform Sync & Cut Da Silence
-- **1-Click Beat Detection (Auto-Snap Markers):** Local audio onset analysis estimates BPM and drops compact emerald beat diamonds (`◆`) onto the timeline ruler so clips and Blade cuts snap directly to every musical kick and drop.
-- **1-Click Audio Waveform Sync:** Select 2+ clips recorded to the same song or multi-cam audio and click **Sync Audio** — local FFT cross-correlation aligns them to the exact millisecond (`0 ms` accuracy) automatically.
-- **6 Live Voice Changer Presets:** `Deep Voice`, `High / Chipmunk`, `Radio / Megaphone`, `Robot`, `Echo Hall`, and `Lo-Fi Warm` — heard live via WebAudio DSP and exported 1:1 via FFmpeg.
-- **Real-Time Audio Chain & Auto-Fit Music:** Live WebAudio 3-Band EQ (`Low` / `Mid` / `High`), Stereo Pan, Dynamics Compressor, Fade In/Out, keyframed Volume automation, Stereo VU Meter, 1-click `Trim / Loop Fit` or `Stretch to Fit` BGM, and **Cut Da Silence** dead-air remover.
+</details>
 
-### 💬 Groq Whisper Captions, Karaoke & AI Translation
-- **Sub-Second Transcription:** Uses Groq's `whisper-large-v3-turbo` (`temperature=0`) with exact word timestamps, smart pause & punctuation cue grouping, and language selection (Auto, English, Hindi, Hinglish).
-- **1-Click AI Subtitle Translation:** Translate all `T1` captions into Hinglish, English, Hindi, Spanish, French, German, Urdu, Punjabi, Arabic, or Japanese via Groq (auto-selects active Groq chat models like `openai/gpt-oss-120b` with automatic fallback) while preserving exact cue timings and remapping karaoke words.
-- **5 Viral Caption Presets:** `Hormozi`, `Karaoke`, `Minimal`, `Neon`, and `Cinema` — plus inline caption editing, `.SRT` export, and custom `.TTF`/`.OTF` fonts with word-level karaoke rendered cleanly on the GPU.
+<details>
+<summary>Find projects, exports and backups</summary>
 
-### ⚡ Native C++ Hardware GPU Render Engine, Export Studio & Universal Workspace
-- **Premiere-Class Native C++ GPU Engine (`shutdacut-gpu-render.exe`, `0.40 MB`, zero extra DLLs):** Full Direct3D 11 + Media Foundation Hardware GPU pipeline handling hardware decode, transforms, transitions, 16-bit 3D `.CUBE` LUTs, 3-way color wheels, chroma/luma key, feathered masks, blend modes, blurred backgrounds, creative FX, speed curves, custom `.TTF`/`.OTF` karaoke & motion title overlays, and hardware H.264/HEVC encoding directly on your GPU.
-- **4K60 benchmark (RTX 4050 Laptop, 6 GB VRAM)** — A 4m 58s, 55 Mbps film with a 3D LUT, vignette, zoom keyframes, dissolves, titles, captions and 48 kHz AAC audio exported in **2m 20.8s** (2.12× real time). The GPU video stage alone ran at 152–171 fps.
-- **Redesigned Export Studio:** 8 delivery presets (`Match Source`, `YouTube 4K UHD`, `YouTube 1080p HD`, `Reels / Shorts / TikTok`, `Instagram Feed 4:5`, `X / Twitter 1080p`, `Vimeo / Master 4K`, `Compact 720p`), live poster frame, `H.264`/`HEVC`, `Auto Quality` & `Custom Bitrate (VBR)`, Keyframe Interval (`GOP`), Rec.709 VUI color tagging (`+faststart`), live telemetry HUD (elapsed clock, ETA, real fps, real written bytes), and seamless automatic FFmpeg fallback for unsupported source codecs (`ProRes`, `VP9`, `AV1`) or optical-flow `Smooth Slow-Mo`.
-- **Universal `ShutDaCut` Workspace:** One customizable workspace folder (defaults to `Videos\ShutDaCut\`, or pick any custom drive/folder — automatically creates a `ShutDaCut\` folder inside) neatly holding `Projects\`, `Exports\`, `Upscaled\`, and `Snapshots\`. Includes instant in-place `Ctrl+S`, `Ctrl+Shift+S` Save As, **Recent Projects**, and **45s rolling Auto-Recovery**.
-- 1-click `9:16` Reels/Shorts, `16:9` YouTube, `1:1` Square, and `4:5` Portrait canvas modes with toggleable Safe Zone guides.
+Open **Files & Exports** from a Project Hub card or the editor menu. Search by project name or export filename, play a video or reveal it in Explorer.
+
+New projects have separate folders for project files, exports, generated media, subtitles and backups. Original footage stays where you imported it. Use **Link existing videos** for older or moved files and **Recover copy** to open a backup as a separate project.
+
+</details>
+
+<details>
+<summary>Export settings and a 4K60 benchmark</summary>
+
+Export Studio supports H.264 and HEVC, custom bitrates and saved presets. Check **Render history** for progress, output paths and errors.
+
+In one test, a 4m 58s 4K60 project exported in **2m 20.8s** on an RTX 4050 Laptop GPU with 6 GB of VRAM. The 55 Mbps export included a LUT, vignette, zooms, dissolves, titles, captions and 48 kHz AAC audio. Results vary with footage, effects and hardware.
+
+</details>
 
 ---
 
 ## 🎨 Appearance Studio & 8 Design Systems
 
-Click **Appearance** in the Top Bar or Project Hub (or run `Ctrl+K` → *Appearance Studio*) to open a **non-blocking right-side drawer** with **instant LUT-style Hover Preview**:
+Open **Appearance** in the editor or Project Hub. Hover to preview a theme and click to apply it. Mix floating or docked panels with four icon styles and your preferred corner shape.
 
-- **Live Hover-to-Preview:** Glide your cursor over any Design System card, Icon Pack, Panel Geometry, or Corner option to see the entire real workspace transform in real time without saving until you click.
-- **Hold-to-Peek (`Peek`):** Hold the eye button in the drawer header to temporarily fade the drawer out and inspect the full workspace behind it.
-- **Mix-and-Match Overrides:** Combine any skin with **4 Global Icon Packs** (`Apple Soft Fill`, `Studio Duotone`, `Hairline`, `Bold Deck` — dynamically updating both Phosphor and custom NLE vector icons), **Workspace Layout** (`Floating Bento` vs `Docked NLE`), and **Control Corners** (`4px` / `8px` / `Pill`).
-- **Color-True Monitor:** The Cinema Monitor always stays neutral `#08090B` dark so your color grading stays accurate in every light and dark Design System.
-- **100% Offline Bundled Typography:** Ships with locally bundled `Space Grotesk`, `Plus Jakarta Sans`, and `JetBrains Mono` fonts.
+[Preview all eight themes on the website](https://theshubzworld.github.io/ShutDaCut/#studio-look)
 
-### Flagship 2026 Design Systems
+<details>
+<summary>See themes and default layouts</summary>
 
-| Design System | Layout | Default Icons | Aesthetic & Signature Details |
-| :-- | :-: | :-: | :-- |
-| **Nixtio Bento** *(Default)* | Floating | Duotone | Floating dark Bento modules, amber spark accent, crisp white pill CTA & bold white clip trim handles |
-| **Apple Liquid Glass** | Floating | Soft Fill | Translucent frosted glass panels (`backdrop-filter`), deep oceanic radial canvas, iOS cyan glow & soft SF-style icons |
-| **Alabaster Ink** | Floating | Soft Fill | Crisp editorial daylight gallery, pure black pill CTA & WCAG-AA high-contrast status accents |
-| **Obsidian Dot** | Floating | Hairline | Dot-matrix studio canvas, top-edge specular highlight rim & ultra-clean hairline icons |
+| Theme | Layout | Icons |
+| --- | --- | --- |
+| Nixtio Bento | Floating | Duotone |
+| Liquid Glass | Floating | Soft Fill |
+| Alabaster Ink | Floating | Soft Fill |
+| Obsidian Dot | Floating | Hairline |
+| Carbon Pro | Docked | Duotone |
+| Tactile Espresso | Floating | Bold |
+| Warm Paper | Floating | Duotone |
+| Matcha Zen | Floating | Soft Fill |
 
-### Classic & Studio Skins
-
-| Design System | Layout | Default Icons | Aesthetic & Signature Details |
-| :-- | :-: | :-: | :-- |
-| **Carbon Pro** | Docked | Duotone | Zero-gap classic broadcast NLE, neutral graphite panels & signal amber accent |
-| **Tactile Espresso** | Floating | Bold | Warm roasted-cocoa hardware deck, roasted gold highlights & bold tactile icons |
-| **Warm Paper** | Floating | Duotone | Editorial ivory desk with burnt terracotta accents for soft daylight editing |
-| **Matcha Zen** | Floating | Soft Fill | Calm botanical sage surface with deep forest green pill controls |
-
-> Try all **8 Design Systems live with Hover Preview** right on the [ShutDaCut Website](https://theshubzworld.github.io/ShutDaCut/#studio-look)!
+</details>
 
 ---
 
 ## 🔌 ShutDaCut MCP Server (AI Agent Editing)
 
-ShutDaCut ships with a built-in **Model Context Protocol (MCP) Server** (`33` live editing tools) so **Antigravity, Claude Desktop, Cursor, or any MCP-compatible AI agent** can control your open ShutDaCut timeline in real time — with full `Ctrl+Z` Undo and live **Vision Frame Inspection**.
+Connect an assistant such as Claude Desktop or Cursor through the **Model Context Protocol (MCP)**. ShutDaCut provides 33 tools for working with your open project.
 
-### 1-Click Connect
-1. Open ShutDaCut and click the green **`MCP`** status pill in the Top Bar or Project Hub (or `Ctrl+K` → *Connect AI Agent*).
-2. Click **`Copy JSON`** — choose **Node.js** (for source/dev) or **Zero-Node (Built-in)** (uses ShutDaCut's bundled Electron runtime, zero Node.js install needed!).
-3. Paste into your MCP client config (`~/.gemini/config/mcp_config.json`, Claude Desktop `claude_desktop_config.json`, or Cursor MCP settings).
+1. Open **MCP** in ShutDaCut. Choose **Zero-Node (Built-in)** for the installed app or **Node.js** for a development build.
+2. Click **Copy JSON** and add the configuration to your assistant’s MCP settings.
+3. Open a project with a title and try this prompt in your assistant.
 
-### Title layout, dialogue and playback
+> Move the first title half a second later. Use `preview_timeline_edits` to show me the changes and wait for my approval.
 
-- **Titles** — Select words and choose **Accent selection**, or type `*important words*` on a compatible new title. **Wrap headline** balances long lines and preserves manual breaks. Of the 100 templates, 20 support accents and 23 support wrapping. Older clips keep their original flags.
-- **Compare dialogue** — Pause, select one audio or video clip with sound, and open **3-Band EQ & Dynamics**. A plays the original and B plays Studio Voice Polish with the current denoise amount. Switch between them during the same six-second source sample. The mono comparison excludes other mix effects and uses source speed. Use the **Studio Voice Polish** switch to apply the setting.
-- **Playback diagnostics** — Open **Stats** above the preview and play a section. The panel counts video frames Chromium dropped during active playback, shows proxy use and buffering per source, and times the compositor on the CPU. Pausing keeps measurements. Reset before comparing preview resolutions. Monitor updates include repeated frames and differ from the export frame rate.
-- **My export presets** — Save named delivery settings in Export Studio. Paths, job IDs and In/Out ranges are excluded. The last successful AI sample timestamp applies to the matching settings, GPU and engine location. Every AI export checks its own opening sample again.
+Open **MCP** to review, apply or discard the plan. One undo reverses the batch. **Preview is optional.** A connected assistant can also edit directly and access project data and frames. Check your provider’s permissions, privacy policy and fees.
 
-### Files & Exports
+<details>
+<summary>All 33 MCP tools</summary>
 
-Choose **Files & Exports** on a Project Hub card or in the editor's ShutDaCut menu. Search the Hub by project name or export filename. Each card shows its latest available export. Play videos, copy a path or show a file in Explorer. Video details come from the file itself, including average frame rate.
+| Task | Tools |
+| --- | --- |
+| Projects | `get_studio_status`, `list_projects`, `create_project`, `open_project`, `save_project`, `undo`, `redo` |
+| Timeline | `get_timeline_state`, `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe` |
+| Tracks and layout | `add_track`, `remove_track`, `reorder_tracks`, `set_grid_layout` |
+| Audio and captions | `remove_silence`, `transcribe_and_caption`, `detect_beats`, `analyze_audio` |
+| Titles and effects | `list_title_templates`, `add_title`, `apply_color_and_fx`, `apply_transition`, `set_appearance` |
+| Review and export | `preview_timeline_edits`, `batch_edit_timeline`, `capture_monitor_frame`, `export_video`, `get_render_history` |
 
-New projects default to `Projects/<project name>/` with **Project**, **Exports**, **Generated Media**, **Subtitles** and **Backups** folders. Matching names get separate folders. Original media stays where you imported it. Custom save locations still work. Unsaved projects use the shared Recovery directory until their first save.
+To apply an approved plan, pass only its `previewId` to `batch_edit_timeline`. Only the latest preview is valid. Changes to clips, tracks or assets invalidate it.
 
-ShutDaCut uses successful jobs from the 0.8.6 render history to find earlier exports. Use **Link existing videos** for older or moved files. Removing a link keeps the file on disk. **Recover copy** creates a separate editable project and shows it in Explorer.
+Use `export_video` with `previewOnly: true` to check source files, duration, dimensions and destination. This does not test the GPU or reserve the output path. Use `get_render_history` with a `jobId` for progress and errors.
 
-### Review automated edits and exports
+The local bridge listens on `127.0.0.1`. You can pause it in the MCP panel.
 
-Ask your agent to call `preview_timeline_edits` and wait. Open **MCP** in the editor to review field changes, displaced clips, overlaps, locked tracks and timeline duration. Apply or discard there. Alternatively, the agent can call `batch_edit_timeline` with just the returned `previewId`. Only the latest plan is valid. Changes to clips, tracks or assets invalidate it. One undo reverses the whole batch. Existing agents can still submit operations directly without a review.
-
-Call `export_video` with `previewOnly: true` to check source files, duration, dimensions and the destination without rendering. Check whether the destination exists and reuse the returned `outputPath` to keep the exact filename. This check does not reserve the file or test the GPU.
-
-Open **Export Studio → Render history** or call `get_render_history` to find this project's jobs. Pass a `jobId` to see progress and errors for one render. ShutDaCut keeps the latest 100 renders across projects locally, including each batch output. Older exports made before 0.8.6 are not imported.
-
-### 33 Built-In MCP Tools
-
-- **Inspect & Project:** `get_studio_status`, `list_projects`, `get_timeline_state`, `create_project`, `open_project`, `save_project`, `undo`, `redo`
-- **Media & Timeline Assembly:** `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe`
-- **Tracks and layout** — `add_track`, `remove_track`, `reorder_tracks`, `set_grid_layout`
-- **AI and audio automation** — `remove_silence`, `transcribe_and_caption`, `detect_beats`, `analyze_audio`
-- **Batch edits and render history** — `preview_timeline_edits`, `batch_edit_timeline`, `get_render_history`
-- **Titles, Grading & Appearance:** `list_title_templates` *(100 native motion titles)*, `add_title`, `apply_color_and_fx` *(including Adjustment Layers)*, `apply_transition`, `set_appearance`
-- **Vision Loop & Hardware Render:** **`capture_monitor_frame`** *(seeks playhead and returns a live `image/png` frame so the AI can visually verify framing, titles & color before exporting!)* and **`export_video`** *(Hardware GPU / Software CPU MP4 with 1:1 motion titles)*
-
-> **Security & Privacy:** The local bridge binds strictly to `127.0.0.1` with an ephemeral 32-byte Bearer token stored only in your Windows user profile (`%APPDATA%\ShutDaCut\mcp-bridge.json`) and can be paused in 1 click anytime.
+</details>
 
 ---
 
@@ -213,7 +170,7 @@ Open **Export Studio → Render history** or call `get_render_history` to find t
 
 | Shortcut | Action |
 | :-- | :-- |
-| `Space` | Play / Pause 60fps preview |
+| `Space` | Play or pause |
 | `←` / `→` (`Shift + ←` / `→`) | Step 1 Frame / 5 Frames Back or Forward |
 | `=` / `-` | Zoom Timeline In / Out (up to 1400 px/sec frame view) |
 | `Shift+D` | Toggle a dissolve on the selected video or image clip |
@@ -243,9 +200,9 @@ To use cloud transcription, choose **Groq cloud** and enter your [Groq key](http
 
 ## ✨ Optional NVIDIA NGX AI Upscaler
 
-ShutDaCut includes built-in **Studio Sharp (FFmpeg Lanczos + Detail)** upscaling out of the box on **any** Windows PC (AMD, Intel, or NVIDIA — no extra download needed).
+**Studio Sharp** is included and works without an RTX card.
 
-If you have an **NVIDIA RTX 20 / 30 / 40 / 50-series GPU** (with up-to-date NVIDIA drivers) and want **RTX VSR (`1×–4×`, TrueHDR)**, **DLSS Frame Gen (`60–240fps`)**, and **DLSS 5 Neural Remaster**:
+The optional **NVIDIA NGX pack** adds RTX video upscaling and frame generation. Supported resolutions and frame rates depend on your GPU, drivers and available memory.
 
 ### Choosing a Frame Gen target
 
@@ -256,12 +213,14 @@ Start with a 30 fps base and a 60 fps target for 4K. ShutDaCut writes exact fram
 - At an adjacent hard cut, timeline Frame Gen holds the outgoing picture for any generated frames before the next shot. The included adapter uses the optional NGX pack's frame writer. Other pack versions may use automatic scene detection alone.
 - Clip enhancement uses the selected source file's own timing. A Frame Gen target must exceed its frame rate.
 
-### Option A — 1-Click Install Inside ShutDaCut *(Recommended)*
+### Install inside ShutDaCut
+
 1. Select any video clip and open **Inspector → AI Upscale & Remaster**.
 2. Click **`Download & Install RTX NGX Pack`** (~453 MB).
-3. ShutDaCut downloads and extracts the pack once into `%APPDATA%\shutdacut\engine\ngx` (persists across all future app updates!) and unlocks RTX GPU upscaling immediately with zero restart.
+3. ShutDaCut installs the engine in `%APPDATA%\shutdacut\engine\ngx`.
 
-### Option B — Offline / Download-Manager Install
+### Install from a ZIP file
+
 1. Download **[`ShutDaCut-NGX-Engine.zip` (452.7 MB)](https://github.com/theshubzworld/ShutDaCut/releases/download/ngx-engine-v1/ShutDaCut-NGX-Engine.zip)** from [`ngx-engine-v1`](https://github.com/theshubzworld/ShutDaCut/releases/tag/ngx-engine-v1).
 2. Open **Inspector → AI Upscale & Remaster** in ShutDaCut and click **`Import .zip`** (or **`Locate Folder`** if you already have an extracted `engine/ngx` folder on disk).
 
