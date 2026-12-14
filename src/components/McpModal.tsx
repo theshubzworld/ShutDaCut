@@ -124,7 +124,7 @@ export const McpModal: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11px] text-ink-2 truncate">
-                Let Antigravity, Claude Desktop, or Cursor drive your live timeline with 33 tools, Vision frame inspect &amp; NVENC export.
+                Let Antigravity, Claude Desktop, or Cursor drive your live timeline with 50 tools, Vision frame inspect &amp; NVENC export.
               </p>
             </div>
           </div>

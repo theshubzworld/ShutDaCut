@@ -2,6 +2,13 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.14 — 50-Tool Pro MCP Suite, Dual-Font Luxury Typography & Native GPU Split-Screen Rendering
+
+- **Native Hardware GPU Support for Split-Screen Borders & Face-Crop Bias (`shutdacut-gpu-render.exe`):** Added per-clip rounded border strokes (`borderWidth`, `borderColor`), `faceCropBias` vertical framing, and independent `boxScaleX`/`boxScaleY` cover aspect mapping directly to the D3D11 HLSL pixel shader so split-screen, 4-up quad, and triptych edits stay on the ultra-fast Hardware GPU pipeline instead of falling back to slow chunked Vulkan/FFmpeg.
+- **50-Tool MCP Server (`33 → 50` tools):** Added atomic batch tools (`batch_add_clips`, `batch_apply_color_and_fx`, `batch_apply_transition`), compact response mode (`summaryOnly` / `returnTimeline`) and filtered `get_timeline_state`, full color grading (`highlights`, `shadows`, `tint`, `fadedFilm`, `vibrance`, `sharpen`, 3-way `lift`/`gamma`/`gain` wheels, `.cube` 3D LUT binding), `list_luts`, `create_custom_lut` (cylindrical HSL + skin-protect 33³ `.cube` synthesizer), `set_keyframes` / `clear_keyframes`, `custom` speed-ramp control points (`speedCurvePoints`), `apply_audio_crossfade`, `set_master_audio`, `audioFx`, full `transform` (`crop*`, `borderRadius`, `flipH/V`), `add_marker` / `delete_markers` / `clear_markers`, `clear_timeline`, `rename_project`, `update_track`, `list_fonts`, and `inspect_media_frames` (FFmpeg contact-sheet + scene-change inspector).
+- **Fixed `speed != 1` Double-Division Bug & 8× Speed Parity:** Fixed `updateClip` double-dividing `durationMs` when `speed` was passed alongside `sourceInMs`/`sourceOutMs` or explicit `durationMs`, and aligned speed clamping to `0.25–8×` across store and exporter.
+- **Dual-Font Title Typography, Feathered Scrims & Safe-Margin Lower-Thirds (`titleRenderer.ts`):** Added independent `subtitleFontFamily`, `subtitleFontSize`, `subtitleLetterSpacing`, `subtitleColor`, `subtitleUppercase`, and universal subtitle auto-fit clamping (`maxWidth`, default `0.88`) across all templates; added soft feathered gradient scrims (`backdropScrim: 'bottom_soft' | 'top_soft' | 'radial_soft'`); added `xPos` and pinned default lower-thirds (`lt_doc_gold`, etc.) to the 8% broadcast left safe margin (`-0.84`) with right-edge auto-fit.
+
 ## 0.8.13 — Spacious, Decluttered Export Studio UI
 
 - **Wider Export Studio (`max-w-[1220px]`):** Expanded Export Studio to a comfortable `92vw` / `1220px` two-pane layout so controls and live telemetry breathe without truncating labels.

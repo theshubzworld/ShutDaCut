@@ -718,3 +718,444 @@ test('saved credentials never opt into the cloud and explicit cloud sends only t
   assert.equal(sizes.length,1);
   assert.ok(sizes[0] > 7000 && sizes[0] < 11000, String(sizes));
 });
+
+test('MCP add_clip_to_timeline and edit_clip do not double-divide durationMs when speed != 1 and support up to 8x', async () => {
+  begin();
+  get().clearTimeline();
+  // 3816ms source span at 0.65x should be Math.round(3816 / 0.65) = 5871ms (NOT 9032ms!)
+  const added = await api.executeMcpMethod('add_clip_to_timeline', {
+    assetId: 'media',
+    trackId: 'track-v1',
+    startMs: 0,
+    sourceInMs: 1000,
+    sourceOutMs: 4816,
+    speed: 0.65,
+    summaryOnly: true,
+  });
+  assert.equal(added.data.assets, undefined);
+  assert.equal(added.data.clip.speed, 0.65);
+  assert.equal(added.data.clip.sourceStartMs, 1000);
+  assert.equal(added.data.clip.durationMs, Math.round(3816 / 0.65));
+
+  // edit_clip with explicit sourceInMs + sourceOutMs + speed also avoids double-division
+  const edited = await api.executeMcpMethod('edit_clip', {
+    clipId: added.data.clipId,
+    sourceInMs: 500,
+    sourceOutMs: 3500,
+    speed: 0.5,
+    summaryOnly: true,
+  });
+  assert.equal(edited.data.clip.durationMs, 6000);
+
+  // speed-only edit without durationMs still retimes cleanly and supports >4x up to 8x
+  await api.executeMcpMethod('edit_clip', { clipId: added.data.clipId, speed: 6, summaryOnly: true });
+  const fast = get().clips.find((c) => c.id === added.data.clipId);
+  assert.equal(fast.speed, 6);
+  assert.equal(fast.durationMs, 500);
+});
+
+test('MCP batch_add_clips, batch_apply_color_and_fx, and batch_apply_transition are atomic and compact', async () => {
+  begin();
+  get().clearTimeline();
+  const undoBefore = get().undoStack.length;
+
+  const batchAdd = await api.executeMcpMethod('batch_add_clips', {
+    clips: Array.from({ length: 12 }, (_, i) => ({
+      assetId: 'media',
+      trackId: 'track-v1',
+      sourceInMs: i * 200,
+      sourceOutMs: i * 200 + 1000,
+      speed: 0.5,
+    })),
+  });
+  assert.equal(batchAdd.data.addedCount, 12);
+  assert.equal(batchAdd.data.timeline, undefined);
+  assert.equal(batchAdd.data.clips[0].durationMs, 2000);
+  assert.equal(batchAdd.data.clips[1].startMs, 2000);
+  assert.equal(get().undoStack.length, undoBefore + 1);
+
+  // Batch grade all clips on track-v1 with highlights, shadows, tint, fadedFilm, vibrance, sharpen, 3-way wheels & builtin LUT
+  const graded = await api.executeMcpMethod('batch_apply_color_and_fx', {
+    trackId: 'track-v1',
+    color: {
+      highlights: -0.25,
+      shadows: 0.2,
+      tint: -0.18,
+      fadedFilm: 0.15,
+      vibrance: 0.22,
+      sharpen: 0.3,
+      liftB: 0.08,
+      gammaG: -0.05,
+      gainR: 0.1,
+      lutPath: 'builtin://lut/eterna_soft_35',
+    },
+    videoFx: { filmGrain: 0.2 },
+  });
+  assert.equal(graded.data.updatedCount, 12);
+  assert.equal(graded.data.timeline, undefined);
+  const c0 = get().clips[0];
+  assert.equal(c0.color.highlights, -0.25);
+  assert.equal(c0.color.tint, -0.18);
+  assert.equal(c0.color.fadedFilm, 0.15);
+  assert.equal(c0.color.liftB, 0.08);
+  assert.equal(c0.color.lutPath, 'builtin://lut/eterna_soft_35');
+  assert.equal(c0.color.lutName, 'Eterna Soft 35');
+  assert.equal(c0.videoFx.filmGrain, 0.2);
+
+  // Batch transitions on track-v1 skipping first clip
+  const trans = await api.executeMcpMethod('batch_apply_transition', {
+    trackId: 'track-v1',
+    type: 'film_dissolve',
+    durationMs: 400,
+    skipFirst: true,
+  });
+  assert.equal(trans.data.updatedCount, 11);
+  assert.equal(get().clips[0].transitionIn, undefined);
+  assert.equal(get().clips[1].transitionIn.type, 'film_dissolve');
+  assert.equal(get().clips[1].transitionIn.durationMs, 400);
+
+  // Single undo reverts all 11 transitions at once
+  get().undo();
+  assert.equal(get().clips[1].transitionIn, undefined);
+});
+
+test('MCP adjustment layer trackId, filtered get_timeline_state, custom LUT, keyframes, audio crossfade, master audio, titles, markers, and clear/rename', async () => {
+  const clipId = begin();
+
+  // Filtered get_timeline_state omits assets[]
+  const lightState = await api.executeMcpMethod('get_timeline_state', { includeAssets: false, trackId: 'track-v1' });
+  assert.equal(lightState.data.assets, undefined);
+  assert.equal(lightState.data.clips.length, 1);
+
+  // Adjustment layer on explicit trackId
+  const adj = await api.executeMcpMethod('apply_color_and_fx', {
+    createAdjustmentLayer: true,
+    trackId: 'track-v2',
+    startMs: 0,
+    durationMs: 8000,
+    color: { tint: -0.12, fadedFilm: 0.2 },
+    summaryOnly: true,
+  });
+  assert.equal(adj.data.trackId, 'track-v2');
+  assert.equal(get().clips.find((c) => c.id === adj.data.clipId).kind, 'adjustment');
+
+  // Keyframes (multi-property Ken Burns + opacity)
+  const kf = await api.executeMcpMethod('set_keyframes', {
+    clipId,
+    keyframes: {
+      scale: [
+        { timeMs: 0, value: 1.0, easing: 'easeInOut' },
+        { timeMs: 8000, value: 1.15, easing: 'easeOut' },
+      ],
+      opacity: [
+        { timeMs: 0, value: 0, easing: 'linear' },
+        { timeMs: 1000, value: 1, easing: 'linear' },
+      ],
+    },
+  });
+  assert.equal(kf.data.updatedCount, 1);
+  assert.equal(get().clips.find((c) => c.id === clipId).keyframes.scale.length, 2);
+
+  // Custom speed curve points + full transform crop/flip/borderRadius + audioFx
+  await api.executeMcpMethod('edit_clip', {
+    clipId,
+    speedCurve: 'custom',
+    speedCurvePoints: [[0, 2.5], [0.4, 2.5], [0.5, 0.5], [1, 0.5]],
+    transform: { cropTop: 0.1, cropBottom: 0.1, borderRadius: 24, flipH: true, blendMode: 'screen' },
+    audioFx: { eqBass: 3, eqMid: -2, eqTreble: 2, compressor: true, denoiseStrength: 0.4, pan: -0.2 },
+    summaryOnly: true,
+  });
+  const updatedClip = get().clips.find((c) => c.id === clipId);
+  assert.equal(updatedClip.speedCurve, 'custom');
+  assert.equal(updatedClip.speedCurvePoints.length, 4);
+  assert.equal(updatedClip.transform.cropTop, 0.1);
+  assert.equal(updatedClip.transform.borderRadius, 24);
+  assert.equal(updatedClip.transform.flipH, true);
+  assert.equal(updatedClip.transform.blendMode, 'screen');
+  assert.equal(updatedClip.audioFx.compressor, true);
+  assert.equal(updatedClip.audioFx.eqBass, 3);
+  // Verify custom curve maps source progress monotonically 0 -> 1
+  assert.equal(api.sourceOffsetMs(updatedClip, 0), 0);
+  assert.ok(Math.abs(api.sourceOffsetMs(updatedClip, updatedClip.durationMs) - updatedClip.durationMs * updatedClip.speed) < 0.01);
+
+  // Equal-power audio crossfade between two music clips
+  get().addAssets([
+    { id: 'song1', kind: 'audio', name: 'Song 1', durationMs: 10000, width: 0, height: 0, fps: 0, codec: 'aac', filePath: path.join(dir, 's1.mp3'), hasAudio: true },
+    { id: 'song2', kind: 'audio', name: 'Song 2', durationMs: 10000, width: 0, height: 0, fps: 0, codec: 'aac', filePath: path.join(dir, 's2.mp3'), hasAudio: true },
+  ]);
+  const addedAudio = await api.executeMcpMethod('batch_add_clips', {
+    clips: [
+      { assetId: 'song1', trackId: 'track-a2', startMs: 0, durationMs: 6000 },
+      { assetId: 'song2', trackId: 'track-a2', startMs: 6000, durationMs: 6000 },
+    ],
+  });
+  const xfade = await api.executeMcpMethod('apply_audio_crossfade', {
+    outClipId: addedAudio.data.clips[0].id,
+    inClipId: addedAudio.data.clips[1].id,
+    durationMs: 2000,
+  });
+  assert.ok(xfade.data.crossfade);
+  assert.equal(xfade.data.crossfade.durationMs, 2000);
+  assert.equal(get().clips.find((c) => c.id === addedAudio.data.clips[1].id).timelineStartMs, 4000);
+
+  // Master audio + track update
+  const master = await api.executeMcpMethod('set_master_audio', {
+    normalizeLufs: true,
+    targetLufs: -14,
+    eqSubBass: 2,
+    eqPresence: 1.5,
+    eqAir: 2.5,
+  });
+  assert.equal(master.data.masterAudio.normalizeLufs, true);
+  assert.equal(master.data.masterAudio.eqAir, 2.5);
+
+  const tr = await api.executeMcpMethod('update_track', { trackId: 'track-a2', volume: 0.75, autoDuck: true, duckAmountDb: -12 });
+  assert.equal(tr.data.track.volume, 0.75);
+  assert.equal(tr.data.track.autoDuck, true);
+
+  // Title styling overrides
+  const titled = await api.executeMcpMethod('add_title', {
+    text: 'SHUBAM & PRIYA',
+    preset: 'cinema',
+    startMs: 1000,
+    durationMs: 3000,
+    fontSize: 84,
+    yPos: 0.5,
+    color: '#FFF7E8',
+    accentColor: '#D4AF37',
+    fontFamily: 'Playfair Display',
+    motionInMs: 650,
+    motionOutMs: 500,
+    summaryOnly: true,
+  });
+  assert.equal(titled.data.clip.textStyle.fontSize, 84);
+  assert.equal(titled.data.clip.textStyle.yPos, 0.5);
+  assert.equal(titled.data.clip.textStyle.accentColor, '#D4AF37');
+  assert.equal(titled.data.clip.textStyle.motionInMs, 650);
+
+  // Markers batch add, filtered clear, delete
+  await api.executeMcpMethod('add_marker', {
+    markers: [
+      { timeMs: 0, label: 'Act I: Teaser', color: '#F28C28' },
+      { timeMs: 2500, label: 'Beat 1', color: '#22C55E' },
+      { timeMs: 5000, label: 'Act II: Entry', color: '#F28C28' },
+    ],
+  });
+  assert.equal(get().markers.length, 3);
+  const clearedBeats = await api.executeMcpMethod('clear_markers', { color: '#22C55E' });
+  assert.equal(clearedBeats.data.removedCount, 1);
+  assert.equal(get().markers.length, 2);
+  await api.executeMcpMethod('delete_markers', { markerIds: [get().markers[0].id] });
+  assert.equal(get().markers.length, 1);
+
+  // list_luts & create_custom_lut
+  const luts = await api.executeMcpMethod('list_luts', { category: 'film' });
+  assert.ok(luts.data.builtinCount >= 3);
+  const savedBridge = window.shutdacut;
+  window.shutdacut = {
+    saveCustomCubeLut: async ({ name, cubeText }) => {
+      const fp = path.join(dir, `${name.replace(/\s+/g, '_')}.cube`);
+      fs.writeFileSync(fp, cubeText, 'utf8');
+      return { ok: true, filePath: fp, name };
+    },
+  };
+  try {
+    const customLut = await api.executeMcpMethod('create_custom_lut', {
+      name: 'Wedding Skin Guard',
+      recipe: { toe: 0.03, skinProtect: 0.85, hueShift: { green: 14 }, hueSat: { green: 0.7 } },
+      size: 17,
+      clipId,
+    });
+    assert.ok(fs.existsSync(customLut.data.lutPath));
+    assert.match(fs.readFileSync(customLut.data.lutPath, 'utf8'), /LUT_3D_SIZE 17/);
+    assert.equal(get().clips.find((c) => c.id === clipId).color.lutPath, customLut.data.lutPath);
+  } finally {
+    window.shutdacut = savedBridge;
+  }
+
+  // rename_project & clear_timeline (keeps Media Pool assets)
+  await api.executeMcpMethod('rename_project', { name: 'Reception Master Cut' });
+  assert.equal(get().projectName, 'Reception Master Cut');
+  const cleared = await api.executeMcpMethod('clear_timeline', { clearMarkers: true });
+  assert.ok(cleared.data.removedClips > 0);
+  assert.equal(get().clips.length, 0);
+  assert.equal(get().markers.length, 0);
+  assert.ok(get().assets.length > 0);
+});
+
+test('extractMediaFrames generates labeled contact sheet and individual frames from video', async () => {
+  const sheet = await api.extractMediaFrames({
+    filePath: src,
+    mode: 'contact_sheet',
+    count: 4,
+    cols: 2,
+    tileWidth: 200,
+    detectScenes: true,
+    saveToDisk: true,
+    saveDir: dir,
+  });
+  assert.equal(sheet.ok, true, sheet.error);
+  assert.equal(sheet.frameTimestampsMs.length, 4);
+  assert.ok(sheet.contactSheetBase64 && sheet.contactSheetBase64.length > 1000);
+  assert.ok(sheet.savedPath && fs.existsSync(sheet.savedPath));
+  assert.ok(Array.isArray(sheet.sceneChangeMs));
+
+  const frames = await api.extractMediaFrames({
+    filePath: src,
+    mode: 'frames',
+    timestampsMs: [200, 1500],
+    tileWidth: 200,
+  });
+  assert.equal(frames.ok, true, frames.error);
+  assert.equal(frames.frames.length, 2);
+  const jpgBytes = Buffer.from(frames.frames[0].base64, 'base64');
+  assert.ok(jpgBytes.length > 100 && jpgBytes[0] === 0xff && jpgBytes[1] === 0xd8);
+});
+
+test('V2 typography: independent subtitle font, universal subtitle auto-fit, feathered scrim, lt_doc_gold left anchor + xPos, and list_fonts', async () => {
+  begin();
+  // 1. Add wedding_romance with independent script headline + serif subtitle + feathered scrim + shadow aliases
+  const rom = await api.executeMcpMethod('add_title', {
+    templateId: 'wedding_romance',
+    text: 'Shubam & Priya',
+    subtitle: 'FOREVER BEGINS · THANK YOU FOR CELEBRATING WITH US TONIGHT UNDER THE STARS',
+    fontFamily: 'Great Vibes',
+    fontSize: 84,
+    uppercase: false,
+    subtitleFontFamily: 'Marcellus SC',
+    subtitleFontSize: 28,
+    subtitleLetterSpacing: 0.28,
+    subtitleColor: '#F5E6C8',
+    subtitleUppercase: true,
+    maxWidth: 0.88,
+    yPos: 0.82,
+    textShadowBlur: 14,
+    textShadowOpacity: 0.72,
+    backdropScrim: 'bottom_soft',
+    backdropScrimOpacity: 0.52,
+    summaryOnly: true,
+  });
+  const romClip = get().clips.find((c) => c.id === rom.data.clipId);
+  assert.equal(romClip.textStyle.fontFamily, 'Great Vibes');
+  assert.equal(romClip.textStyle.subtitleFontFamily, 'Marcellus SC');
+  assert.equal(romClip.textStyle.subtitleUppercase, true);
+  assert.equal(romClip.textStyle.shadowBlur, 14);
+  assert.equal(romClip.textStyle.shadowOpacity, 0.72);
+  assert.equal(romClip.textStyle.backdropScrim, 'bottom_soft');
+
+  // Verify titleRenderer draws with both fonts, invokes feathered gradient scrim, and clamps subtitle width <= 0.88 * 1920
+  const usedFonts = [];
+  const usedFills = [];
+  let linearGrads = 0;
+  let maxSubSpanPx = 0;
+  const makeMockCtx = () => {
+    let curFont = '';
+    let curFill = '';
+    const ctx = {
+      save() {},
+      restore() {},
+      translate() {},
+      rotate() {},
+      scale() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      arcTo() {},
+      closePath() {},
+      rect() {},
+      clip() {},
+      fill() {},
+      stroke() {},
+      fillRect() {},
+      strokeText() {},
+      createLinearGradient() {
+        linearGrads++;
+        return { addColorStop() {} };
+      },
+      createRadialGradient() {
+        return { addColorStop() {} };
+      },
+      get font() { return curFont; },
+      set font(v) { curFont = v; usedFonts.push(v); },
+      get fillStyle() { return curFill; },
+      set fillStyle(v) { curFill = v; },
+      measureText(txt) {
+        const m = curFont.match(/(\d+(?:\.\d+)?)px/);
+        const sz = m ? Number(m[1]) : 24;
+        return { width: txt.length * sz * 0.65 };
+      },
+      fillText(txt, x) {
+        usedFills.push({ txt, x, font: curFont, fill: curFill });
+        if (curFont.includes('Marcellus SC')) {
+          maxSubSpanPx = Math.max(maxSubSpanPx, Math.abs(x) * 2);
+        }
+      },
+    };
+    return ctx;
+  };
+  api.drawTitleClip(makeMockCtx(), 1920, 1080, romClip, romClip.timelineStartMs + 1500);
+  assert.ok(usedFonts.some((f) => f.includes('Great Vibes')), 'headline should use Great Vibes');
+  assert.ok(usedFonts.some((f) => f.includes('Marcellus SC')), 'subtitle should use Marcellus SC');
+  assert.ok(linearGrads >= 2, 'bottom_soft scrim should create a linear gradient');
+  assert.ok(maxSubSpanPx <= 1920 * 0.9, `subtitle should stay within canvas safe margin, got ${maxSubSpanPx}`);
+
+  // 2. lt_doc_gold defaults to 8% left safe margin (-0.84) and stays anchored regardless of letterSpacing
+  const lt = await api.executeMcpMethod('add_title', {
+    templateId: 'lt_doc_gold',
+    text: 'SHUBAM & PRIYA',
+    subtitle: 'RECEPTION · GRAND ENTRY',
+    letterSpacing: 0.06,
+    summaryOnly: true,
+  });
+  const ltClip = get().clips.find((c) => c.id === lt.data.clipId);
+  assert.equal(ltClip.transform.x, -0.84);
+  const captureTranslateX = (clip) => {
+    const xs = [];
+    const ctx = makeMockCtx();
+    ctx.translate = (x) => xs.push(x);
+    api.drawTitleClip(ctx, 1920, 1080, clip, clip.timelineStartMs + 1500);
+    return xs[0];
+  };
+  const xNarrow = captureTranslateX(ltClip);
+  await api.executeMcpMethod('edit_clip', { clipId: ltClip.id, letterSpacing: 0.35, summaryOnly: true });
+  const xWide = captureTranslateX(get().clips.find((c) => c.id === ltClip.id));
+  assert.ok(Math.abs(xNarrow - 1920 * 0.08) < 1, `expected 8% left margin, got ${xNarrow}`);
+  assert.equal(xNarrow, xWide, 'left anchor must not drift when letterSpacing changes');
+
+  // xPos override moves horizontal anchor cleanly
+  await api.executeMcpMethod('edit_clip', { clipId: ltClip.id, xPos: 0.12, transform: { x: 0 }, summaryOnly: true });
+  const xCustom = captureTranslateX(get().clips.find((c) => c.id === ltClip.id));
+  assert.ok(Math.abs(xCustom - 1920 * 0.12) < 1, `expected xPos 0.12, got ${xCustom}`);
+
+  // 3. list_fonts returns bundled fonts (and respects query filter)
+  const fonts = await api.executeMcpMethod('list_fonts', { query: 'grotesk' });
+  assert.ok(fonts.data.bundled.includes('Space Grotesk'));
+});
+
+test('Native D3D11 GPU renderer handles split-screen borderWidth + faceCropBias without Vulkan fallback', async () => {
+  const p = project();
+  p.clips[0].transform = {
+    ...p.clips[0].transform,
+    x: -0.5,
+    boxScaleX: 0.5,
+    boxScaleY: 1,
+    borderWidth: 4,
+    borderColor: '#D4AF37',
+    faceCropBias: 0.18,
+  };
+  const outMp4 = path.join(dir, 'gpu-split-test.mp4');
+  const engines = [];
+  const res = await api.runProjectExport(
+    p,
+    { ...opts, encoder: 'auto', outputPath: outMp4 },
+    (ev) => { if (ev.engineLabel) engines.push(ev.engineLabel); }
+  );
+  assert.ok(res.ok, res.error);
+  assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
+  // On machines with NVENC + shutdacut-gpu-render.exe, verify it stayed on Hardware GPU (never fell back to Vulkan+NVENC!)
+  const caps = await api.detectCapabilities();
+  if (caps.nvencAvailable) {
+    assert.ok(engines.includes('Hardware GPU'), `expected Hardware GPU, got: ${JSON.stringify(engines)}`);
+    assert.ok(!engines.includes('Vulkan+NVENC'), `unexpected Vulkan fallback: ${JSON.stringify(engines)}`);
+  }
+});

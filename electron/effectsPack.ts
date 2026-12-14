@@ -1,13 +1,21 @@
 import { app } from 'electron';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+import { BUNDLED_TITLE_FONTS } from '../shared/titles';
 import type {
   BlendModeId,
+  ListFontsResult,
   LocalEffectCategory,
   LocalEffectItem,
   LocalEffectsScanResult,
   LocalFontItem,
 } from '../shared/types';
+
+const execFileAsync = promisify(execFile);
+let cachedSystemFonts: string[] | null = null;
 
 function settingsFilePath(): string {
   const dir = app.getPath('userData');
@@ -431,4 +439,89 @@ export function readCubeLutFile(filePath: string): string | null {
   } catch {
     return null;
   }
+}
+
+async function discoverSystemFonts(): Promise<string[]> {
+  if (cachedSystemFonts) return cachedSystemFonts;
+  const found = new Set<string>();
+
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name }',
+        ],
+        { timeout: 6000, windowsHide: true }
+      );
+      for (const line of stdout.split(/\r?\n/)) {
+        const fam = line.trim();
+        if (fam) found.add(fam);
+      }
+    } catch {
+      // Fallback: scan standard Windows font directories via TrueType name parser
+      const dirs = [
+        path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts'),
+        path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Microsoft', 'Windows', 'Fonts'),
+      ];
+      for (const dir of dirs) {
+        if (!fs.existsSync(dir)) continue;
+        try {
+          for (const entry of fs.readdirSync(dir)) {
+            const ext = path.extname(entry).toLowerCase();
+            if (ext !== '.ttf' && ext !== '.otf') continue;
+            const fam = readTrueTypeFamilyName(path.join(dir, entry));
+            if (fam) found.add(fam);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } else {
+    try {
+      const { stdout } = await execFileAsync('fc-list', [':', 'family'], { timeout: 6000 });
+      for (const line of stdout.split(/\r?\n/)) {
+        for (const part of line.split(',')) {
+          const fam = part.trim();
+          if (fam) found.add(fam);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  cachedSystemFonts = Array.from(found).sort((a, b) => a.localeCompare(b));
+  return cachedSystemFonts;
+}
+
+export async function listAvailableFonts(): Promise<ListFontsResult> {
+  const bundledFamilies = Array.from(new Set([...BUNDLED_TITLE_FONTS, 'Inter']));
+  const bundled = bundledFamilies.map((family) => ({ family, source: 'bundled' as const }));
+
+  let effectsPack: ListFontsResult['effectsPack'] = [];
+  try {
+    const folder = loadEffectsPackFolder();
+    if (folder) {
+      const scan = scanLocalEffectsFolder(folder);
+      if (scan.ok && scan.fonts?.length) {
+        effectsPack = scan.fonts.map((f) => ({
+          family: f.family,
+          name: f.name,
+          filePath: f.filePath,
+          source: 'effects_pack' as const,
+        }));
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  const sys = await discoverSystemFonts();
+  const system = sys.map((family) => ({ family, source: 'system' as const }));
+  return { bundled, effectsPack, system };
 }

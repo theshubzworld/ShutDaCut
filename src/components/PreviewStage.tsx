@@ -1081,9 +1081,11 @@ export const PreviewStage: React.FC = () => {
         const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
         const clipU = clip.durationMs > 0 ? Math.max(0, Math.min(1, clipPosMs / clip.durationMs)) : 0;
         const mappedPosMs = hasSpeedCurve
-          ? mapTimelineToSourceProgress(clipU, clip.speedCurve, clip.curveWindow) * clip.durationMs
+          ? mapTimelineToSourceProgress(clipU, clip.speedCurve, clip.curveWindow, clip.speedCurvePoints) * clip.durationMs
           : clipPosMs;
-        const curveRateMul = hasSpeedCurve ? getSpeedCurveRate(clipU, clip.speedCurve, clip.curveWindow) : 1;
+        const curveRateMul = hasSpeedCurve
+          ? getSpeedCurveRate(clipU, clip.speedCurve, clip.curveWindow, clip.speedCurvePoints)
+          : 1;
         const expectedSrcSec = Math.max(0, (clip.sourceStartMs + mappedPosMs * clip.speed) / 1000);
         let fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
         // Smooth constant-power audio crossfade ONLY between two DIFFERENT clips —
@@ -1739,7 +1741,7 @@ export const PreviewStage: React.FC = () => {
         if (targetMs < clip.timelineStartMs || targetMs >= clip.timelineStartMs + clip.durationMs) continue;
         const localMs = Math.max(0, targetMs - clip.timelineStartMs);
         const curveTimeMs = clip.speedCurve && clip.speedCurve !== 'none' && clip.durationMs > 0
-          ? mapTimelineToSourceProgress(localMs / clip.durationMs, clip.speedCurve, clip.curveWindow) * clip.durationMs
+          ? mapTimelineToSourceProgress(localMs / clip.durationMs, clip.speedCurve, clip.curveWindow, clip.speedCurvePoints) * clip.durationMs
           : localMs;
         const expectedSec = Math.max(0, (clip.sourceStartMs + curveTimeMs * clip.speed) / 1000);
         queueFrame(clipVideoMapRef.current.get(clip.id), expectedSec);

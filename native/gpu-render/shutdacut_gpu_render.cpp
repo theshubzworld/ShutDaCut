@@ -242,6 +242,9 @@ struct ClipSpec {
     bool flipV = false;
     float cropTop = 0.0f, cropBottom = 0.0f, cropLeft = 0.0f, cropRight = 0.0f;
     float borderRadiusPx = 0.0f;
+    float borderWidthPx = 0.0f;
+    float borderR = 0.047f, borderG = 0.051f, borderB = 0.059f;
+    float faceCropBias = 0.0f;
     int blendMode = 0;
 
     double fadeInMs = 0.0;
@@ -493,6 +496,9 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 c.borderRadiusPx = std::stof(p[10]);
                 c.blendMode = parseBlendMode(p[11]);
                 if (p.size() >= 13) c.speedCurve = p[12];
+                if (p.size() >= 14) c.borderWidthPx = std::max(0.0f, std::stof(p[13]));
+                if (p.size() >= 15 && !p[14].empty()) parseHexColor(p[14], c.borderR, c.borderG, c.borderB);
+                if (p.size() >= 16) c.faceCropBias = std::clamp(std::stof(p[15]), -0.35f, 0.35f);
             }
         } else if ((p[0] == "KF_SCALE" || p[0] == "KF_X" || p[0] == "KF_Y" || p[0] == "KF_ROT" || p[0] == "KF_OPACITY") && p.size() >= 3) {
             int idx = std::stoi(p[1]);
@@ -753,11 +759,12 @@ cbuffer LayerCB : register(b0) {
     float4 fxParams;   // x=filmGrain, y=dreamGlow, z=rgbSplit, w=vhsRetro
     float4 fxParams2;  // x=cinemaBars, y=timeSec, z=invOutW, w=invOutH
     float4 chroma0;    // x=mode(0..3), y=sim, z=smooth, w=spill
-    float4 chroma1;    // xyz=keyRGB, w=0
+    float4 chroma1;    // xyz=keyRGB, w=faceCropBias
     float4 mask0;      // x=shape(0..3), y=cx, z=cy, w=feather
     float4 mask1;      // x=w, y=h, z=cosRot, w=sinRot
     float4 mask2;      // x=invert(1/0), y=animBlur, z=burnAlpha, w=glitchAmt
     float4 fxParams3;  // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
+    float4 borderParams; // xyz=borderRGB, w=borderWidthPx
 };
 
 struct VSOut {
@@ -881,17 +888,24 @@ float4 mainPS(VSOut i) : SV_TARGET {
     r.x /= asp;
     r /= max(float2(0.001, 0.001), transform0.xy);
 
-    // Cover / Contain source aspect mapping
-    float arRatio = asp / max(0.001, srcAsp);
+    // Cover / Contain source aspect mapping (honors independent boxScaleX/Y split-screen aspect & faceCropBias)
+    float boxAsp = asp * (transform0.x / max(0.001, transform0.y));
+    float arRatio = boxAsp / max(0.001, srcAsp);
     float2 suv = r;
     if (params0.w > 0.5) {
-        if (arRatio > 1.0) suv.y /= arRatio;
-        else               suv.x *= arRatio;
+        if (abs(r.x) > 0.5 || abs(r.y) > 0.5) discard;
+        if (arRatio > 1.0) {
+            suv.y = r.y / arRatio + 0.5 - clamp(chroma1.w, -0.35, 0.35) * (1.0 - 1.0 / arRatio);
+            suv.x = r.x + 0.5;
+        } else {
+            suv.x = r.x * arRatio + 0.5;
+            suv.y = r.y + 0.5;
+        }
     } else {
         if (arRatio > 1.0) suv.x *= arRatio;
         else               suv.y /= arRatio;
+        suv += float2(0.5, 0.5);
     }
-    suv += float2(0.5, 0.5);
 
     // Flip H / V
     if (params2.y > 0.5) suv.x = 1.0 - suv.x;
@@ -1100,16 +1114,23 @@ static const char* HLSL_LAYER_PS_B = R"(
         rgb = 1.0 - (1.0 - rgb) * (1.0 - leak);
     }
 
-    // Smooth anti-aliased Rounded Corners SDF (borderRadius, safely clamped for cropped clips)
-    if (params2.w > 0.001) {
-        float2 cMin = float2(crop.x, crop.y);
-        float2 cMax = float2(1.0 - crop.z, 1.0 - crop.w);
-        float2 center = (cMin + cMax) * 0.5;
-        float2 halfSz = (cMax - cMin) * 0.5;
-        float rClamp = min(params2.w, min(halfSz.x * srcAsp, halfSz.y));
-        float2 q = abs((suv - center) * float2(srcAsp, 1.0)) - (halfSz * float2(srcAsp, 1.0) - rClamp);
-        float sdf = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rClamp;
-        a *= saturate(1.0 - smoothstep(-0.002, 0.002, sdf));
+    // Smooth anti-aliased Rounded Corners SDF + Per-Clip Border Stroke / Split-Screen Divider
+    if (params2.w > 0.001 || borderParams.w > 0.3) {
+        float2 boxPx = transform0.xy / max(float2(1e-6, 1e-6), fxParams2.zw);
+        float2 halfPx = boxPx * 0.5;
+        float2 posPx = r * boxPx;
+        float outH = 1.0 / max(1e-6, fxParams2.w);
+        float radPx = (params2.w > 0.001) ? min(params2.w * outH, min(halfPx.x, halfPx.y)) : 0.0;
+        float2 qPx = abs(posPx) - (halfPx - radPx);
+        float sdfPx = length(max(qPx, 0.0)) + min(max(qPx.x, qPx.y), 0.0) - radPx;
+        if (params2.w > 0.001) {
+            a *= saturate(1.0 - smoothstep(-0.75, 0.75, sdfPx));
+        }
+        if (borderParams.w > 0.3) {
+            float bwPx = borderParams.w;
+            float borderAmt = smoothstep(-bwPx - 0.75, -bwPx + 0.75, sdfPx);
+            rgb = lerp(rgb, borderParams.xyz, borderAmt);
+        }
     }
 
     // Feathered Masks (circle / rectangle / linear)
@@ -1379,6 +1400,7 @@ struct LayerCB {
     float mask1[4];
     float mask2[4];
     float fxParams3[4];
+    float borderParams[4];
 };
 
 struct GradeCB {
@@ -2736,7 +2758,7 @@ static int runRender(const RenderJob& job) {
                     cb->chroma0[1] = c.chromaSim;
                     cb->chroma0[2] = c.chromaSmooth;
                     cb->chroma0[3] = c.chromaSpill;
-                    cb->chroma1[0] = c.chromaR; cb->chroma1[1] = c.chromaG; cb->chroma1[2] = c.chromaB; cb->chroma1[3] = 0.0f;
+                    cb->chroma1[0] = c.chromaR; cb->chroma1[1] = c.chromaG; cb->chroma1[2] = c.chromaB; cb->chroma1[3] = c.faceCropBias;
                     cb->mask0[0] = (float)c.maskShape;
                     cb->mask0[1] = c.maskX;
                     cb->mask0[2] = c.maskY;
@@ -2753,6 +2775,10 @@ static int runRender(const RenderJob& job) {
                     cb->fxParams3[1] = c.tiltShift;
                     cb->fxParams3[2] = c.oldFilm;
                     cb->fxParams3[3] = c.lightLeak;
+                    cb->borderParams[0] = c.borderR;
+                    cb->borderParams[1] = c.borderG;
+                    cb->borderParams[2] = c.borderB;
+                    cb->borderParams[3] = (c.borderWidthPx > 0.3f) ? std::max(1.0f, (c.borderWidthPx / 1080.0f) * (float)job.width) : 0.0f;
                     ctx->Unmap(layerCb.Get(), 0);
                 }
 

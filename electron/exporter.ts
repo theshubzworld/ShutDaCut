@@ -229,7 +229,7 @@ function hasRubberbandFilter(ffmpegBin: string): boolean {
 }
 
 function buildAudioSpeedFilter(speed: number, pitchLock: boolean, ffmpegBin: string, sampleRate: number): string {
-  const clamped = Math.max(0.25, Math.min(4, speed));
+  const clamped = Math.max(0.25, Math.min(8, speed));
   if (!pitchLock) {
     // Classic varispeed (pitch changes with speed)
     return `asetrate=${Math.round(sampleRate * clamped)},aresample=${sampleRate}`;
@@ -1343,8 +1343,8 @@ function canUseNativeGpuRenderer(
   if (overlappingVisual.length === 0) return false;
 
   for (const clip of overlappingVisual) {
-    // The native manifest currently encodes only a whole preset, not sub-intervals.
-    if (clip.curveWindow && clip.speedCurve && clip.speedCurve !== 'none') return false;
+    // The native manifest currently encodes only a whole preset, not sub-intervals or custom curves.
+    if ((clip.curveWindow || clip.speedCurve === 'custom') && clip.speedCurve && clip.speedCurve !== 'none') return false;
     if (clip.kind === 'adjustment') {
       if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
       continue;
@@ -1358,12 +1358,10 @@ function canUseNativeGpuRenderer(
     }
 
     // Only optical-flow smoothSlowMo, temporal CPU denoise/deflicker, HDR tone-mapping,
-    // face-biased crops, border strokes, and impact/whip FX need FFmpeg's full filtergraph
+    // and impact/whip FX need FFmpeg's full filtergraph (borderWidth & faceCropBias now run natively on GPU!)
     if (clip.smoothSlowMo) return false;
     if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
     if (asset.isHdr) return false;
-    if ((clip.transform.borderWidth ?? 0) > 0.5) return false;
-    if (Math.abs(clip.transform.faceCropBias || 0) > 0.005) return false;
     if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) return false;
   }
 
@@ -1455,13 +1453,14 @@ function writeNativeGpuManifest(
     const hasExtraXform =
       tr.boxScaleX !== undefined || tr.boxScaleY !== undefined ||
       tr.flipH || tr.flipV || (tr.borderRadius || 0) > 0.5 ||
+      (tr.borderWidth || 0) > 0.3 || Math.abs(tr.faceCropBias || 0) > 0.005 ||
       (tr.cropTop || 0) > 0.001 || (tr.cropBottom || 0) > 0.001 ||
       (tr.cropLeft || 0) > 0.001 || (tr.cropRight || 0) > 0.001 ||
       (tr.blendMode && tr.blendMode !== 'normal') ||
       (clip.speedCurve && clip.speedCurve !== 'none');
     if (hasExtraXform) {
       lines.push(
-        `CLIP_XFORM|${clipIdx}|${(tr.boxScaleX ?? 1).toFixed(4)}|${(tr.boxScaleY ?? 1).toFixed(4)}|${tr.flipH ? 1 : 0}|${tr.flipV ? 1 : 0}|${(tr.cropTop || 0).toFixed(4)}|${(tr.cropBottom || 0).toFixed(4)}|${(tr.cropLeft || 0).toFixed(4)}|${(tr.cropRight || 0).toFixed(4)}|${(tr.borderRadius || 0).toFixed(2)}|${tr.blendMode || 'normal'}|${clip.speedCurve || 'none'}`
+        `CLIP_XFORM|${clipIdx}|${(tr.boxScaleX ?? 1).toFixed(4)}|${(tr.boxScaleY ?? 1).toFixed(4)}|${tr.flipH ? 1 : 0}|${tr.flipV ? 1 : 0}|${(tr.cropTop || 0).toFixed(4)}|${(tr.cropBottom || 0).toFixed(4)}|${(tr.cropLeft || 0).toFixed(4)}|${(tr.cropRight || 0).toFixed(4)}|${(tr.borderRadius || 0).toFixed(2)}|${tr.blendMode || 'normal'}|${clip.speedCurve || 'none'}|${(tr.borderWidth || 0).toFixed(2)}|${normalizeCssColorToHex(tr.borderColor, '#0C0D0F')}|${(tr.faceCropBias || 0).toFixed(4)}`
       );
     }
 
@@ -2813,7 +2812,8 @@ export async function runProjectExport(
             effDurMs / 1000,
             clip.speed,
             localTlStartNum,
-            clip.curveWindow
+            clip.curveWindow,
+            clip.speedCurvePoints
           );
           preChain.push(`setpts='${curveSetpts}'`);
         } else {
@@ -3549,7 +3549,7 @@ export async function runProjectExport(
         const split = Array.from({ length: count }, (_, i) => `[r${idx}_${i}]`);
         const joined: string[] = [];
         filterParts.push(`${audioInput}${aChain.join(',')},aresample=${audioRate},asplit=${count}${split.join('')}`);
-        const src = (u: number) => Math.round(mapTimelineToSourceProgress(u, clip.speedCurve, clip.curveWindow) * srcDurSec * audioRate);
+        const src = (u: number) => Math.round(mapTimelineToSourceProgress(u, clip.speedCurve, clip.curveWindow, clip.speedCurvePoints) * srcDurSec * audioRate);
         const dst = (u: number) => Math.round(u * effClipDurMs / 1000 * audioRate);
         for (let i = 0; i < count; i++) {
           const a = i / count, b = (i + 1) / count;

@@ -194,7 +194,8 @@ function dispatchToRenderer(method: string, params: Record<string, unknown>): Pr
     method === 'export_video' ||
     method === 'transcribe_and_caption' ||
     method === 'remove_silence' ||
-    method === 'load_sample_kit';
+    method === 'load_sample_kit' ||
+    method === 'inspect_media_frames';
   const timeoutMs = isLongOp ? 600_000 : 45_000;
 
   return new Promise((resolve) => {

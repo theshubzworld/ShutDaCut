@@ -506,11 +506,40 @@ interface EditorState {
   relinkAssetFiles: (relinkedByAssetId: Record<string, MediaAsset>) => number;
   removeAsset: (assetId: string) => void;
   addAssetToTimeline: (assetId: string, preferredTrackId?: string, atMs?: number) => void;
-  addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number) => void;
-  addTitleClip: (templateId: TitleTemplateId, atMs?: number) => void;
+  addClipsBatch: (
+    items: Array<{
+      assetId: string;
+      trackId?: string;
+      startMs?: number;
+      sourceStartMs?: number;
+      durationMs?: number;
+      speed?: number;
+      pitchLock?: boolean;
+      speedCurve?: TimelineClip['speedCurve'];
+      speedCurvePoints?: TimelineClip['speedCurvePoints'];
+      smoothSlowMo?: boolean;
+      volume?: number;
+      muted?: boolean;
+      disabled?: boolean;
+      fadeInMs?: number;
+      fadeOutMs?: number;
+      name?: string;
+      transform?: Partial<ClipTransform>;
+      color?: Partial<ClipColor>;
+      videoFx?: Partial<ClipVideoFx>;
+      audioFx?: Partial<ClipAudioFx>;
+      transitionIn?: ClipTransition;
+      animation?: Partial<ClipAnimation>;
+      keyframes?: ClipKeyframes;
+      mask?: Partial<ClipMask>;
+      chromaKey?: Partial<ClipChromaKey>;
+    }>
+  ) => TimelineClip[];
+  addTextClip: (text: string, preset?: CaptionPresetId, atMs?: number, durationMs?: number, preferredTrackId?: string) => string;
+  addTitleClip: (templateId: TitleTemplateId, atMs?: number, preferredTrackId?: string) => string;
   addCustomTitleClip: (textStyle: ClipTextStyle, name: string, defaultX?: number, atMs?: number) => void;
   applyTitleTemplateToSelected: (templateId: TitleTemplateId) => void;
-  addAdjustmentLayer: (atMs?: number, durationMs?: number) => void;
+  addAdjustmentLayer: (atMs?: number, durationMs?: number, preferredTrackId?: string) => string;
   selectClip: (clipId: string | null, mode?: 'replace' | 'toggle' | 'range') => void;
   selectClipIds: (clipIds: string[], append?: boolean) => void;
   selectTrackClips: (trackId: string, append?: boolean) => void;
@@ -523,15 +552,34 @@ interface EditorState {
   reorderTracks: (fromIndex: number, toIndex: number) => void;
   updateTrack: (trackId: string, patch: Partial<Track>, pushHistory?: boolean) => void;
   cycleTrackColor: (trackId: string) => void;
-  updateMasterAudio: (patch: Partial<MasterAudioConfig>) => void;
+  updateMasterAudio: (patch: Partial<MasterAudioConfig>, pushHistory?: boolean) => void;
+  applyColorAndFxBatch: (
+    updates: Array<{ clipId: string; color?: Partial<ClipColor>; videoFx?: Partial<ClipVideoFx> }>
+  ) => string[];
+  applyTransitionBatch: (
+    updates: Array<{ clipId: string; type: TransitionTypeId; durationMs?: number }>
+  ) => string[];
+  setClipKeyframesBatch: (
+    updates: Array<{ clipId: string; keyframes: ClipKeyframes | undefined; mode?: 'replace' | 'merge' }>
+  ) => string[];
+  clearTimeline: (options?: { trackIds?: string[]; clearMarkers?: boolean; clearAssets?: boolean }) => {
+    removedClips: number;
+    removedMarkers: number;
+  };
   setVolumeKeyframeNode: (clipId: string, timeMs: number, value: number, pushHistory?: boolean) => string;
   moveVolumeKeyframeNode: (clipId: string, kfId: string, timeMs: number, value: number) => void;
   deleteVolumeKeyframeNode: (clipId: string, kfId: string) => void;
   placeStemAssetsForClip: (clipId: string, vocalsAsset: MediaAsset, instrumentalAsset: MediaAsset) => void;
   spawnTrackAndMoveClip: (clipId: string, newStartMs: number, type: TrackType, pushHistory?: boolean) => string | null;
   toggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden' | 'locked' | 'solo' | 'autoDuck') => void;
-  addMarker: (label?: string, atMs?: number) => void;
+  addMarker: (label?: string, atMs?: number, color?: string) => TimelineMarker;
+  addMarkersBatch: (
+    markers: Array<{ timeMs: number; label: string; color?: string }>,
+    replaceExisting?: boolean
+  ) => TimelineMarker[];
   deleteMarker: (markerId: string) => void;
+  deleteMarkers: (markerIds: string[]) => string[];
+  clearMarkers: (filter?: { color?: string; labelPrefix?: string }) => number;
 
   applyPlannedClips: (clips: TimelineClip[]) => void;
   commitHistorySnapshot: () => void;
@@ -1285,7 +1333,153 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
-  addAdjustmentLayer: (atMs, durationMs) => {
+  addClipsBatch: (items) => {
+    if (!items.length) return [];
+    const s = get();
+    const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+    const trackMap = new Map(s.tracks.map((t) => [t.id, t]));
+    const trackCursor = new Map<string, number>();
+    for (const c of s.clips) {
+      const prev = trackCursor.get(c.trackId) ?? 0;
+      const endMs = c.timelineStartMs + c.durationMs;
+      if (endMs > prev) trackCursor.set(c.trackId, endMs);
+    }
+
+    let aspectRatio = s.aspectRatio;
+    let nativeWidth = s.nativeWidth;
+    let nativeHeight = s.nativeHeight;
+    let fps = s.fps;
+    let hasVisual = s.clips.some((c) => c.kind === 'video' || c.kind === 'image');
+    const created: TimelineClip[] = [];
+
+    for (const item of items) {
+      const asset = assetMap.get(item.assetId);
+      if (!asset) throw new Error(`Asset not found: ${item.assetId}`);
+      const targetTrackId =
+        item.trackId ||
+        (asset.kind === 'audio' ? 'track-a2' : asset.kind === 'image' ? 'track-v2' : 'track-v1');
+      const track = trackMap.get(targetTrackId);
+      if (!track) throw new Error(`Track not found: ${targetTrackId}`);
+      if (track.locked) throw new Error(`Track ${track.shortLabel} is locked`);
+
+      const isFirstVisual =
+        !hasVisual &&
+        (asset.kind === 'video' || asset.kind === 'image') &&
+        asset.width > 0 &&
+        asset.height > 0;
+      if (isFirstVisual) {
+        const ratio = asset.width / asset.height;
+        if (ratio >= 1.32) aspectRatio = '16:9';
+        else if (ratio <= 0.72) aspectRatio = '9:16';
+        else if (ratio <= 0.9) aspectRatio = '4:5';
+        else aspectRatio = '1:1';
+        nativeWidth = asset.width;
+        nativeHeight = asset.height;
+        fps = Math.round(asset.fps) >= 50 ? 60 : 30;
+        hasVisual = true;
+      } else if (asset.kind === 'video' || asset.kind === 'image') {
+        hasVisual = true;
+      }
+
+      const canvasDims =
+        aspectRatio === '16:9'
+          ? { w: 16, h: 9 }
+          : aspectRatio === '9:16'
+            ? { w: 9, h: 16 }
+            : aspectRatio === '4:5'
+              ? { w: 4, h: 5 }
+              : { w: 1, h: 1 };
+      const canvasRatio = canvasDims.w / canvasDims.h;
+      const assetRatio = asset.width > 0 && asset.height > 0 ? asset.width / asset.height : canvasRatio;
+      const aspectMismatch =
+        !isFirstVisual && (assetRatio / canvasRatio > 1.25 || canvasRatio / assetRatio > 1.25);
+
+      const speed = item.speed !== undefined ? Math.max(0.25, Math.min(8, item.speed)) : 1;
+      const sourceStartMs = item.sourceStartMs !== undefined ? Math.max(0, Math.round(item.sourceStartMs)) : 0;
+      const durationMs =
+        item.durationMs !== undefined
+          ? Math.max(50, Math.round(item.durationMs))
+          : Math.max(50, Math.round(Math.max(50, asset.durationMs - sourceStartMs) / speed));
+      const startMs =
+        item.startMs !== undefined
+          ? Math.max(0, Math.round(item.startMs))
+          : (trackCursor.get(targetTrackId) ?? 0);
+      trackCursor.set(targetTrackId, Math.max(trackCursor.get(targetTrackId) ?? 0, startMs + durationMs));
+
+      const defaultFit: 'cover' | 'contain' = aspectMismatch || asset.kind === 'image' ? 'contain' : 'cover';
+      const newClip: TimelineClip = {
+        id: makeId('clip'),
+        trackId: targetTrackId,
+        assetId: asset.id,
+        kind: asset.kind,
+        name: (item.name && item.name.trim()) || asset.name.replace(/\.[^.]+$/, ''),
+        timelineStartMs: startMs,
+        durationMs,
+        sourceStartMs,
+        sourceDurationMs: asset.durationMs,
+        speed,
+        ...(item.pitchLock !== undefined ? { pitchLock: item.pitchLock } : {}),
+        ...(item.speedCurve !== undefined ? { speedCurve: item.speedCurve } : {}),
+        ...(item.speedCurvePoints !== undefined ? { speedCurvePoints: item.speedCurvePoints } : {}),
+        ...(item.smoothSlowMo !== undefined ? { smoothSlowMo: item.smoothSlowMo } : {}),
+        volume:
+          item.volume !== undefined
+            ? Math.max(0, Math.min(2, item.volume))
+            : asset.kind === 'audio' && targetTrackId === 'track-a2'
+              ? 0.55
+              : 1,
+        muted: Boolean(item.muted),
+        ...(item.disabled !== undefined ? { disabled: item.disabled } : {}),
+        fadeInMs: item.fadeInMs !== undefined ? Math.max(0, Math.round(item.fadeInMs)) : asset.kind === 'audio' ? 250 : 0,
+        fadeOutMs: item.fadeOutMs !== undefined ? Math.max(0, Math.round(item.fadeOutMs)) : asset.kind === 'audio' ? 400 : 0,
+        voiceEnhance: false,
+        audioFx: { ...DEFAULT_AUDIO_FX, ...(item.audioFx || {}) },
+        ...(item.videoFx ? { videoFx: { ...item.videoFx } } : {}),
+        ...(item.mask ? { mask: { ...DEFAULT_MASK, ...item.mask } } : {}),
+        ...(item.chromaKey ? { chromaKey: { ...DEFAULT_CHROMA_KEY, ...item.chromaKey } } : {}),
+        ...(item.animation ? { animation: { ...item.animation } } : {}),
+        ...(item.transitionIn && item.transitionIn.type !== 'none'
+          ? {
+              transitionIn: {
+                type: item.transitionIn.type,
+                durationMs: Math.min(
+                  Math.max(100, Math.min(2500, Math.round(item.transitionIn.durationMs || 500))),
+                  Math.floor(durationMs * 0.8)
+                ),
+              },
+            }
+          : {}),
+        ...(item.keyframes && Object.keys(item.keyframes).length > 0 ? { keyframes: item.keyframes } : {}),
+        transform: {
+          ...DEFAULT_TRANSFORM,
+          fit: defaultFit,
+          scale: 1,
+          borderRadius: 0,
+          ...(item.transform || {}),
+        },
+        color: {
+          ...DEFAULT_COLOR,
+          ...(item.color || {}),
+        },
+      };
+      created.push(newClip);
+    }
+
+    const lastId = created[created.length - 1]?.id ?? s.selectedClipId;
+    set({
+      ...pushUndoSnapshot(s),
+      aspectRatio,
+      nativeWidth,
+      nativeHeight,
+      fps,
+      clips: [...s.clips, ...created],
+      selectedClipId: lastId,
+      selectedClipIds: created.map((c) => c.id),
+    });
+    return created;
+  },
+
+  addAdjustmentLayer: (atMs, durationMs, preferredTrackId) => {
     const s = get();
     const visualEnd = s.clips
       .filter((c) => c.kind === 'video' || c.kind === 'image')
@@ -1298,17 +1492,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           ? visualEnd - startMs
           : 5000;
 
-    // Place on the highest free video track above V1 (e.g. V2, or auto-spawn V3 above if V2 is occupied!)
-    const videoTracks = s.tracks.filter((t) => t.type === 'video');
-    const upperCandidates = videoTracks.filter((t) => t.id !== 'track-v1');
-    let targetTrack = upperCandidates.find(
-      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durMs)
-    );
+    let targetTrack: Track | undefined;
     let nextTracks = s.tracks;
-    if (!targetTrack) {
-      const created = createNextTrackOfType(s.tracks, 'video');
-      targetTrack = created.track;
-      nextTracks = created.tracks;
+    if (preferredTrackId) {
+      const explicit = s.tracks.find((t) => t.id === preferredTrackId);
+      if (!explicit) throw new Error(`Track not found: ${preferredTrackId}`);
+      if (explicit.type !== 'video') throw new Error(`Adjustment Layer requires a video track, got "${explicit.type}"`);
+      if (explicit.locked) throw new Error(`Track ${explicit.shortLabel} is locked`);
+      targetTrack = explicit;
+    } else {
+      // Place on the highest free video track above V1 (e.g. V2, or auto-spawn V3 above if V2 is occupied!)
+      const videoTracks = s.tracks.filter((t) => t.type === 'video');
+      const upperCandidates = videoTracks.filter((t) => t.id !== 'track-v1');
+      targetTrack = upperCandidates.find(
+        (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durMs)
+      );
+      if (!targetTrack) {
+        const created = createNextTrackOfType(s.tracks, 'video');
+        targetTrack = created.track;
+        nextTracks = created.tracks;
+      }
     }
 
     const adjCount = s.clips.filter((c) => c.kind === 'adjustment').length + 1;
@@ -1346,30 +1549,37 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       `Added Adjustment Layer on ${targetTrack.shortLabel} — apply any LUT, Color Grade, or Video FX to grade all clips underneath`,
       'success'
     );
+    return newClip.id;
   },
 
-  addTextClip: (text, preset = 'minimal', atMs, durationMs = 2800) => {
+  addTextClip: (text, preset = 'minimal', atMs, durationMs = 2800, preferredTrackId) => {
     const s = get();
     const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
     const style = CAPTION_PRESETS[preset];
 
-    // Smart non-overlapping placement: scan text tracks bottom-up (T1, then T2, T3...)
-    // If T1 already has subtitles at this playhead time, auto-place on a free upper text track or spawn T2!
     const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
-    let targetTrack = textTracksBottomUp.find(
-      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
-    );
+    let targetTrack: Track | undefined;
     let nextTracks = s.tracks;
     let stackedAboveSubtitles = false;
 
-    if (!targetTrack) {
-      const created = createNextTrackOfType(s.tracks, 'text');
-      targetTrack = created.track;
-      nextTracks = created.tracks;
-      stackedAboveSubtitles = textTracksBottomUp.length > 0;
-    } else if (textTracksBottomUp[0] && targetTrack.id !== textTracksBottomUp[0].id) {
-      // Placed on T2/T3 because T1 was busy at this timestamp
-      stackedAboveSubtitles = hasOverlapOnTrack(s.clips, textTracksBottomUp[0].id, startMs, durationMs);
+    if (preferredTrackId) {
+      const explicit = s.tracks.find((t) => t.id === preferredTrackId);
+      if (!explicit) throw new Error(`Track not found: ${preferredTrackId}`);
+      if (explicit.type !== 'text') throw new Error(`Title/Caption requires a text track, got "${explicit.type}"`);
+      if (explicit.locked) throw new Error(`Track ${explicit.shortLabel} is locked`);
+      targetTrack = explicit;
+    } else {
+      targetTrack = textTracksBottomUp.find(
+        (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
+      );
+      if (!targetTrack) {
+        const created = createNextTrackOfType(s.tracks, 'text');
+        targetTrack = created.track;
+        nextTracks = created.tracks;
+        stackedAboveSubtitles = textTracksBottomUp.length > 0;
+      } else if (textTracksBottomUp[0] && targetTrack.id !== textTracksBottomUp[0].id) {
+        stackedAboveSubtitles = hasOverlapOnTrack(s.clips, textTracksBottomUp[0].id, startMs, durationMs);
+      }
     }
 
     const newClip: TimelineClip = {
@@ -1393,7 +1603,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       color: { ...DEFAULT_COLOR },
       textStyle: {
         ...style,
-        // Lift newly stacked title cleanly above bottom subtitles so both are immediately visible!
         yPos: stackedAboveSubtitles && style.yPos > 0.65 ? 0.24 : style.yPos,
         text,
       },
@@ -1410,23 +1619,33 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     if (stackedAboveSubtitles) {
       s.pushToast(`Added caption on ${targetTrack.shortLabel} (above existing subtitles)`, 'info');
     }
+    return newClip.id;
   },
 
-  addTitleClip: (templateId, atMs) => {
+  addTitleClip: (templateId, atMs, preferredTrackId) => {
     const s = get();
     const spec = getTitleTemplate(templateId);
     const startMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
     const durationMs = spec.defaultDurationMs;
 
-    const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
-    let targetTrack = textTracksBottomUp.find(
-      (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
-    );
+    let targetTrack: Track | undefined;
     let nextTracks = s.tracks;
-    if (!targetTrack) {
-      const created = createNextTrackOfType(s.tracks, 'text');
-      targetTrack = created.track;
-      nextTracks = created.tracks;
+    if (preferredTrackId) {
+      const explicit = s.tracks.find((t) => t.id === preferredTrackId);
+      if (!explicit) throw new Error(`Track not found: ${preferredTrackId}`);
+      if (explicit.type !== 'text') throw new Error(`Title requires a text track, got "${explicit.type}"`);
+      if (explicit.locked) throw new Error(`Track ${explicit.shortLabel} is locked`);
+      targetTrack = explicit;
+    } else {
+      const textTracksBottomUp = [...s.tracks.filter((t) => t.type === 'text')].reverse();
+      targetTrack = textTracksBottomUp.find(
+        (t) => !t.locked && !hasOverlapOnTrack(s.clips, t.id, startMs, durationMs)
+      );
+      if (!targetTrack) {
+        const created = createNextTrackOfType(s.tracks, 'text');
+        targetTrack = created.track;
+        nextTracks = created.tracks;
+      }
     }
 
     const newClip: TimelineClip = {
@@ -1460,6 +1679,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       inspectorTab: 'text',
     });
     s.pushToast(`Added "${spec.name}" title on ${targetTrack.shortLabel}`, 'success');
+    return newClip.id;
   },
 
   addCustomTitleClip: (textStyle, name, defaultX = 0, atMs) => {
@@ -1726,10 +1946,126 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
 
-  updateMasterAudio: (patch) =>
+  updateMasterAudio: (patch, pushHistory = false) =>
     set((s) => ({
+      ...(pushHistory ? pushUndoSnapshot(s) : {}),
       masterAudio: { ...s.masterAudio, ...patch },
     })),
+
+  applyColorAndFxBatch: (updates) => {
+    if (!updates.length) return [];
+    const s = get();
+    const byId = new Map<string, { color?: Partial<ClipColor>; videoFx?: Partial<ClipVideoFx> }>();
+    for (const u of updates) {
+      const prev = byId.get(u.clipId) || {};
+      byId.set(u.clipId, {
+        color: u.color ? { ...(prev.color || {}), ...u.color } : prev.color,
+        videoFx: u.videoFx ? { ...(prev.videoFx || {}), ...u.videoFx } : prev.videoFx,
+      });
+    }
+    const updatedIds: string[] = [];
+    const nextClips = s.clips.map((c) => {
+      const u = byId.get(c.id);
+      if (!u || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'adjustment')) return c;
+      updatedIds.push(c.id);
+      return {
+        ...c,
+        ...(u.color ? { color: { ...c.color, enabled: true, ...u.color } } : {}),
+        ...(u.videoFx ? { videoFx: { ...(c.videoFx || {}), ...u.videoFx } } : {}),
+      };
+    });
+    if (updatedIds.length > 0) {
+      set({ ...pushUndoSnapshot(s), clips: nextClips });
+    }
+    return updatedIds;
+  },
+
+  applyTransitionBatch: (updates) => {
+    if (!updates.length) return [];
+    const s = get();
+    const byId = new Map(updates.map((u) => [u.clipId, u]));
+    const updatedIds: string[] = [];
+    const nextClips = s.clips.map((c) => {
+      const u = byId.get(c.id);
+      if (!u || (c.kind !== 'video' && c.kind !== 'image')) return c;
+      updatedIds.push(c.id);
+      if (u.type === 'none') {
+        return { ...c, transitionIn: undefined };
+      }
+      const clampedDur = Math.max(100, Math.min(2500, Math.round(u.durationMs ?? 500)));
+      return {
+        ...c,
+        transitionIn: {
+          type: u.type,
+          durationMs: Math.min(clampedDur, Math.floor(c.durationMs * 0.8)),
+        },
+      };
+    });
+    if (updatedIds.length > 0) {
+      set({ ...pushUndoSnapshot(s), clips: nextClips });
+    }
+    return updatedIds;
+  },
+
+  setClipKeyframesBatch: (updates) => {
+    if (!updates.length) return [];
+    const s = get();
+    const byId = new Map(updates.map((u) => [u.clipId, u]));
+    const updatedIds: string[] = [];
+    const nextClips = s.clips.map((c) => {
+      const u = byId.get(c.id);
+      if (!u) return c;
+      updatedIds.push(c.id);
+      if (!u.keyframes || Object.keys(u.keyframes).length === 0) {
+        return { ...c, keyframes: undefined };
+      }
+      const merged: ClipKeyframes = u.mode === 'merge' ? { ...(c.keyframes || {}) } : {};
+      for (const prop of Object.keys(u.keyframes) as KeyframeProperty[]) {
+        const pts = u.keyframes[prop];
+        if (!pts || pts.length === 0) {
+          delete merged[prop];
+          continue;
+        }
+        const normalized = pts
+          .map((pt, idx) => ({
+            id: pt.id || makeId(`kf-${prop}-${idx}`),
+            timeMs: Math.max(0, Math.min(c.durationMs, Math.round(pt.timeMs))),
+            value: pt.value,
+            easing: pt.easing || 'easeInOut',
+          }))
+          .sort((a, b) => a.timeMs - b.timeMs);
+        merged[prop] = normalized;
+      }
+      return { ...c, keyframes: Object.keys(merged).length > 0 ? merged : undefined };
+    });
+    if (updatedIds.length > 0) {
+      set({ ...pushUndoSnapshot(s), clips: nextClips });
+    }
+    return updatedIds;
+  },
+
+  clearTimeline: (options) => {
+    const s = get();
+    const trackFilter = options?.trackIds?.length ? new Set(options.trackIds) : null;
+    const remainingClips = trackFilter ? s.clips.filter((c) => !trackFilter.has(c.trackId)) : [];
+    const removedClips = s.clips.length - remainingClips.length;
+    const validClipIds = new Set(remainingClips.map((c) => c.id));
+    const nextMarkers = options?.clearMarkers ? [] : s.markers;
+    const removedMarkers = s.markers.length - nextMarkers.length;
+    const nextAssets = options?.clearAssets ? [] : s.assets;
+    set({
+      ...pushUndoSnapshot(s),
+      clips: remainingClips,
+      markers: nextMarkers,
+      assets: nextAssets,
+      transcriptWords: s.transcriptWords.filter((w) => validClipIds.has(w.clipId)),
+      selectedClipIds: s.selectedClipIds.filter((id) => validClipIds.has(id)),
+      selectedClipId: s.selectedClipId && validClipIds.has(s.selectedClipId) ? s.selectedClipId : null,
+      ...(remainingClips.length === 0 ? { playheadMs: 0, inPointMs: null, outPointMs: null } : {}),
+    });
+    if (remainingClips.length === 0) setPlayheadClock(0);
+    return { removedClips, removedMarkers };
+  },
 
   setVolumeKeyframeNode: (clipId, timeMs, value, pushHistory = true) => {
     const s = get();
@@ -1941,7 +2277,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, [flag]: !t[flag] } : t)),
     })),
 
-  addMarker: (label, atMs) => {
+  addMarker: (label, atMs, color) => {
     const s = get();
     const timeMs = atMs !== undefined ? Math.max(0, Math.round(atMs)) : getPlayheadMs();
     const idx = s.markers.length + 1;
@@ -1949,10 +2285,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       id: makeId('mk'),
       timeMs,
       label: label || `Chapter ${idx}`,
-      color: '#F28C28',
+      color: color || '#F28C28',
     };
     set({ ...pushUndoSnapshot(s), markers: [...s.markers, marker].sort((a, b) => a.timeMs - b.timeMs) });
     s.pushToast(`Added marker "${marker.label}"`, 'info');
+    return marker;
+  },
+
+  addMarkersBatch: (incoming, replaceExisting = false) => {
+    const s = get();
+    const created: TimelineMarker[] = incoming.map((m, i) => ({
+      id: makeId(`mk-${i}`),
+      timeMs: Math.max(0, Math.round(m.timeMs)),
+      label: m.label || `Marker ${i + 1}`,
+      color: m.color || '#F28C28',
+    }));
+    const base = replaceExisting ? [] : s.markers;
+    const next = [...base, ...created].sort((a, b) => a.timeMs - b.timeMs);
+    set({ ...pushUndoSnapshot(s), markers: next });
+    return created;
   },
 
   deleteMarker: (markerId) =>
@@ -1960,6 +2311,35 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...pushUndoSnapshot(s),
       markers: s.markers.filter((m) => m.id !== markerId),
     })),
+
+  deleteMarkers: (markerIds) => {
+    const s = get();
+    const drop = new Set(markerIds);
+    const removed = s.markers.filter((m) => drop.has(m.id)).map((m) => m.id);
+    if (removed.length === 0) return [];
+    set({
+      ...pushUndoSnapshot(s),
+      markers: s.markers.filter((m) => !drop.has(m.id)),
+    });
+    return removed;
+  },
+
+  clearMarkers: (filter) => {
+    const s = get();
+    const keep = s.markers.filter((m) => {
+      if (!filter || (!filter.color && !filter.labelPrefix)) return false;
+      const colorMatches = filter.color ? m.color.toLowerCase() === filter.color.toLowerCase() : true;
+      const prefixMatches = filter.labelPrefix
+        ? m.label.toLowerCase().startsWith(filter.labelPrefix.toLowerCase())
+        : true;
+      return !(colorMatches && prefixMatches);
+    });
+    const removedCount = s.markers.length - keep.length;
+    if (removedCount > 0) {
+      set({ ...pushUndoSnapshot(s), markers: keep });
+    }
+    return removedCount;
+  },
 
   applyPlannedClips: (clips) => set(s => ({ ...pushUndoSnapshot(s), clips })),
   commitHistorySnapshot: () => set((s) => ({ ...pushUndoSnapshot(s) })),
@@ -2103,11 +2483,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const clip = s.clips.find((c) => c.id === clipId);
       if (!clip) return s;
       if (patch.speedCurve !== undefined && patch.speedCurve !== clip.speedCurve) patch = { ...patch, curveWindow: undefined };
-      const baseClips = s.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c));
+      const normalizedPatch: Partial<TimelineClip> =
+        patch.speed !== undefined
+          ? { ...patch, speed: Math.max(0.25, Math.min(8, patch.speed)) }
+          : patch;
+      const baseClips = s.clips.map((c) => (c.id === clipId ? { ...c, ...normalizedPatch } : c));
       let nextClips = baseClips;
       let nextTranscript = s.transcriptWords;
-      if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
-        const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
+      // Only auto-retime durationMs when speed changed WITHOUT an explicit durationMs override
+      // (prevents double-dividing durationMs when caller already computed srcSpan / speed!).
+      if (
+        normalizedPatch.speed !== undefined &&
+        normalizedPatch.speed !== clip.speed &&
+        normalizedPatch.durationMs === undefined &&
+        (clip.kind === 'video' || clip.kind === 'audio')
+      ) {
+        const clampedSpeed = normalizedPatch.speed;
         const retimed = retimeClipsAndLyricsForSpeed(
           baseClips.map((c) => (c.id === clipId ? { ...c, speed: clip.speed } : c)),
           s.transcriptWords,
@@ -2174,9 +2565,13 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const next: TimelineClip = { ...clip, ...patch };
         if (patch.speedCurve !== undefined && patch.speedCurve !== clip.speedCurve) next.curveWindow = undefined;
         if (patch.speed !== undefined && patch.speed !== clip.speed && (clip.kind === 'video' || clip.kind === 'audio')) {
-          const clampedSpeed = Math.max(0.25, Math.min(4, patch.speed));
-          speedTargets.push({ clip, newSpeed: clampedSpeed });
-          next.speed = clip.speed; // Applied cleanly with lyrics & keyframes sync below
+          const clampedSpeed = Math.max(0.25, Math.min(8, patch.speed));
+          if (patch.durationMs === undefined) {
+            speedTargets.push({ clip, newSpeed: clampedSpeed });
+            next.speed = clip.speed; // Applied cleanly with lyrics & keyframes sync below
+          } else {
+            next.speed = clampedSpeed;
+          }
         }
         if (patch.volume !== undefined && clip.keyframes?.volume && clip.keyframes.volume.length > 0) {
           next.keyframes = upsertKeyframePoint(next, 'volume', nowMs - clip.timelineStartMs, patch.volume);

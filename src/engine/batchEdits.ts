@@ -1,5 +1,31 @@
-import type { TimelineClip } from '../../shared/types';
+import {
+  DEFAULT_AUDIO_FX,
+  type BlendModeId,
+  type ClipAnimation,
+  type ClipAudioFx,
+  type SpeedCurveId,
+  type TimelineClip,
+} from '../../shared/types';
 import { useEditorStore } from '../store/editorStore';
+
+const VALID_SPEED_CURVES: ReadonlySet<string> = new Set([
+  'none',
+  'montage',
+  'hero',
+  'bullet',
+  'jump_cut',
+  'flash_in',
+  'flash_out',
+  'custom',
+]);
+const VALID_BLEND_MODES: ReadonlySet<string> = new Set([
+  'normal',
+  'screen',
+  'add',
+  'multiply',
+  'overlay',
+  'lighten',
+]);
 
 type State = ReturnType<typeof useEditorStore.getState>;
 type Args = Record<string, unknown>;
@@ -27,18 +53,61 @@ function patchClip(c: TimelineClip, op: Args) {
   if (op.volume !== undefined) next.volume = number('volume', 0, 2);
   if (typeof op.pitchLock === 'boolean') next.pitchLock = op.pitchLock;
   if (typeof op.disabled === 'boolean') next.disabled = op.disabled;
+  if (typeof op.muted === 'boolean') next.muted = op.muted;
+  if (typeof op.voiceEnhance === 'boolean') next.voiceEnhance = op.voiceEnhance;
+  if (typeof op.smoothSlowMo === 'boolean') next.smoothSlowMo = op.smoothSlowMo;
+  if (typeof op.name === 'string' && op.name.trim()) next.name = op.name.trim();
+  if (typeof op.speedCurve === 'string') {
+    if (!VALID_SPEED_CURVES.has(op.speedCurve)) throw new Error(`Invalid speedCurve for ${c.name}`);
+    next.speedCurve = op.speedCurve as SpeedCurveId;
+    if (next.speedCurve !== c.speedCurve) next.curveWindow = undefined;
+  }
+  if (Array.isArray(op.speedCurvePoints)) {
+    const pts = (op.speedCurvePoints as unknown[])
+      .filter((p): p is [number, number] => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+      .map(([u, v]) => [Math.max(0, Math.min(1, u)), Math.max(0.1, Math.min(8, v))] as [number, number])
+      .sort((a, b) => a[0] - b[0]);
+    if (pts.length < 2) throw new Error(`speedCurvePoints requires at least 2 [u, v] points for ${c.name}`);
+    next.speedCurvePoints = pts;
+    if (!op.speedCurve) next.speedCurve = 'custom';
+    next.curveWindow = undefined;
+  }
   if (op.fadeInMs !== undefined) next.fadeInMs = Math.round(number('fadeInMs', 0));
   if (op.fadeOutMs !== undefined) next.fadeOutMs = Math.round(number('fadeOutMs', 0));
   if (op.transform && typeof op.transform === 'object') {
+    const tr = op.transform as Args;
     next.transform = { ...c.transform };
-    for (const field of ['x','y','scale','rotation','opacity'] as const) {
-      const value = (op.transform as Args)[field];
+    for (const field of ['x', 'y', 'scale', 'rotation', 'opacity', 'cropTop', 'cropBottom', 'cropLeft', 'cropRight', 'borderRadius', 'borderWidth', 'faceCropBias'] as const) {
+      const value = tr[field];
       if (value === undefined) continue;
-      if (typeof value !== 'number' || !Number.isFinite(value) ||
-          (field === 'scale' && value <= 0) || (field === 'opacity' && (value < 0 || value > 1)))
+      if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value) ||
+        (field === 'scale' && value <= 0) ||
+        (field === 'opacity' && (value < 0 || value > 1)) ||
+        ((field === 'cropTop' || field === 'cropBottom' || field === 'cropLeft' || field === 'cropRight') && (value < 0 || value > 0.45)) ||
+        (field === 'borderRadius' && value < 0) ||
+        (field === 'borderWidth' && (value < 0 || value > 24)) ||
+        (field === 'faceCropBias' && (value < -0.35 || value > 0.35))
+      ) {
         throw new Error(`Invalid ${field} for ${c.name}`);
+      }
       next.transform[field] = value;
     }
+    if (tr.fit === 'cover' || tr.fit === 'contain') next.transform.fit = tr.fit;
+    if (typeof tr.blendMode === 'string') {
+      if (!VALID_BLEND_MODES.has(tr.blendMode)) throw new Error(`Invalid blendMode for ${c.name}`);
+      next.transform.blendMode = tr.blendMode as BlendModeId;
+    }
+    if (typeof tr.flipH === 'boolean') next.transform.flipH = tr.flipH;
+    if (typeof tr.flipV === 'boolean') next.transform.flipV = tr.flipV;
+    if (typeof tr.borderColor === 'string') next.transform.borderColor = tr.borderColor;
+  }
+  if (op.audioFx && typeof op.audioFx === 'object') {
+    next.audioFx = { ...(c.audioFx || DEFAULT_AUDIO_FX), ...(op.audioFx as Partial<ClipAudioFx>) };
+  }
+  if (op.animation && typeof op.animation === 'object') {
+    next.animation = { ...(c.animation || {}), ...(op.animation as Partial<ClipAnimation>) };
   }
   return next;
 }
@@ -48,12 +117,21 @@ function diff(before: TimelineClip, after: TimelineClip) {
   function change(field: string, from: unknown, to: unknown) {
     if (from !== to) fields.push({ field, before: from, after: to });
   }
-  for (const key of ['trackId','timelineStartMs','durationMs','sourceStartMs','speed','pitchLock','volume','disabled','fadeInMs','fadeOutMs'] as const) {
-    const fallback = key === 'pitchLock' ? true : false;
+  for (const key of ['trackId', 'timelineStartMs', 'durationMs', 'sourceStartMs', 'speed', 'speedCurve', 'smoothSlowMo', 'pitchLock', 'volume', 'muted', 'disabled', 'voiceEnhance', 'fadeInMs', 'fadeOutMs', 'name'] as const) {
+    const fallback = key === 'pitchLock' ? true : key === 'speedCurve' ? 'none' : false;
     change(key, before[key] ?? fallback, after[key] ?? fallback);
   }
-  for (const key of ['x','y','scale','rotation','opacity'] as const) {
+  if (JSON.stringify(before.speedCurvePoints ?? null) !== JSON.stringify(after.speedCurvePoints ?? null)) {
+    fields.push({ field: 'speedCurvePoints', before: before.speedCurvePoints, after: after.speedCurvePoints });
+  }
+  for (const key of ['x', 'y', 'scale', 'rotation', 'opacity', 'fit', 'blendMode', 'flipH', 'flipV', 'cropTop', 'cropBottom', 'cropLeft', 'cropRight', 'borderRadius', 'borderWidth', 'borderColor', 'faceCropBias'] as const) {
     change('transform.' + key, before.transform[key], after.transform[key]);
+  }
+  if (JSON.stringify(before.audioFx ?? null) !== JSON.stringify(after.audioFx ?? null)) {
+    fields.push({ field: 'audioFx', before: before.audioFx, after: after.audioFx });
+  }
+  if (JSON.stringify(before.animation ?? null) !== JSON.stringify(after.animation ?? null)) {
+    fields.push({ field: 'animation', before: before.animation, after: after.animation });
   }
   return fields;
 }

@@ -90,7 +90,25 @@ export const SPEED_CURVE_PRESETS: SpeedCurvePreset[] = [
   },
 ];
 
-function getPresetPoints(id?: SpeedCurveId): Array<[number, number]> {
+function normalizeCustomPoints(points?: Array<[number, number]>): Array<[number, number]> | null {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  const cleaned = points
+    .filter((pt): pt is [number, number] => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+    .map(([u, v]) => [Math.max(0, Math.min(1, u)), Math.max(0.1, Math.min(8, v))] as [number, number])
+    .sort((a, b) => a[0] - b[0]);
+  if (cleaned.length < 2) return null;
+  if (cleaned[0][0] > 0) cleaned.unshift([0, cleaned[0][1]]);
+  if (cleaned[cleaned.length - 1][0] < 1) cleaned.push([1, cleaned[cleaned.length - 1][1]]);
+  return cleaned;
+}
+
+function getPresetPoints(id?: SpeedCurveId, customPoints?: Array<[number, number]>): Array<[number, number]> {
+  if (id === 'custom') {
+    return normalizeCustomPoints(customPoints) ?? [
+      [0, 1],
+      [1, 1],
+    ];
+  }
   if (!id || id === 'none') {
     return [
       [0, 1],
@@ -107,17 +125,22 @@ function getPresetPoints(id?: SpeedCurveId): Array<[number, number]> {
  * Computes exact normalized integral of the piecewise-linear speed curve from 0..u,
  * normalized by total area so u=0 -> s=0 and u=1 -> s=1 (keeps clip timeline duration exact!).
  */
-export function mapTimelineToSourceProgress(uRaw: number, curveId?: SpeedCurveId, window?: [number, number]): number {
+export function mapTimelineToSourceProgress(
+  uRaw: number,
+  curveId?: SpeedCurveId,
+  window?: [number, number],
+  customPoints?: Array<[number, number]>
+): number {
   if (window && curveId && curveId !== 'none') {
     const [lo, hi] = window;
-    const from = mapTimelineToSourceProgress(lo, curveId);
-    const span = mapTimelineToSourceProgress(hi, curveId) - from;
+    const from = mapTimelineToSourceProgress(lo, curveId, undefined, customPoints);
+    const span = mapTimelineToSourceProgress(hi, curveId, undefined, customPoints) - from;
     const t = lo + Math.max(0, Math.min(1, uRaw)) * (hi - lo);
-    if (span > 0) return (mapTimelineToSourceProgress(t, curveId) - from) / span;
+    if (span > 0) return (mapTimelineToSourceProgress(t, curveId, undefined, customPoints) - from) / span;
   }
   if (!curveId || curveId === 'none') return Math.max(0, Math.min(1, uRaw));
   const u = Math.max(0, Math.min(1, uRaw));
-  const pts = getPresetPoints(curveId);
+  const pts = getPresetPoints(curveId, customPoints);
 
   const integrate = (limit: number): number => {
     let area = 0;
@@ -143,15 +166,22 @@ export function mapTimelineToSourceProgress(uRaw: number, curveId?: SpeedCurveId
  * Returns normalized instantaneous playback rate multiplier at timeline progress u in [0..1].
  * Normalized by total curve average so average speed over the full clip equals 1.0x * clip.speed.
  */
-export function getSpeedCurveRate(uRaw: number, curveId?: SpeedCurveId, window?: [number, number]): number {
+export function getSpeedCurveRate(
+  uRaw: number,
+  curveId?: SpeedCurveId,
+  window?: [number, number],
+  customPoints?: Array<[number, number]>
+): number {
   if (window && curveId && curveId !== 'none') {
     const [lo, hi] = window;
-    const span = mapTimelineToSourceProgress(hi, curveId) - mapTimelineToSourceProgress(lo, curveId);
-    if (span > 0) return getSpeedCurveRate(lo + uRaw * (hi - lo), curveId) * (hi - lo) / span;
+    const span =
+      mapTimelineToSourceProgress(hi, curveId, undefined, customPoints) -
+      mapTimelineToSourceProgress(lo, curveId, undefined, customPoints);
+    if (span > 0) return (getSpeedCurveRate(lo + uRaw * (hi - lo), curveId, undefined, customPoints) * (hi - lo)) / span;
   }
   if (!curveId || curveId === 'none') return 1;
   const u = Math.max(0, Math.min(1, uRaw));
-  const pts = getPresetPoints(curveId);
+  const pts = getPresetPoints(curveId, customPoints);
 
   let totalArea = 0;
   for (let i = 0; i < pts.length - 1; i++) {
@@ -176,7 +206,7 @@ export function getSpeedCurveRate(uRaw: number, curveId?: SpeedCurveId, window?:
  */
 export function sourceOffsetMs(c: TimelineClip, localMs: number): number {
   if (!c.speedCurve || c.speedCurve === 'none') return localMs * c.speed;
-  return mapTimelineToSourceProgress(localMs / c.durationMs, c.speedCurve, c.curveWindow) * c.durationMs * c.speed;
+  return mapTimelineToSourceProgress(localMs / c.durationMs, c.speedCurve, c.curveWindow, c.speedCurvePoints) * c.durationMs * c.speed;
 }
 
 export function timelineOffsetMs(c: TimelineClip, sourceMs: number): number {
@@ -208,7 +238,8 @@ export function buildSpeedCurveFfmpegSetpts(
   clipDurationSec: number,
   clipSpeed: number,
   tlStartSec: number,
-  window?: [number, number]
+  window?: [number, number],
+  customPoints?: Array<[number, number]>
 ): string {
   const N = 24;
   const srcDurSec = Math.max(0.001, clipDurationSec * clipSpeed);
@@ -216,7 +247,7 @@ export function buildSpeedCurveFfmpegSetpts(
   const pairs: Array<{ s: number; tOut: number }> = [];
   for (let i = 0; i <= N; i++) {
     const u = i / N;
-    const s = mapTimelineToSourceProgress(u, curveId, window);
+    const s = mapTimelineToSourceProgress(u, curveId, window, customPoints);
     pairs.push({ s: s * srcDurSec, tOut: u * clipDurationSec });
   }
 

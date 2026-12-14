@@ -126,7 +126,7 @@ export type TransitionTypeId =
 export type SplitScreenPresetId = '2_side' | '2_stack' | '3_triptych' | '3_grid' | '4_grid' | 'pip_br' | 'pip_tr';
 export type ImpactSfxId = 'whoosh' | 'riser' | 'sub_drop' | 'camera_flash' | 'impact_hit';
 export type LocalEffectCategory = 'lut' | 'overlay' | 'sticker' | 'audio';
-export type SpeedCurveId = 'none' | 'montage' | 'hero' | 'bullet' | 'jump_cut' | 'flash_in' | 'flash_out';
+export type SpeedCurveId = 'none' | 'montage' | 'hero' | 'bullet' | 'jump_cut' | 'flash_in' | 'flash_out' | 'custom';
 export type VoiceChangerId = 'none' | 'deep' | 'chipmunk' | 'radio' | 'robot' | 'echo_hall' | 'lofi';
 export type ClipAnimationInId = 'none' | 'pop_in' | 'slide_up' | 'slide_down' | 'focus_pull' | 'spin_in';
 export type ClipAnimationOutId = 'none' | 'fade_out' | 'zoom_out' | 'slide_down' | 'blur_out';
@@ -411,6 +411,8 @@ export interface CaptionWord {
   endMs: number;
 }
 
+export type BackdropScrimId = 'none' | 'bottom_soft' | 'top_soft' | 'radial_soft';
+
 export interface ClipTextStyle {
   text: string;
   subtitle?: string; // Secondary line / role / @handle for Title & Lower Third templates
@@ -423,11 +425,20 @@ export interface ClipTextStyle {
   words?: CaptionWord[]; // Exact per-word Groq timestamps (timeline ms) for true karaoke sync
   fontFamily?: string; // Built-in or custom .TTF/.OTF family name
   fontFilePath?: string; // Local .TTF/.OTF file path for live FontFace + FFmpeg ASS fontsdir export
+  // Independent subtitle typography (allows e.g. calligraphy script headline + crisp serif subtitle)
+  subtitleFontFamily?: string;
+  subtitleFontFilePath?: string;
+  subtitleFontSize?: number; // px at 1080 width ref (defaults to mainFontSize * 0.38)
+  subtitleLetterSpacing?: number; // em (0..0.8)
+  subtitleColor?: string; // Optional override for subtitle fill color
+  subtitleUppercase?: boolean; // Independent casing toggle for subtitle (defaults to uppercase)
+  maxWidth?: number; // 0.4..0.96 normalized max canvas width for auto-fit (default 0.88)
   fontSize: number; // px at 1080 width ref
   color: string;
   bgColor: string;
   accentColor: string;
   preset: CaptionPresetId;
+  xPos?: number; // Optional normalized horizontal anchor (0.04..0.96)
   yPos: number; // 0.08..0.92
   uppercase: boolean;
   bold: boolean;
@@ -435,7 +446,7 @@ export interface ClipTextStyle {
   // P1 Universal Typography, Alignment & Readability Toolkit (works across all 100 templates + captions)
   anchorX?: 'left' | 'center' | 'right';
   anchorY?: 'top' | 'middle' | 'bottom';
-  autoFit?: boolean; // Default true: scales down long headlines so text never clips off mask edges
+  autoFit?: boolean; // Default true: scales down long headlines & subtitles so text never clips off canvas edges
   lineHeight?: number; // 0.9..2.0 (default 1.25)
   gradientText?: boolean; // Primary -> Accent horizontal gradient headline fill
   shadowBlur?: number; // 0..40 px at 1080 ref
@@ -449,6 +460,11 @@ export interface ClipTextStyle {
   backdropOpacity?: number; // 0..1
   backdropRadius?: number; // 0..48 px
   backdropPadding?: number; // 4..48 px
+  // Soft feathered gradient scrim behind title (no hard box edges)
+  backdropScrim?: BackdropScrimId;
+  backdropScrimOpacity?: number; // 0..1 (default 0.48)
+  backdropScrimColor?: string; // hex (default '#000000')
+  backdropScrimHeight?: number; // 0.15..0.85 normalized coverage (default 0.38)
 }
 
 export interface TimelineClip {
@@ -467,6 +483,7 @@ export interface TimelineClip {
   speed: number;
   pitchLock?: boolean; // Default true: keeps vocal/music pitch locked when speed != 1
   speedCurve?: SpeedCurveId;
+  speedCurvePoints?: Array<[number, number]>;
   smoothSlowMo?: boolean;
   volume: number; // 0..2
   muted: boolean;
@@ -865,6 +882,60 @@ export interface McpRpcResponse {
   summary?: string;
 }
 
+export interface ExtractMediaFramesRequest {
+  filePath: string;
+  mode?: 'contact_sheet' | 'frames';
+  count?: number;
+  cols?: number;
+  startMs?: number;
+  endMs?: number;
+  timestampsMs?: number[];
+  tileWidth?: number;
+  burnTimestamps?: boolean;
+  detectScenes?: boolean;
+  sceneThreshold?: number;
+  saveToDisk?: boolean;
+  saveDir?: string;
+}
+
+export interface ExtractMediaFramesResult {
+  ok: boolean;
+  filePath: string;
+  durationMs: number;
+  width: number;
+  height: number;
+  fps: number;
+  frameTimestampsMs: number[];
+  sceneChangeMs?: number[];
+  contactSheetBase64?: string;
+  contactSheetMimeType?: string;
+  contactSheetWidth?: number;
+  contactSheetHeight?: number;
+  frames?: Array<{ timeMs: number; base64: string; mimeType: string }>;
+  savedPath?: string | null;
+  error?: string;
+}
+
+export interface SaveCustomLutRequest {
+  name: string;
+  cubeText: string;
+  outputPath?: string;
+  ref?: ProjectRef;
+}
+
+export interface SaveCustomLutResult {
+  ok: boolean;
+  filePath?: string;
+  name?: string;
+  error?: string;
+}
+
+export interface ListFontsResult {
+  bundled: Array<{ family: string; source: 'bundled' }>;
+  effectsPack: Array<{ family: string; name: string; filePath: string; source: 'effects_pack' }>;
+  system: Array<{ family: string; source: 'system' }>;
+}
+
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
@@ -940,6 +1011,9 @@ export interface ShutDaCutBridge {
   openEffectsPackFolder?: (folderPath?: string) => Promise<boolean>;
   pickCubeLutFile: () => Promise<{ filePath: string; name: string } | null>;
   readLutFile: (filePath: string) => Promise<string | null>;
+  saveCustomCubeLut?: (req: SaveCustomLutRequest) => Promise<SaveCustomLutResult>;
+  extractMediaFrames?: (req: ExtractMediaFramesRequest) => Promise<ExtractMediaFramesResult>;
+  listAvailableFonts?: () => Promise<ListFontsResult>;
   saveProjectFile: (
     json: string,
     defaultName: string,

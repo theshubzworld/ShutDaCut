@@ -39,17 +39,28 @@ export async function renderTitleOverlaysForExport(
     throw new Error('Motion title encoding is unavailable. Restart the desktop editor.');
   }
 
-  // Ensure any custom local .TTF/.OTF fonts are loaded before rasterizing
+  // Ensure any custom local .TTF/.OTF fonts (headline + subtitle) are loaded before rasterizing
   for (const clip of titleClips) {
     ensureCustomFontLoaded(clip.textStyle?.fontFamily, clip.textStyle?.fontFilePath);
+    if (clip.textStyle?.subtitleFontFamily || clip.textStyle?.subtitleFontFilePath) {
+      ensureCustomFontLoaded(clip.textStyle?.subtitleFontFamily, clip.textStyle?.subtitleFontFilePath);
+    }
   }
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     const bundledFontLoads = titleClips.flatMap((clip) => {
       const style = clip.textStyle;
-      const family = BUNDLED_TITLE_FONTS.find((font) => font === style?.fontFamily);
-      if (!style || !family || style.fontFilePath) return [];
+      if (!style) return [];
+      const loads: Promise<FontFace[]>[] = [];
       const sample = `${style.text} ${style.subtitle ?? ''}`;
-      return [document.fonts.load(`500 32px "${family}"`, sample), document.fonts.load(`700 32px "${family}"`, sample)];
+      const mainFam = BUNDLED_TITLE_FONTS.find((font) => font === style.fontFamily);
+      if (mainFam && !style.fontFilePath) {
+        loads.push(document.fonts.load(`500 32px "${mainFam}"`, sample), document.fonts.load(`700 32px "${mainFam}"`, sample));
+      }
+      const subFam = BUNDLED_TITLE_FONTS.find((font) => font === style.subtitleFontFamily);
+      if (subFam && !style.subtitleFontFilePath) {
+        loads.push(document.fonts.load(`500 32px "${subFam}"`, sample), document.fonts.load(`700 32px "${subFam}"`, sample));
+      }
+      return loads;
     });
     await Promise.allSettled(bundledFontLoads);
     await document.fonts.ready;

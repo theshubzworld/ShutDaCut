@@ -8,10 +8,12 @@ import type {
   AudioSyncRequest,
   BeatDetectRequest,
   ExportConfig,
+  ExtractMediaFramesRequest,
   GroqTranscribeRequest,
   GroqTranslateRequest,
   ImpactSfxId,
   ProjectPayload, ProjectRef,
+  SaveCustomLutRequest,
   StabilizeVideoRequest,
   StemSplitRequest, DialogueSample,
 } from '../shared/types';
@@ -32,6 +34,7 @@ import {
   writeTitleOverlayFrame,
 } from './titleOverlayEncoder';
 import {
+  listAvailableFonts,
   loadEffectsPackFolder,
   readCubeLutFile,
   saveEffectsPackFolder,
@@ -72,6 +75,7 @@ import {
   detectCapabilities,
   detectSilenceWithFfmpeg,
   extractFreezeFrame,
+  extractMediaFrames,
   generateSampleMediaFiles,
   probeMediaFile,
 } from './mediaProbe';
@@ -709,6 +713,28 @@ function registerIpc(): void {
     return { filePath: fp, name: path.basename(fp, path.extname(fp)) };
   });
   ipcMain.handle('sdc:read-lut-file', (_ev, filePath: string) => readCubeLutFile(filePath));
+  ipcMain.handle('sdc:save-custom-lut', async (_ev, req: SaveCustomLutRequest) => {
+    try {
+      const safeBase = cleanName(req?.name || 'Custom_LUT').replace(/\s+/g, '_') || 'Custom_LUT';
+      const baseDir = req?.outputPath
+        ? path.dirname(path.resolve(req.outputPath))
+        : generatedDir(req?.ref) ?? path.join(getWorkspaceInfo().rootDir, 'LUTs');
+      fs.mkdirSync(baseDir, { recursive: true });
+      const targetPath = req?.outputPath
+        ? path.resolve(req.outputPath)
+        : path.join(baseDir, `${safeBase}.cube`);
+      fs.writeFileSync(targetPath, req.cubeText, 'utf8');
+      if (req?.ref) generated(req.ref, targetPath);
+      return { ok: true, filePath: targetPath, name: req.name || safeBase };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle('sdc:extract-media-frames', async (_ev, req: ExtractMediaFramesRequest) => {
+    const saveDir = req.saveDir || getWorkspaceInfo().snapshotsDir;
+    return extractMediaFrames({ ...req, saveDir });
+  });
+  ipcMain.handle('sdc:list-fonts', () => listAvailableFonts());
 
   ipcMain.handle(
     'sdc:save-project',

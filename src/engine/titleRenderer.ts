@@ -64,14 +64,21 @@ function roundRectPath(
 
 function measureTrackedText(ctx: CanvasRenderingContext2D, text: string, trackingPx: number): number {
   if (!text) return 0;
-  if (Math.abs(trackingPx) < 0.05) return ctx.measureText(text).width;
-  let width = -trackingPx;
-  for (const character of text) width += ctx.measureText(character).width + trackingPx;
+  const effTracking =
+    activeSubtitleTrackingPx !== null && activeSubtitleText && text === activeSubtitleText
+      ? activeSubtitleTrackingPx
+      : trackingPx;
+  if (Math.abs(effTracking) < 0.05) return ctx.measureText(text).width;
+  let width = -effTracking;
+  for (const character of text) width += ctx.measureText(character).width + effTracking;
   return width;
 }
 
 let activeTitleStroke: { width: number; color: string } | null = null;
 let activeTitleGradient: { primary: string; grad: CanvasGradient } | null = null;
+let activeSubtitleText = '';
+let activeSubtitleColor: string | null = null;
+let activeSubtitleTrackingPx: number | null = null;
 
 type TextRange = { start: number; end: number };
 
@@ -86,7 +93,9 @@ function drawTrackedText(
   accent?: { color: string; ranges: TextRange[] }
 ): number {
   if (!text) return 0;
-  const totalW = measureTrackedText(ctx, text, trackingPx);
+  const isActiveSub = Boolean(activeSubtitleText && text === activeSubtitleText);
+  const effTracking = isActiveSub && activeSubtitleTrackingPx !== null ? activeSubtitleTrackingPx : trackingPx;
+  const totalW = measureTrackedText(ctx, text, effTracking);
   let curX = align === 'center' ? x - totalW / 2 : align === 'right' ? x - totalW : x;
   const prevAlign = ctx.textAlign;
   ctx.textAlign = 'left';
@@ -96,24 +105,26 @@ function drawTrackedText(
     ctx.lineWidth = activeTitleStroke.width * 2;
     ctx.lineJoin = 'round';
     ctx.strokeStyle = activeTitleStroke.color;
-    if (Math.abs(trackingPx) < 0.05) {
+    if (Math.abs(effTracking) < 0.05) {
       ctx.strokeText(text, curX, y);
     } else {
       let sx = curX;
       for (const ch of text) {
         ctx.strokeText(ch, sx, y);
-        sx += ctx.measureText(ch).width + trackingPx;
+        sx += ctx.measureText(ch).width + effTracking;
       }
     }
     ctx.restore();
   }
   const prevFill = ctx.fillStyle;
-  if (mode === 'fill' && activeTitleGradient && typeof prevFill === 'string' && prevFill.toLowerCase() === activeTitleGradient.primary.toLowerCase()) {
+  if (mode === 'fill' && isActiveSub && activeSubtitleColor) {
+    ctx.fillStyle = activeSubtitleColor;
+  } else if (mode === 'fill' && activeTitleGradient && typeof prevFill === 'string' && prevFill.toLowerCase() === activeTitleGradient.primary.toLowerCase()) {
     ctx.fillStyle = activeTitleGradient.grad;
   }
   if (accent?.ranges.length && mode === 'fill') {
     const baseFill = ctx.fillStyle;
-    if (Math.abs(trackingPx) < 0.05) {
+    if (Math.abs(effTracking) < 0.05) {
       let start = 0;
       for (const range of accent.ranges) {
         ctx.fillStyle = baseFill;
@@ -131,18 +142,18 @@ function drawTrackedText(
       for (const character of text) {
         ctx.fillStyle = accent.ranges.some(({ start, end }) => index >= start && index < end) ? accent.color : baseFill;
         ctx.fillText(character, curX, y);
-        curX += ctx.measureText(character).width + trackingPx;
+        curX += ctx.measureText(character).width + effTracking;
         index += character.length;
       }
     }
-  } else if (Math.abs(trackingPx) < 0.05) {
+  } else if (Math.abs(effTracking) < 0.05) {
     if (mode === 'stroke') ctx.strokeText(text, curX, y);
     else ctx.fillText(text, curX, y);
   } else {
     for (const ch of text) {
       if (mode === 'stroke') ctx.strokeText(ch, curX, y);
       else ctx.fillText(ch, curX, y);
-      curX += ctx.measureText(ch).width + trackingPx;
+      curX += ctx.measureText(ch).width + effTracking;
     }
   }
   ctx.fillStyle = prevFill;
@@ -286,20 +297,25 @@ export function drawTitleClip(
     ? parseHeadlineAccents(rawMain)
     : { text: rawMain, ranges: [] };
   const subText = (st.subtitle || '').trim();
-  const subRendered = st.uppercase ? subText.toUpperCase() : subText;
+  const subRendered = (st.subtitleUppercase ?? st.uppercase) ? subText.toUpperCase() : subText;
+  const subFontFamily = st.subtitleFontFamily || st.fontFamily;
 
   ensureCustomFontLoaded(st.fontFamily, st.fontFilePath);
+  if (st.subtitleFontFamily || st.subtitleFontFilePath) {
+    ensureCustomFontLoaded(st.subtitleFontFamily, st.subtitleFontFilePath);
+  }
 
   const weightMain = st.bold ? 800 : 400;
-  const maxTextW = canvasW * 0.84;
+  const maxWidthFrac = Math.max(0.4, Math.min(0.96, st.maxWidth ?? 0.88));
+  const maxTextW = canvasW * maxWidthFrac;
   const wrapped = Boolean(st.wrapHeadline && supportsTitleWrapping(tpl.engine));
   const isAccentBar = tpl.engine === 'lt_accent_bar';
   const headlineWeight = tpl.engine === 'bold_kinetic' || tpl.engine === 'marker_highlighter' || tpl.engine === 'big_stat_slam'
     ? 900 : tpl.engine === 'neon_cyber' ? 800 : weightMain;
   // Reserve room for the widest tracking during a title's exit.
   const trackingMax = trackingEm + (tpl.engine === 'wide_film' ? 0.12 : tpl.engine === 'focus_pull_cinema' ? 0.08 : 0);
-  const subtitleTrack = Math.max(0.28, trackingEm * 1.4);
-  const headlineLimit = Math.max(canvasW * 0.4, canvasW * (tpl.engine === 'big_stat_slam' ? 0.67 : isAccentBar ? 0.73 : 0.84) - mainFontSize * 1.65);
+  const subtitleTrack = st.subtitleLetterSpacing !== undefined ? st.subtitleLetterSpacing : Math.max(0.28, trackingEm * 1.4);
+  const headlineLimit = Math.max(canvasW * 0.4, canvasW * (tpl.engine === 'big_stat_slam' ? 0.67 : isAccentBar ? 0.73 : maxWidthFrac) - mainFontSize * 1.65);
   ctx.save();
   ctx.font = getFontString(headlineWeight, mainFontSize, st.fontFamily);
   const headlineLines = wrapped ? layoutHeadlineLines(ctx, mainText, headlineLimit, trackingMax * mainFontSize) : [];
@@ -321,12 +337,20 @@ export function drawTitleClip(
       mainFontSize = Math.min(mainFontSize, canvasH * 0.7 / (2.9 + (headlineLines.length - 1) * (st.lineHeight ?? 1.25)));
     }
   }
-  let subFontSize = Math.max(10, mainFontSize * 0.38);
-  if (wrapped && subRendered && st.autoFit !== false) {
+  let subFontSize =
+    st.subtitleFontSize !== undefined
+      ? Math.max(10, st.subtitleFontSize * refUnit * evalT.scale)
+      : Math.max(10, mainFontSize * 0.38);
+
+  // Universal Subtitle Auto-Fit: clamp subtitles to safe canvas width on ALL templates (not just wrapped)
+  if (subRendered && st.autoFit !== false && tpl.engine !== 'credits_roll') {
     ctx.save();
-    ctx.font = getFontString(700, subFontSize * (isAccentBar ? 1.1 : 1), st.fontFamily);
+    ctx.font = getFontString(700, subFontSize * (isAccentBar ? 1.1 : 1), subFontFamily);
+    const subMaxW = wrapped ? headlineLimit : maxTextW;
     const width = measureTrackedText(ctx, subRendered, subtitleTrack * subFontSize);
-    if (width > headlineLimit) subFontSize = Math.max(8, subFontSize * headlineLimit / width);
+    if (width > subMaxW && width > 1) {
+      subFontSize = Math.max(8, subFontSize * (subMaxW / width));
+    }
     ctx.restore();
   }
   const headlineLineHeight = mainFontSize * (st.lineHeight ?? 1.25);
@@ -335,8 +359,11 @@ export function drawTitleClip(
     ? headlineLines.reduce((width, line) => Math.max(width, measureTrackedText(ctx, line.text, tracking)), 0)
     : measureTrackedText(ctx, mainText, tracking);
 
-  // P1 1:1 Preview <-> Export Parity: honor BOTH st.yPos AND transform.y (evalT.y)
-  let cx = canvasW * (0.5 + evalT.x * 0.5);
+  // P1/V2 1:1 Preview <-> Export Parity: honor xPos, yPos, AND transform (evalT.x / evalT.y)
+  let cx =
+    st.xPos !== undefined
+      ? canvasW * Math.max(0.04, Math.min(0.96, st.xPos + evalT.x * 0.5))
+      : canvasW * (0.5 + evalT.x * 0.5);
   let cy = canvasH * Math.max(0.04, Math.min(0.96, st.yPos + evalT.y * 0.5));
   const primaryCol = st.color || '#FFFFFF';
   const accentCol = st.accentColor || '#F28C28';
@@ -356,9 +383,13 @@ export function drawTitleClip(
     });
   };
   const drawSubtitle = (y: number, tracking: number, mainWidth: number) => {
-    const width = wrapped ? Math.max(mainWidth, measureTrackedText(ctx, subRendered, tracking)) : 0;
+    const effTrack = st.subtitleLetterSpacing !== undefined ? st.subtitleLetterSpacing * subFontSize : tracking;
+    const prevStyle = ctx.fillStyle;
+    if (st.subtitleColor) ctx.fillStyle = st.subtitleColor;
+    const width = wrapped ? Math.max(mainWidth, measureTrackedText(ctx, subRendered, effTrack)) : 0;
     const x = align === 'left' ? -width / 2 : align === 'right' ? width / 2 : 0;
-    drawTrackedText(ctx, subRendered, x, y + headlineExtraH / 2, tracking, align);
+    drawTrackedText(ctx, subRendered, x, y + headlineExtraH / 2, effTrack, align);
+    ctx.fillStyle = prevStyle;
   };
 
   if (wrapped) {
@@ -389,6 +420,50 @@ export function drawTitleClip(
     ctx.filter = `blur(${extraAnim.blurPx.toFixed(1)}px)`;
   }
 
+  // V2 Soft Feathered Backdrop Scrim (bottom_soft / top_soft / radial_soft) — full canvas, fades with title motion
+  const scrimType = st.backdropScrim;
+  if (scrimType && scrimType !== 'none') {
+    const scrimAlpha = clamp01((st.backdropScrimOpacity ?? 0.48) * phase.visAlpha);
+    if (scrimAlpha > 0.005) {
+      const scrimColor = st.backdropScrimColor || '#000000';
+      const scrimHFrac = Math.max(0.15, Math.min(0.85, st.backdropScrimHeight ?? 0.38));
+      ctx.save();
+      if (scrimType === 'bottom_soft') {
+        const startY = canvasH * (1 - scrimHFrac);
+        const grad = ctx.createLinearGradient(0, startY, 0, canvasH);
+        grad.addColorStop(0, hexToRgba(scrimColor, 0));
+        grad.addColorStop(0.35, hexToRgba(scrimColor, scrimAlpha * 0.28));
+        grad.addColorStop(0.7, hexToRgba(scrimColor, scrimAlpha * 0.72));
+        grad.addColorStop(1, hexToRgba(scrimColor, scrimAlpha));
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, startY, canvasW, canvasH - startY);
+      } else if (scrimType === 'top_soft') {
+        const endY = canvasH * scrimHFrac;
+        const grad = ctx.createLinearGradient(0, 0, 0, endY);
+        grad.addColorStop(0, hexToRgba(scrimColor, scrimAlpha));
+        grad.addColorStop(0.3, hexToRgba(scrimColor, scrimAlpha * 0.72));
+        grad.addColorStop(0.65, hexToRgba(scrimColor, scrimAlpha * 0.28));
+        grad.addColorStop(1, hexToRgba(scrimColor, 0));
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvasW, endY);
+      } else if (scrimType === 'radial_soft') {
+        const rx = canvasW * (0.34 + scrimHFrac * 0.42);
+        const ry = canvasH * (0.14 + scrimHFrac * 0.28);
+        const rMax = Math.max(rx, ry);
+        ctx.translate(cx, cy);
+        ctx.scale(rx / rMax, ry / rMax);
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rMax);
+        grad.addColorStop(0, hexToRgba(scrimColor, scrimAlpha));
+        grad.addColorStop(0.42, hexToRgba(scrimColor, scrimAlpha * 0.62));
+        grad.addColorStop(0.75, hexToRgba(scrimColor, scrimAlpha * 0.18));
+        grad.addColorStop(1, hexToRgba(scrimColor, 0));
+        ctx.fillStyle = grad;
+        ctx.fillRect(-rMax, -rMax, rMax * 2, rMax * 2);
+      }
+      ctx.restore();
+    }
+  }
+
   ctx.translate(cx + extraAnim.dxNorm * canvasW, cy + extraAnim.dyNorm * canvasH);
   const totalRot = (evalT.rotation || 0) + extraAnim.rotDeg;
   if (Math.abs(totalRot) > 0.05) {
@@ -410,7 +485,7 @@ export function drawTitleClip(
     ctx.save();
     ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
     const estMainW = measureTrackedText(ctx, mainText.split('\n')[0] || '', trackingEm * mainFontSize);
-    ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+    ctx.font = getFontString(500, subFontSize * 1.05, subFontFamily);
     const estSubW = subRendered ? measureTrackedText(ctx, subRendered, 0.06 * subFontSize) : 0;
     ctx.restore();
     const estCardW = Math.min(canvasW * 0.86, Math.max(estMainW, estSubW) + mainFontSize * 2.2);
@@ -439,7 +514,7 @@ export function drawTitleClip(
       (m, ln) => Math.max(m, measureTrackedText(ctx, ln, trackingEm * mainFontSize)),
       mainFontSize * 2
     );
-    ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+    ctx.font = getFontString(500, subFontSize * 1.05, subFontFamily);
     const subLineW = subRendered ? measureTrackedText(ctx, subRendered, 0.08 * subFontSize) : 0;
     const pad = (st.backdropPadding ?? 20) * refUnit;
     const rad = (st.backdropRadius ?? 18) * refUnit;
@@ -485,6 +560,10 @@ export function drawTitleClip(
   const userStrokeW = (st.strokeWidth ?? 0) * refUnit;
   const userStrokeCol = st.strokeColor || '#0C0D0F';
   activeTitleStroke = userStrokeW > 0.2 ? { width: userStrokeW, color: userStrokeCol } : null;
+  activeSubtitleText = subRendered && subRendered !== mainText ? subRendered : '';
+  activeSubtitleColor = st.subtitleColor || null;
+  activeSubtitleTrackingPx =
+    st.subtitleLetterSpacing !== undefined ? st.subtitleLetterSpacing * subFontSize : null;
 
   try {
 
@@ -495,7 +574,7 @@ export function drawTitleClip(
       const sTrack = Math.max(0.24, trackingEm * 1.4) * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureHeadline(mTrack);
-      ctx.font = getFontString(500, subFontSize, st.fontFamily);
+      ctx.font = getFontString(500, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       boxW = Math.min(maxTextW, Math.max(mainW, subW) + mainFontSize * 0.9);
       boxH = mainFontSize * (subRendered ? 2.25 : 1.5) + headlineExtraH;
@@ -520,7 +599,7 @@ export function drawTitleClip(
         const subIn = easeOutCubic(clamp01((phase.inP - 0.22) / 0.78));
         ctx.save();
         ctx.globalAlpha *= subIn * (1 - phase.outP);
-        ctx.font = getFontString(500, subFontSize, st.fontFamily);
+        ctx.font = getFontString(500, subFontSize, subFontFamily);
         applyShadow(subFontSize * 0.3, 0.7);
         ctx.fillStyle = hexToRgba(accentCol, 0.95);
         drawSubtitle(mainFontSize * 0.68 + (1 - subIn) * subFontSize * 0.5, sTrack, mainW);
@@ -535,7 +614,7 @@ export function drawTitleClip(
       const sTrack = Math.max(0.28, trackingEm * 1.1) * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureHeadline(dynamicTrack);
-      ctx.font = getFontString(400, subFontSize * 0.9, st.fontFamily);
+      ctx.font = getFontString(400, subFontSize * 0.9, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       boxW = Math.min(canvasW * 0.92, Math.max(mainW, subW) + mainFontSize);
       boxH = mainFontSize * 2.5 + headlineExtraH;
@@ -555,7 +634,7 @@ export function drawTitleClip(
       if (subRendered) {
         const subIn = easeOutCubic(clamp01((phase.inP - 0.25) / 0.75));
         ctx.globalAlpha *= subIn;
-        ctx.font = getFontString(400, subFontSize * 0.88, st.fontFamily);
+        ctx.font = getFontString(400, subFontSize * 0.88, subFontFamily);
         applyShadow(subFontSize * 0.25, 0.7);
         ctx.fillStyle = hexToRgba(primaryCol, 0.82);
         drawSubtitle(mainFontSize * 0.78, sTrack, mainW);
@@ -591,7 +670,7 @@ export function drawTitleClip(
       if (subRendered) {
         const subIn = easeOutCubic(clamp01((phase.inP - 0.3) / 0.7));
         ctx.globalAlpha *= subIn;
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         const sTrack = 0.22 * subFontSize;
         ctx.fillStyle = primaryCol;
         drawSubtitle(mainFontSize * 0.82, sTrack, mainW);
@@ -604,7 +683,7 @@ export function drawTitleClip(
       const sTrack = 0.2 * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureHeadline(mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       const ruleMaxW = Math.min(maxTextW, Math.max(mainW, subW) + mainFontSize * 0.7);
       boxW = ruleMaxW + 20;
@@ -630,7 +709,7 @@ export function drawTitleClip(
         ctx.beginPath();
         ctx.rect(-boxW / 2, headlineExtraH / 2, boxW, mainFontSize * 1.15);
         ctx.clip();
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         applyShadow(subFontSize * 0.25, 0.7);
         ctx.fillStyle = hexToRgba(primaryCol, 0.88);
         drawSubtitle(mainFontSize * 0.44 - (1 - textReveal) * mainFontSize * 0.85, sTrack, mainW);
@@ -652,7 +731,7 @@ export function drawTitleClip(
       const sTrack = 0.25 * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       const cardW = Math.max(mainW, subW) + mainFontSize * 1.6;
       const cardH = mainFontSize * (subRendered ? 2.6 : 1.9);
@@ -697,7 +776,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, 0, subRendered ? -mainFontSize * 0.24 : 0, mTrack, align);
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.56, sTrack, align);
       }
@@ -709,7 +788,7 @@ export function drawTitleClip(
       const sTrack = 0.22 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       boxW = Math.min(maxTextW, Math.max(mainW, subW) + mainFontSize * 1.1);
       boxH = mainFontSize * 2.4;
@@ -740,7 +819,7 @@ export function drawTitleClip(
         ctx.lineWidth = Math.max(1.2, mainFontSize * 0.02);
         ctx.stroke();
 
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, subRendered, 0, py, sTrack, 'center');
       }
@@ -777,7 +856,7 @@ export function drawTitleClip(
       drawHeadline(0, -mainFontSize * 0.15, mainW, mTrack, align, 'fill');
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.shadowColor = accentCol;
         ctx.shadowBlur = subFontSize * 0.4;
         ctx.fillStyle = accentCol;
@@ -791,7 +870,7 @@ export function drawTitleClip(
       const sTrack = 0.14 * subFontSize;
       ctx.font = getFontString(700, mainFontSize, st.fontFamily || 'Consolas');
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+      ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       const cardW = Math.max(mainW, subW) + mainFontSize * 1.25;
       const cardH = mainFontSize * 2.3;
@@ -821,7 +900,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, jitterX, -mainFontSize * 0.15, mTrack, align);
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = hexToRgba(primaryCol, 0.9);
         drawTrackedText(ctx, subRendered, jitterX, mainFontSize * 0.64, sTrack, align);
       }
@@ -841,7 +920,7 @@ export function drawTitleClip(
       const sTrack = 0.08 * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureHeadline(mTrack);
-      ctx.font = getFontString(500, subFontSize * 1.1, st.fontFamily);
+      ctx.font = getFontString(500, subFontSize * 1.1, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const padX = mainFontSize * 0.52;
@@ -886,7 +965,7 @@ export function drawTitleClip(
       );
 
       if (subRendered) {
-        ctx.font = getFontString(500, subFontSize * 1.08, st.fontFamily);
+        ctx.font = getFontString(500, subFontSize * 1.08, subFontFamily);
         ctx.fillStyle = hexToRgba(primaryCol, 0.82);
         drawTrackedText(
           ctx,
@@ -906,7 +985,7 @@ export function drawTitleClip(
       const sTrack = 0.04 * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+      ctx.font = getFontString(500, subFontSize * 1.05, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const dotZone = mainFontSize * 0.9;
@@ -949,7 +1028,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, dotZone + padX * 0.3, subRendered ? -mainFontSize * 0.3 : 0, mTrack, 'left');
 
       if (subRendered) {
-        ctx.font = getFontString(500, subFontSize * 1.05, st.fontFamily);
+        ctx.font = getFontString(500, subFontSize * 1.05, subFontFamily);
         ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
         drawTrackedText(ctx, subRendered, dotZone + padX * 0.3, mainFontSize * 0.46, sTrack, 'left');
       }
@@ -961,7 +1040,7 @@ export function drawTitleClip(
       const sTrack = 0.12 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize * 1.02, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize * 1.02, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const padX = mainFontSize * 0.48;
@@ -996,7 +1075,7 @@ export function drawTitleClip(
         ctx.clip();
         ctx.fillStyle = bgCol && bgCol !== 'transparent' ? bgCol : '#0E1015';
         ctx.fillRect(0, -boxH / 2 + topH, botW, botH);
-        ctx.font = getFontString(700, subFontSize * 1.02, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize * 1.02, subFontFamily);
         ctx.fillStyle = '#FFFFFF';
         drawTrackedText(ctx, subRendered, padX, -boxH / 2 + topH + botH / 2, sTrack, 'left');
         ctx.restore();
@@ -1009,7 +1088,7 @@ export function drawTitleClip(
       const sTrack = 0.08 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const badgeW = mainFontSize * 2.15;
@@ -1051,7 +1130,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, badgeW + padX * 0.8, subRendered ? -mainFontSize * 0.3 : 0, mTrack, 'left');
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
         drawTrackedText(ctx, subRendered, badgeW + padX * 0.8, mainFontSize * 0.48, sTrack, 'left');
       }
@@ -1060,16 +1139,18 @@ export function drawTitleClip(
 
     case 'lt_minimal_underline': {
       const mTrack = trackingEm * mainFontSize;
-      const sTrack = 0.1 * subFontSize;
+      const sTrack = (st.subtitleLetterSpacing ?? 0.1) * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(400, subFontSize * 1.1, st.fontFamily, true);
+      ctx.font = getFontString(400, subFontSize * 1.1, subFontFamily, true);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const w = Math.max(mainW, subW) + mainFontSize * 0.4;
-      boxW = w;
-      boxH = mainFontSize * 2.25;
-      boxOffsetX = w / 2;
+      const availRightW = Math.max(canvasW * 0.35, canvasW * 0.94 - cx);
+      const fitS = st.autoFit !== false ? applyAutoFitScale(ctx, w, availRightW) : 1;
+      boxW = w * fitS;
+      boxH = mainFontSize * 2.25 * fitS;
+      boxOffsetX = (w * fitS) / 2;
 
       const lineP = easeOutExpo(phase.inP) * (1 - phase.outP);
       ctx.globalAlpha *= phase.visAlpha;
@@ -1096,7 +1177,7 @@ export function drawTitleClip(
         ctx.beginPath();
         ctx.rect(-8, mainFontSize * 0.18, w + 16, mainFontSize * 1.0);
         ctx.clip();
-        ctx.font = getFontString(400, subFontSize * 1.1, st.fontFamily, true);
+        ctx.font = getFontString(400, subFontSize * 1.1, subFontFamily, true);
         applyShadow(subFontSize * 0.22, 0.65);
         ctx.fillStyle = hexToRgba(primaryCol, 0.88);
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.64 - (1 - lineP) * mainFontSize * 0.7, sTrack, 'left');
@@ -1110,7 +1191,7 @@ export function drawTitleClip(
       const sTrack = 0.04 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize * 1.05, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize * 1.05, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const avatarR = mainFontSize * 0.72;
@@ -1158,7 +1239,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, tx, subRendered ? -mainFontSize * 0.28 : 0, mTrack, 'left');
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize * 1.05, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize * 1.05, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, tx, mainFontSize * 0.44, sTrack, 'left');
       }
@@ -1171,7 +1252,7 @@ export function drawTitleClip(
       const sTrack = 0.14 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const iconGap = mainFontSize * 0.92;
@@ -1218,7 +1299,7 @@ export function drawTitleClip(
         ctx.fillStyle = bgCol && bgCol !== 'transparent' ? bgCol : 'rgba(12, 14, 18, 0.82)';
         roundRectPath(ctx, -subPillW / 2, sy - subPillH / 2, subPillW, subPillH, subPillH / 2);
         ctx.fill();
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = '#F8FAFC';
         drawTrackedText(ctx, subRendered, 0, sy, sTrack, 'center');
       }
@@ -1230,7 +1311,7 @@ export function drawTitleClip(
       const sTrack = 0.08 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize * 1.15, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize * 1.15, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const cardW = Math.max(mainW, subW) + mainFontSize * 1.9;
@@ -1263,7 +1344,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, 0, subRendered ? -mainFontSize * 0.3 : 0, mTrack, 'center');
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize * 1.15, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize * 1.15, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.52, sTrack, 'center');
       }
@@ -1312,7 +1393,7 @@ export function drawTitleClip(
       });
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, cardH / 2 - mainFontSize * 0.62, sTrack, align);
       }
@@ -1324,7 +1405,7 @@ export function drawTitleClip(
       const sTrack = 0.14 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize * 0.95, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize * 0.95, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const padX = mainFontSize * 0.58;
@@ -1360,7 +1441,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, tx, subRendered ? -mainFontSize * 0.28 : 0, mTrack, 'left');
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize * 0.95, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize * 0.95, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, tx, mainFontSize * 0.46, sTrack, 'left');
       }
@@ -1418,7 +1499,7 @@ export function drawTitleClip(
       const sTrack = 0.26 * subFontSize;
       ctx.font = getFontString(weightMain, mainFontSize, st.fontFamily);
       const mainW = measureHeadline(mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const cardW = Math.max(mainW, subW) + mainFontSize * 2.0;
@@ -1452,7 +1533,7 @@ export function drawTitleClip(
       ctx.fillRect(-ruleW / 2, mainFontSize * 0.22 + headlineExtraH / 2, ruleW, Math.max(2, mainFontSize * 0.04));
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = hexToRgba(primaryCol, 0.82);
         drawSubtitle(mainFontSize * 0.68, sTrack, mainW);
       }
@@ -1480,7 +1561,7 @@ export function drawTitleClip(
       drawHeadline(0, subRendered ? -mainFontSize * 0.18 : 0, mainW, mTrack, align);
 
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawSubtitle(mainFontSize * 0.64, sTrack, mainW);
       }
@@ -1492,7 +1573,7 @@ export function drawTitleClip(
       const sTrack = 0.16 * subFontSize;
       ctx.font = getFontString(700, mainFontSize, st.fontFamily || 'Consolas');
       const fullW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+      ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       const cardW = Math.max(fullW, subW) + mainFontSize * 1.7;
       const cardH = mainFontSize * (subRendered ? 2.45 : 1.7);
@@ -1530,7 +1611,7 @@ export function drawTitleClip(
       if (subRendered && phase.inP > 0.55) {
         const subP = clamp01((phase.inP - 0.55) / 0.45);
         ctx.globalAlpha *= subP;
-        ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.62, sTrack, align);
       }
@@ -1599,7 +1680,7 @@ export function drawTitleClip(
       drawHeadline(0, -mainFontSize * 0.18, mainW, mTrack, align);
 
       if (subRendered) {
-        ctx.font = getFontString(500, subFontSize * 0.92, st.fontFamily || 'Georgia');
+        ctx.font = getFontString(500, subFontSize * 0.92, subFontFamily || 'Georgia');
         ctx.fillStyle = hexToRgba(primaryCol, 0.85);
         drawSubtitle(mainFontSize * 0.78, sTrack, mainW);
       }
@@ -1635,7 +1716,7 @@ export function drawTitleClip(
       }
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(700, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.76, sTrack, align);
       }
@@ -1647,7 +1728,7 @@ export function drawTitleClip(
       const sTrack = 0.12 * subFontSize;
       ctx.font = getFontString(700, mainFontSize, st.fontFamily || 'Consolas');
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+      ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       const cardW = Math.max(mainW, subW) + mainFontSize * 1.6;
       const clapH = mainFontSize * 0.45;
@@ -1692,7 +1773,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, 0, clapH * 0.25 - mainFontSize * 0.15, mTrack, align);
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, clapH * 0.25 + mainFontSize * 0.62, sTrack, align);
       }
@@ -1765,7 +1846,7 @@ export function drawTitleClip(
       drawHeadline(0, -mainFontSize * 0.14, mainW, mTrack);
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         applyShadow(subFontSize * 0.3, 0.8);
         ctx.fillStyle = '#FFFFFF';
         drawSubtitle(mainFontSize * 0.82, sTrack, mainW);
@@ -1802,7 +1883,7 @@ export function drawTitleClip(
       });
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, subRendered, 0, topY + lines.length * lineH + mainFontSize * 0.15, 0.18 * subFontSize, align);
       }
@@ -1814,7 +1895,7 @@ export function drawTitleClip(
       const sTrack = 0.16 * subFontSize;
       ctx.font = getFontString(900, mainFontSize, st.fontFamily || 'Impact');
       const mainW = measureHeadline(mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
       boxW = Math.min(canvasW * 0.92, Math.max(mainW, subW) + mainFontSize);
       boxH = mainFontSize * 2.15 + headlineExtraH;
@@ -1836,7 +1917,7 @@ export function drawTitleClip(
         ctx.fillStyle = bgCol && bgCol !== 'transparent' ? bgCol : 'rgba(10,12,16,0.82)';
         roundRectPath(ctx, -pillW / 2, py - pillH / 2, pillW, pillH, pillH / 2);
         ctx.fill();
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, py, sTrack, 'center');
       }
@@ -1944,7 +2025,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, 0, 0, mTrack, align, 'fill');
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, spread + mainFontSize * 0.68, 0.22 * subFontSize, align);
       }
@@ -1986,7 +2067,7 @@ export function drawTitleClip(
       });
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, -pillH / 2 - subFontSize * 0.9, 0.22 * subFontSize, 'center');
       }
@@ -2061,7 +2142,7 @@ export function drawTitleClip(
       drawTrackedText(ctx, mainText, 0, 2, mTrack, 'center');
 
       if (subRendered) {
-        ctx.font = getFontString(800, subFontSize, st.fontFamily);
+        ctx.font = getFontString(800, subFontSize, subFontFamily);
         applyShadow(subFontSize * 0.25, 0.85);
         ctx.fillStyle = '#FFFFFF';
         drawTrackedText(ctx, subRendered, 0, h / 2 + subFontSize * 1.25, 0.16 * subFontSize, 'center');
@@ -2236,7 +2317,7 @@ export function drawTitleClip(
       const sTrack = 0.12 * subFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const skew = mainFontSize * 0.45;
@@ -2278,7 +2359,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, tx, subRendered ? -mainFontSize * 0.28 : 0, mTrack, 'left');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, tx, mainFontSize * 0.46, sTrack, 'left');
       }
@@ -2329,7 +2410,7 @@ export function drawTitleClip(
       const sTrack = 0.14 * subFontSize;
       ctx.font = getFontString(700, mainFontSize, st.fontFamily || 'Consolas');
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+      ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
       const subW = subRendered ? measureTrackedText(ctx, subRendered, sTrack) : 0;
 
       const padX = mainFontSize * 0.55;
@@ -2362,7 +2443,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, padX, subRendered ? -mainFontSize * 0.28 : 0, mTrack, 'left');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, padX, mainFontSize * 0.46, sTrack, 'left');
       }
@@ -2425,7 +2506,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.1 * subFontSize) : 0;
 
       const armX = mainFontSize * 2.1;
@@ -2478,7 +2559,7 @@ export function drawTitleClip(
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, mainText, bx + padX, armY - (subRendered ? mainFontSize * 0.28 : 0), mTrack, 'left');
         if (subRendered) {
-          ctx.font = getFontString(600, subFontSize, st.fontFamily);
+          ctx.font = getFontString(600, subFontSize, subFontFamily);
           ctx.fillStyle = accentCol;
           drawTrackedText(ctx, subRendered, bx + padX, armY + mainFontSize * 0.44, 0.1 * subFontSize, 'left');
         }
@@ -2491,7 +2572,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.12 * subFontSize) : 0;
 
       const eqZone = mainFontSize * 1.5;
@@ -2529,7 +2610,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, eqZone + padX * 0.3, subRendered ? -mainFontSize * 0.26 : 0, mTrack, 'left');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, eqZone + padX * 0.3, mainFontSize * 0.48, 0.12 * subFontSize, 'left');
       }
@@ -2540,7 +2621,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(700, mainFontSize, st.fontFamily || 'Consolas');
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+      ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.1 * subFontSize) : 0;
 
       const recZone = mainFontSize * 1.8;
@@ -2573,7 +2654,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, recZone + padX * 0.4, subRendered ? -mainFontSize * 0.28 : 0, mTrack, 'left');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily || 'Consolas');
+        ctx.font = getFontString(600, subFontSize, subFontFamily || 'Consolas');
         ctx.fillStyle = 'rgba(226,232,240,0.75)';
         drawTrackedText(ctx, subRendered, recZone + padX * 0.4, mainFontSize * 0.46, 0.1 * subFontSize, 'left');
       }
@@ -2685,7 +2766,7 @@ export function drawTitleClip(
       ctx.scale(pop, pop);
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         applyShadow(subFontSize * 0.25, 0.8);
         ctx.fillStyle = '#E2E8F0';
         drawTrackedText(ctx, subRendered, -cardW / 2 + mainFontSize * 0.25, -cardH / 2 - subFontSize * 0.85, 0.1 * subFontSize, 'left');
@@ -2708,7 +2789,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.12 * subFontSize) : 0;
 
       const padX = mainFontSize * 0.6;
@@ -2737,7 +2818,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, padX, -mainFontSize * 0.34, mTrack, 'left');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, padX, mainFontSize * 0.34, 0.12 * subFontSize, 'left');
       }
@@ -2784,7 +2865,7 @@ export function drawTitleClip(
       ctx.fillStyle = primaryCol;
       drawTrackedText(ctx, mainText, 0, mainFontSize * 0.16, mTrack, 'center');
       if (subRendered) {
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = 'rgba(226,232,240,0.78)';
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.84, 0.18 * subFontSize, 'center');
       }
@@ -2826,7 +2907,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(900, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.14 * subFontSize) : 0;
       const cardW = Math.max(mainW, subW) + mainFontSize * 1.9;
       const cardH = mainFontSize * 2.35;
@@ -2849,7 +2930,7 @@ export function drawTitleClip(
       ctx.fillStyle = accentCol;
       drawTrackedText(ctx, mainText, 0, subRendered ? -mainFontSize * 0.24 : 0, mTrack, 'center');
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.56, 0.14 * subFontSize, 'center');
       }
@@ -2903,7 +2984,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.16 * subFontSize) : 0;
 
       const iconW = mainFontSize * 1.4;
@@ -2940,7 +3021,7 @@ export function drawTitleClip(
 
       const tx = -cardW / 2 + padX + iconW;
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, tx, -mainFontSize * 0.44, 0.16 * subFontSize, 'left');
       }
@@ -2975,7 +3056,7 @@ export function drawTitleClip(
           maxSingleW = Math.max(maxSingleW, measureTrackedText(ctx, raw, 0.08 * mainFontSize));
         }
       }
-      ctx.font = getFontString(700, subFontSize * 1.1, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize * 1.1, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.26 * subFontSize) : 0;
 
       const twoColW = maxRoleW > 0 || maxNameW > 0 ? maxRoleW + gap * 2 + maxNameW : 0;
@@ -2997,7 +3078,7 @@ export function drawTitleClip(
       }
 
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize * 1.1, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize * 1.1, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, -cardH / 2 + mainFontSize * 0.82, 0.26 * subFontSize, 'center');
       }
@@ -3035,7 +3116,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(800, subFontSize, st.fontFamily);
+      ctx.font = getFontString(800, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.18 * subFontSize) : 0;
       const padX = mainFontSize * 0.75;
       const cardW = Math.max(mainW, subW, mainFontSize * 8) + padX * 2;
@@ -3056,7 +3137,7 @@ export function drawTitleClip(
       ctx.stroke();
 
       if (subRendered) {
-        ctx.font = getFontString(800, subFontSize, st.fontFamily);
+        ctx.font = getFontString(800, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, -cardW / 2 + padX, -mainFontSize * 0.52, 0.18 * subFontSize, 'left');
       }
@@ -3081,7 +3162,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(st.bold ? 900 : 700, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.2 * subFontSize) : 0;
       const padX = mainFontSize * 0.42;
       const blockW = Math.max(mainW, subW) + padX * 2;
@@ -3118,7 +3199,7 @@ export function drawTitleClip(
         const subP = easeOutCubic(clamp01((p - 0.52) / 0.48));
         ctx.save();
         ctx.globalAlpha *= subP;
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = hexToRgba(primaryCol, 0.88);
         drawTrackedText(ctx, subRendered, 0, blockH * 0.5 + subFontSize * 1.15 - (1 - subP) * 14, 0.2 * subFontSize, 'center');
         ctx.restore();
@@ -3131,7 +3212,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(st.bold ? 800 : 600, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.24 * subFontSize) : 0;
       const ruleMaxW = Math.max(mainW, subW, mainFontSize * 5) + mainFontSize * 1.1;
       const fitS = applyAutoFitScale(ctx, ruleMaxW, canvasW * 0.9);
@@ -3163,7 +3244,7 @@ export function drawTitleClip(
         ctx.beginPath();
         ctx.rect(-ruleMaxW * 0.6, ruleY + 4, ruleMaxW * 1.2, subFontSize * 3.2);
         ctx.clip();
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         const subY = ruleY + subFontSize * 1.15 - (1 - revealP) * subFontSize * 1.8;
         drawTrackedText(ctx, subRendered, 0, subY, 0.24 * subFontSize, 'center');
@@ -3189,7 +3270,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.24 * subFontSize) : 0;
       const padX = mainFontSize * 0.9;
       const padY = mainFontSize * 0.72;
@@ -3249,7 +3330,7 @@ export function drawTitleClip(
       ctx.shadowBlur = 12;
       drawTrackedText(ctx, mainText, 0, subRendered ? -subFontSize * 0.65 : 0, mTrack, 'center');
       if (subRendered) {
-        ctx.font = getFontString(700, subFontSize, st.fontFamily);
+        ctx.font = getFontString(700, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.62, 0.24 * subFontSize, 'center');
       }
@@ -3262,7 +3343,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(800, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.14 * subFontSize) : 0;
       const padX = mainFontSize * 0.58;
       const cardW = Math.max(mainW, subW, mainFontSize * 5.2) + padX * 2;
@@ -3339,7 +3420,7 @@ export function drawTitleClip(
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, mainText, cardLeft + padX, elbowY - (subRendered ? subFontSize * 0.48 : 0), mTrack, 'left');
         if (subRendered) {
-          ctx.font = getFontString(600, subFontSize, st.fontFamily);
+          ctx.font = getFontString(600, subFontSize, subFontFamily);
           ctx.fillStyle = accentCol;
           drawTrackedText(ctx, subRendered, cardLeft + padX, elbowY + mainFontSize * 0.56, 0.14 * subFontSize, 'left');
         }
@@ -3353,7 +3434,7 @@ export function drawTitleClip(
       const mTrack = (trackingEm + (1 - easeOutCubic(phase.inP)) * 0.12) * mainFontSize;
       ctx.font = getFontString(st.bold ? 800 : 500, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(600, subFontSize, st.fontFamily);
+      ctx.font = getFontString(600, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.26 * subFontSize) : 0;
       const totalW = Math.max(mainW, subW) + mainFontSize * 0.8;
       const fitS = applyAutoFitScale(ctx, totalW, canvasW * 0.92);
@@ -3380,7 +3461,7 @@ export function drawTitleClip(
         const subP = easeOutCubic(clamp01((phase.inP - 0.25) / 0.75));
         ctx.globalAlpha *= subP;
         ctx.shadowBlur = 8;
-        ctx.font = getFontString(600, subFontSize, st.fontFamily);
+        ctx.font = getFontString(600, subFontSize, subFontFamily);
         ctx.fillStyle = accentCol;
         drawTrackedText(ctx, subRendered, 0, mainFontSize * 0.72, 0.26 * subFontSize, 'center');
       }
@@ -3393,7 +3474,7 @@ export function drawTitleClip(
       const mTrack = trackingEm * mainFontSize;
       ctx.font = getFontString(900, mainFontSize, st.fontFamily);
       const mainW = measureTrackedText(ctx, mainText, mTrack);
-      ctx.font = getFontString(700, subFontSize, st.fontFamily);
+      ctx.font = getFontString(700, subFontSize, subFontFamily);
       const subW = subRendered ? measureTrackedText(ctx, subRendered, 0.16 * subFontSize) : 0;
       const padX = mainFontSize * 0.75;
       const skew = mainFontSize * 0.34;
@@ -3447,7 +3528,7 @@ export function drawTitleClip(
         ctx.fillStyle = primaryCol;
         drawTrackedText(ctx, mainText, cardX + padX + skew * 0.3, subRendered ? -subFontSize * 0.45 : 0, mTrack, 'left');
         if (subRendered) {
-          ctx.font = getFontString(700, subFontSize, st.fontFamily);
+          ctx.font = getFontString(700, subFontSize, subFontFamily);
           ctx.fillStyle = accentCol;
           drawTrackedText(ctx, subRendered, cardX + padX + skew * 0.2, mainFontSize * 0.56, 0.16 * subFontSize, 'left');
         }
@@ -3459,6 +3540,9 @@ export function drawTitleClip(
   } finally {
     activeTitleStroke = null;
     activeTitleGradient = null;
+    activeSubtitleText = '';
+    activeSubtitleColor = null;
+    activeSubtitleTrackingPx = null;
   }
 
   ctx.restore();

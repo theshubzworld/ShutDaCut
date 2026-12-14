@@ -4,7 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { MediaAsset, MediaKind, SilenceRange, SystemCapabilities } from '../shared/types';
+import type {
+  ExtractMediaFramesRequest,
+  ExtractMediaFramesResult,
+  MediaAsset,
+  MediaKind,
+  SilenceRange,
+  SystemCapabilities,
+} from '../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -893,4 +900,323 @@ export async function extractFreezeFrame(
     throw new Error('FFmpeg failed to extract freeze frame');
   }
   return await probeMediaFile(outPng);
+}
+
+function formatContactTimestamp(ms: number): string {
+  const totalSec = Math.max(0, ms) / 1000;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec - mins * 60;
+  return `${String(mins).padStart(2, '0')}:${secs < 10 ? '0' : ''}${secs.toFixed(1)}`;
+}
+
+async function detectSceneChangesMs(
+  ffmpeg: string,
+  filePath: string,
+  startMs: number,
+  endMs: number,
+  threshold: number
+): Promise<number[]> {
+  const startSec = Math.max(0, startMs / 1000);
+  const durSec = Math.max(0.5, (endMs - startMs) / 1000);
+  const clampedThresh = Math.max(0.05, Math.min(0.95, threshold));
+
+  return await new Promise<number[]>((resolve) => {
+    const args = [
+      '-hide_banner',
+      '-ss',
+      startSec.toFixed(3),
+      '-t',
+      durSec.toFixed(3),
+      '-i',
+      filePath,
+      '-an',
+      '-vf',
+      `fps=6,scale=320:-2:flags=fast_bilinear,select='gt(scene,${clampedThresh.toFixed(3)})',showinfo`,
+      '-f',
+      'null',
+      '-',
+    ];
+    const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+    }, 30_000);
+    proc.stderr.on('data', (c: Buffer) => {
+      stderr += c.toString();
+    });
+    proc.on('error', () => {
+      clearTimeout(timer);
+      resolve([]);
+    });
+    proc.on('close', () => {
+      clearTimeout(timer);
+      const out: number[] = [];
+      for (const line of stderr.split(/\r?\n/)) {
+        const m = line.match(/pts_time:\s*([\d.]+)/);
+        if (m) {
+          const ts = Math.round(startMs + Number(m[1]) * 1000);
+          if (out.length === 0 || ts - out[out.length - 1] >= 150) {
+            out.push(ts);
+          }
+        }
+      }
+      resolve(out);
+    });
+  });
+}
+
+/**
+ * Extracts labeled contact-sheet grids or individual frames + optional scene-change timestamps
+ * from any local video/image file using bundled FFmpeg fast seeking.
+ */
+export async function extractMediaFrames(req: ExtractMediaFramesRequest): Promise<ExtractMediaFramesResult> {
+  const resolved = path.resolve(req.filePath);
+  if (!fs.existsSync(resolved)) {
+    return {
+      ok: false,
+      filePath: resolved,
+      durationMs: 0,
+      width: 0,
+      height: 0,
+      fps: 0,
+      frameTimestampsMs: [],
+      error: `Media file not found: ${resolved}`,
+    };
+  }
+
+  const ffmpeg = resolveFfmpegPath();
+  const ffprobe = resolveFfprobePath();
+  const ext = path.extname(resolved).toLowerCase();
+  const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.avif'].includes(ext);
+
+  let durationMs = isImage ? 4000 : 5000;
+  let width = 0;
+  let height = 0;
+  let fps = 30;
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobe,
+      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', resolved],
+      { timeout: 10_000 }
+    );
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{
+        codec_type?: string;
+        width?: number;
+        height?: number;
+        avg_frame_rate?: string;
+        r_frame_rate?: string;
+        duration?: string;
+      }>;
+      format?: { duration?: string };
+    };
+    const vStream = (parsed.streams ?? []).find((s) => s.codec_type === 'video');
+    width = vStream?.width ?? 0;
+    height = vStream?.height ?? 0;
+    fps = parseFrameRate(vStream?.avg_frame_rate || vStream?.r_frame_rate);
+    const rawDur = Number(parsed.format?.duration) || Number(vStream?.duration) || (isImage ? 4 : 5);
+    durationMs = isImage ? 4000 : Math.max(100, Math.round(rawDur * 1000));
+  } catch {
+    // Keep defaults if ffprobe fails
+  }
+
+  const mode = req.mode === 'frames' ? 'frames' : 'contact_sheet';
+  const tileWidth = Math.max(160, Math.min(960, Math.round((req.tileWidth ?? (mode === 'frames' ? 640 : 420)) / 2) * 2));
+  const burnTimestamps = req.burnTimestamps !== false;
+  const maxSafeMs = Math.max(0, durationMs - 40);
+
+  let timestampsMs: number[];
+  if (isImage) {
+    timestampsMs = [0];
+  } else if (Array.isArray(req.timestampsMs) && req.timestampsMs.length > 0) {
+    timestampsMs = req.timestampsMs
+      .filter((t) => typeof t === 'number' && Number.isFinite(t))
+      .slice(0, 16)
+      .map((t) => Math.max(0, Math.min(maxSafeMs, Math.round(t))));
+  } else {
+    const count = Math.max(1, Math.min(20, Math.round(req.count ?? 6)));
+    const startMs = Math.max(0, Math.min(maxSafeMs, Math.round(req.startMs ?? 0)));
+    const endMs = Math.max(startMs, Math.min(maxSafeMs, Math.round(req.endMs ?? maxSafeMs)));
+    if (count === 1 || endMs <= startMs) {
+      timestampsMs = [Math.round((startMs + endMs) / 2)];
+    } else {
+      timestampsMs = [];
+      for (let i = 0; i < count; i++) {
+        const frac = (i + 0.5) / count;
+        timestampsMs.push(Math.round(startMs + frac * (endMs - startMs)));
+      }
+    }
+  }
+  if (timestampsMs.length === 0) timestampsMs = [0];
+
+  const tmpDir = path.join(os.tmpdir(), `sdc-inspect-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+  fs.mkdirSync(tmpDir, { recursive: true });
+
+  try {
+    const frameFiles: Array<{ timeMs: number; outPath: string }> = [];
+    const extractOne = async (tsMs: number, idx: number): Promise<{ timeMs: number; outPath: string } | null> => {
+      const outPath = path.join(tmpDir, `frame_${String(idx).padStart(2, '0')}.jpg`);
+      const label = formatContactTimestamp(tsMs).replace(/:/g, '\\:');
+      const baseScale = `scale=${tileWidth}:-2:flags=lanczos,scale=trunc(iw/2)*2:trunc(ih/2)*2`;
+      const withText = `${baseScale},drawbox=x=6:y=6:w=96:h=26:color=black@0.68:t=fill,drawtext=text='${label}':fontcolor=white:fontsize=16:x=12:y=11`;
+
+      const run = async (vf: string) => {
+        await execFileAsync(
+          ffmpeg,
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            ...(isImage ? [] : ['-ss', (tsMs / 1000).toFixed(3)]),
+            '-i',
+            resolved,
+            '-frames:v',
+            '1',
+            '-vf',
+            vf,
+            '-q:v',
+            '4',
+            outPath,
+          ],
+          { timeout: 15_000 }
+        );
+      };
+
+      try {
+        if (burnTimestamps && mode === 'contact_sheet') {
+          try {
+            await run(withText);
+          } catch {
+            // Fallback cleanly if FFmpeg build does not include drawtext/freetype
+            await run(baseScale);
+          }
+        } else {
+          await run(baseScale);
+        }
+        return fs.existsSync(outPath) ? { timeMs: tsMs, outPath } : null;
+      } catch {
+        return null;
+      }
+    };
+
+    // Extract in bounded batches of 4 so 4K source files don't spike RAM
+    for (let i = 0; i < timestampsMs.length; i += 4) {
+      const batch = timestampsMs.slice(i, i + 4);
+      const results = await Promise.all(batch.map((ts, offset) => extractOne(ts, i + offset)));
+      for (const r of results) {
+        if (r) frameFiles.push(r);
+      }
+    }
+
+    if (frameFiles.length === 0) {
+      return {
+        ok: false,
+        filePath: resolved,
+        durationMs,
+        width,
+        height,
+        fps,
+        frameTimestampsMs: [],
+        error: 'FFmpeg could not extract any frames from this media file.',
+      };
+    }
+
+    let sceneChangeMs: number[] | undefined;
+    if (req.detectScenes && !isImage) {
+      const sStart = Math.max(0, Math.round(req.startMs ?? 0));
+      const sEnd = Math.min(durationMs, Math.round(req.endMs ?? durationMs));
+      sceneChangeMs = await detectSceneChangesMs(
+        ffmpeg,
+        resolved,
+        sStart,
+        Math.max(sStart + 500, sEnd),
+        req.sceneThreshold ?? 0.28
+      );
+    }
+
+    if (mode === 'frames') {
+      const frames = frameFiles.map((f) => ({
+        timeMs: f.timeMs,
+        base64: fs.readFileSync(f.outPath).toString('base64'),
+        mimeType: 'image/jpeg',
+      }));
+      return {
+        ok: true,
+        filePath: resolved,
+        durationMs,
+        width,
+        height,
+        fps,
+        frameTimestampsMs: frameFiles.map((f) => f.timeMs),
+        ...(sceneChangeMs ? { sceneChangeMs } : {}),
+        frames,
+      };
+    }
+
+    const n = frameFiles.length;
+    const cols = Math.max(1, Math.min(n, Math.round(req.cols ?? (n <= 2 ? n : n <= 6 ? 3 : 4))));
+    const rows = Math.ceil(n / cols);
+    const sheetPath = path.join(tmpDir, 'sheet.jpg');
+
+    if (n === 1) {
+      fs.copyFileSync(frameFiles[0].outPath, sheetPath);
+    } else {
+      const inputArgs: string[] = [];
+      for (const f of frameFiles) {
+        inputArgs.push('-i', f.outPath);
+      }
+      const concatInputs = frameFiles.map((_, idx) => `[${idx}:v]`).join('');
+      const filterComplex = `${concatInputs}concat=n=${n}:v=1:a=0,tile=${cols}x${rows}:padding=6:margin=6:color=0x111215[out]`;
+      await execFileAsync(
+        ffmpeg,
+        [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          ...inputArgs,
+          '-filter_complex',
+          filterComplex,
+          '-map',
+          '[out]',
+          '-frames:v',
+          '1',
+          '-q:v',
+          '4',
+          sheetPath,
+        ],
+        { timeout: 20_000 }
+      );
+    }
+
+    let savedPath: string | null = null;
+    if (req.saveToDisk && req.saveDir) {
+      fs.mkdirSync(req.saveDir, { recursive: true });
+      const base = path.basename(resolved, path.extname(resolved)).replace(/[^a-zA-Z0-9-_]/g, '_').slice(0, 32);
+      savedPath = path.join(req.saveDir, `${base}_sheet_${Date.now().toString(36)}.jpg`);
+      fs.copyFileSync(sheetPath, savedPath);
+    }
+
+    const sheetBuf = fs.readFileSync(sheetPath);
+    return {
+      ok: true,
+      filePath: resolved,
+      durationMs,
+      width,
+      height,
+      fps,
+      frameTimestampsMs: frameFiles.map((f) => f.timeMs),
+      ...(sceneChangeMs ? { sceneChangeMs } : {}),
+      contactSheetBase64: sheetBuf.toString('base64'),
+      contactSheetMimeType: 'image/jpeg',
+      savedPath,
+    };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }

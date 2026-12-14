@@ -130,7 +130,7 @@ function buildCatalog(rows: RawTitleDef[]): TitleTemplateSpec[] {
       desc,
       variant: opts.variant,
       defaultDurationMs: opts.defaultDurationMs ?? (isLowerThird ? 4400 : 4000),
-      defaultX: opts.defaultX ?? (isLowerThird ? -0.58 : 0),
+      defaultX: opts.defaultX ?? (isLowerThird ? -0.84 : 0),
       continuousMotion: opts.continuousMotion,
       defaults: {
         text,
