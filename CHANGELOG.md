@@ -2,6 +2,12 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.15 — 10× Faster 4K Motion Titles (.sdctitle), Deep VRAM GPU Lookahead & Detachable Live Telemetry Window
+
+- **10× Faster 4K60 Motion Title Prep & Zero-FFmpeg VRAM Overlay Playback (`.sdctitle`):** Replaced bulky per-title FFmpeg `utvideo` `.mkv` overlays (which took 6+ minutes and 13+ GB temp disk on 4K60 wedding timelines and spawned runtime FFmpeg child pipes during GPU export) with a native lossless tight-cropped, hold-indexed Zero-Skip RGBA RLE `.sdctitle` binary pack. Static title holds now transfer once over IPC, store in O(1), and stay resident in VRAM with **zero CPU decode and zero PCIe uploads** across the entire hold duration (cutting title prep from ~6 min to ~20–40 sec and temp disk by ~50×, while keeping seamless automatic `.mkv` conversion if FFmpeg fallback is ever needed).
+- **Spare GPU VRAM Utilization & Async Lookahead Decoder Pre-Warming (`shutdacut-gpu-render.exe`):** Scaled the NV12 D3D11 encoder ring buffer from `12` to `24` slots (`8`-frame pipelined NVENC queue) on 5 GB+ VRAM GPUs, and added an async background `MFSourceReader` pre-opener & teardown thread (`2.5 s` lookahead, up to `5–8` warm D3D11VA decoders) so rapid 194-clip cuts never stall the GPU render loop.
+- **Detachable Live Render Telemetry & Log Window:** Added a **Live Logs** pop-out button in Export Studio that opens a standalone dark telemetry window with real-time GPU 3D%, NVENC%, NVDEC%, VRAM used/free, temperature, wattage, active export stage (including per-title prep progress), speed/FPS, written MB, elapsed/ETA, Pin-on-Top toggle, and Copy Logs.
+
 ## 0.8.14 — 50-Tool Pro MCP Suite, Dual-Font Luxury Typography & Native GPU Split-Screen Rendering
 
 - **Native Hardware GPU Support for Split-Screen Borders & Face-Crop Bias (`shutdacut-gpu-render.exe`):** Added per-clip rounded border strokes (`borderWidth`, `borderColor`), `faceCropBias` vertical framing, and independent `boxScaleX`/`boxScaleY` cover aspect mapping directly to the D3D11 HLSL pixel shader so split-screen, 4-up quad, and triptych edits stay on the ultra-fast Hardware GPU pipeline instead of falling back to slow chunked Vulkan/FFmpeg.

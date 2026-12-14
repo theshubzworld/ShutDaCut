@@ -27,15 +27,20 @@
 #include <codecapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1808,6 +1813,53 @@ float4 mainPS(VSOut i) : SV_TARGET {
 }
 )";
 
+#pragma pack(push, 1)
+struct SdctHeader {
+    char magic[4];      // "SDCT"
+    uint32_t version;   // 1
+    uint32_t canvasW;
+    uint32_t canvasH;
+    uint32_t fps;
+    uint32_t totalFrames;
+    uint32_t entryCount;
+    uint32_t reserved;
+    uint64_t indexOffset;
+};
+struct SdctEntry {
+    uint32_t startFrame;
+    uint32_t endFrame;
+    uint32_t cropX;
+    uint32_t cropY;
+    uint32_t cropW;
+    uint32_t cropH;
+    uint32_t compBytes;
+    uint32_t reserved;
+    uint64_t dataOffset;
+};
+#pragma pack(pop)
+
+static bool decodeSdctZeroRle(const uint8_t* comp, size_t compBytes, size_t pixelCount, uint8_t* outRgba) {
+    size_t inPos = 0;
+    size_t pxOut = 0;
+    while (pxOut < pixelCount) {
+        if (inPos + 2 > compBytes) return false;
+        uint16_t hdr = (uint16_t)comp[inPos] | ((uint16_t)comp[inPos + 1] << 8);
+        inPos += 2;
+        size_t count = (size_t)(hdr & 0x7FFF) + 1;
+        if (pxOut + count > pixelCount) return false;
+        if ((hdr & 0x8000) == 0) {
+            memset(outRgba + pxOut * 4, 0, count * 4);
+        } else {
+            size_t byteLen = count * 4;
+            if (inPos + byteLen > compBytes) return false;
+            memcpy(outRgba + pxOut * 4, comp + inPos, byteLen);
+            inPos += byteLen;
+        }
+        pxOut += count;
+    }
+    return pxOut == pixelCount;
+}
+
 class RgbaOverlayPipe {
 public:
     RgbaOverlaySpec spec;
@@ -1816,15 +1868,111 @@ public:
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11ShaderResourceView> srv;
     std::vector<uint8_t> frameBuf;
+    std::vector<uint8_t> cropBuf;
+    std::vector<uint8_t> sdctData;
+    std::vector<SdctEntry> sdctEntries;
+    uint32_t sdctCanvasW = 0;
+    uint32_t sdctCanvasH = 0;
+    uint32_t sdctTotalFrames = 0;
     int currentIdx = -1;
+    int currentEntryIdx = -1;
+    uint32_t prevX = 0, prevY = 0, prevW = 0, prevH = 0;
+    bool hasDirtyPrev = false;
+    bool hasNonEmptyCurrent = false;
+    bool isSdct = false;
     bool opened = false;
     bool eof = false;
 
     ~RgbaOverlayPipe() { close(); }
 
+    bool openSdct(ID3D11Device* dev) {
+        std::wstring wpath = utf8ToWide(spec.mkvPath);
+        HANDLE hFile = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return false;
+
+        LARGE_INTEGER fileSizeLi = {};
+        if (!GetFileSizeEx(hFile, &fileSizeLi) || fileSizeLi.QuadPart < (LONGLONG)sizeof(SdctHeader)) {
+            CloseHandle(hFile);
+            return false;
+        }
+        char magic[4] = {};
+        DWORD nRead = 0;
+        if (!ReadFile(hFile, magic, 4, &nRead, nullptr) || nRead != 4 || memcmp(magic, "SDCT", 4) != 0) {
+            CloseHandle(hFile);
+            return false;
+        }
+
+        // Load entire compact .sdctitle pack (typically 5-30 MB) into RAM — ZERO ffmpeg child processes!
+        size_t totalBytes = (size_t)fileSizeLi.QuadPart;
+        sdctData.resize(totalBytes);
+        memcpy(sdctData.data(), magic, 4);
+        size_t got = 4;
+        while (got < totalBytes) {
+            DWORD chunk = (DWORD)std::min<size_t>(totalBytes - got, 8 * 1024 * 1024);
+            DWORD n = 0;
+            if (!ReadFile(hFile, sdctData.data() + got, chunk, &n, nullptr) || n == 0) break;
+            got += n;
+        }
+        CloseHandle(hFile);
+        if (got != totalBytes) {
+            sdctData.clear();
+            return false;
+        }
+
+        SdctHeader hdr = {};
+        memcpy(&hdr, sdctData.data(), sizeof(SdctHeader));
+        if (hdr.version != 1 || hdr.canvasW == 0 || hdr.canvasH == 0 ||
+            hdr.indexOffset + (uint64_t)hdr.entryCount * sizeof(SdctEntry) > totalBytes) {
+            sdctData.clear();
+            return false;
+        }
+
+        sdctEntries.resize(hdr.entryCount);
+        if (hdr.entryCount > 0) {
+            memcpy(sdctEntries.data(), sdctData.data() + hdr.indexOffset, (size_t)hdr.entryCount * sizeof(SdctEntry));
+        }
+        sdctCanvasW = hdr.canvasW;
+        sdctCanvasH = hdr.canvasH;
+        sdctTotalFrames = hdr.totalFrames;
+
+        frameBuf.assign((size_t)sdctCanvasW * (size_t)sdctCanvasH * 4, 0);
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = sdctCanvasW;
+        td.Height = sdctCanvasH;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init = {};
+        init.pSysMem = frameBuf.data();
+        init.SysMemPitch = sdctCanvasW * 4;
+        if (FAILED(dev->CreateTexture2D(&td, &init, &tex)) ||
+            FAILED(dev->CreateShaderResourceView(tex.Get(), nullptr, &srv))) {
+            close();
+            return false;
+        }
+
+        isSdct = true;
+        opened = true;
+        eof = false;
+        currentIdx = -1;
+        currentEntryIdx = -1;
+        hasDirtyPrev = false;
+        hasNonEmptyCurrent = false;
+        prevX = prevY = prevW = prevH = 0;
+        return true;
+    }
+
     bool open(ID3D11Device* dev) {
         if (opened) return true;
-        if (spec.w <= 0 || spec.h <= 0 || spec.ffmpegPath.empty() || spec.mkvPath.empty()) return false;
+        if (spec.w <= 0 || spec.h <= 0 || spec.mkvPath.empty()) return false;
+
+        // Fast Path: native zero-FFmpeg .sdctitle binary pack
+        if (openSdct(dev)) return true;
+
+        if (spec.ffmpegPath.empty()) return false;
 
         SECURITY_ATTRIBUTES sa = {};
         sa.nLength = sizeof(sa);
@@ -1880,6 +2028,7 @@ public:
         frameBuf.resize((size_t)spec.w * (size_t)spec.h * 4);
         currentIdx = -1;
         eof = false;
+        isSdct = false;
         opened = true;
         return true;
     }
@@ -1896,13 +2045,123 @@ public:
         tex.Reset();
         frameBuf.clear();
         frameBuf.shrink_to_fit();
+        cropBuf.clear();
+        cropBuf.shrink_to_fit();
+        sdctData.clear();
+        sdctData.shrink_to_fit();
+        sdctEntries.clear();
+        sdctEntries.shrink_to_fit();
         opened = false;
+        isSdct = false;
         eof = false;
         currentIdx = -1;
+        currentEntryIdx = -1;
+        hasDirtyPrev = false;
+        hasNonEmptyCurrent = false;
     }
 
     bool advanceTo(ID3D11DeviceContext* ctx, int targetIdx) {
-        if (!opened || !hPipeRead) return false;
+        if (!opened) return false;
+
+        if (isSdct) {
+            if (sdctEntries.empty() || sdctTotalFrames == 0 || !tex || !srv) return false;
+            uint32_t clamped = (uint32_t)std::clamp(targetIdx, 0, (int)sdctTotalFrames - 1);
+
+            // 1. Static hold O(1) fast path: entry unchanged -> ZERO CPU decode & ZERO PCIe upload!
+            if (currentEntryIdx >= 0 && currentEntryIdx < (int)sdctEntries.size()) {
+                const auto& cur = sdctEntries[currentEntryIdx];
+                if (clamped >= cur.startFrame && clamped < cur.endFrame) {
+                    return hasNonEmptyCurrent;
+                }
+            }
+
+            // 2. Locate target entry (sequential check first, then binary search)
+            int ei = -1;
+            if (currentEntryIdx + 1 >= 0 && currentEntryIdx + 1 < (int)sdctEntries.size()) {
+                const auto& nxt = sdctEntries[currentEntryIdx + 1];
+                if (clamped >= nxt.startFrame && clamped < nxt.endFrame) ei = currentEntryIdx + 1;
+            }
+            if (ei < 0) {
+                auto it = std::upper_bound(sdctEntries.begin(), sdctEntries.end(), clamped,
+                    [](uint32_t f, const SdctEntry& e) { return f < e.endFrame; });
+                if (it != sdctEntries.end() && clamped >= it->startFrame && clamped < it->endFrame) {
+                    ei = (int)(it - sdctEntries.begin());
+                }
+            }
+            if (ei < 0) return false;
+
+            const auto& e = sdctEntries[ei];
+            currentEntryIdx = ei;
+            if (e.cropW == 0 || e.cropH == 0 || e.compBytes == 0) {
+                hasNonEmptyCurrent = false;
+                return false;
+            }
+            if (e.cropX + e.cropW > sdctCanvasW || e.cropY + e.cropH > sdctCanvasH ||
+                e.dataOffset + e.compBytes > sdctData.size()) {
+                hasNonEmptyCurrent = false;
+                return false;
+            }
+
+            const size_t rowPitch = (size_t)sdctCanvasW * 4;
+            if (hasDirtyPrev && prevW > 0 && prevH > 0) {
+                for (uint32_t r = 0; r < prevH; ++r) {
+                    memset(frameBuf.data() + (size_t)(prevY + r) * rowPitch + (size_t)prevX * 4, 0, (size_t)prevW * 4);
+                }
+            }
+
+            size_t cropPx = (size_t)e.cropW * (size_t)e.cropH;
+            if (cropBuf.size() < cropPx * 4) cropBuf.resize(cropPx * 4);
+            if (!decodeSdctZeroRle(sdctData.data() + e.dataOffset, e.compBytes, cropPx, cropBuf.data())) {
+                hasNonEmptyCurrent = false;
+                return false;
+            }
+
+            const size_t cropStride = (size_t)e.cropW * 4;
+            for (uint32_t r = 0; r < e.cropH; ++r) {
+                memcpy(
+                    frameBuf.data() + (size_t)(e.cropY + r) * rowPitch + (size_t)e.cropX * 4,
+                    cropBuf.data() + (size_t)r * cropStride,
+                    cropStride
+                );
+            }
+
+            uint32_t uX0 = e.cropX;
+            uint32_t uY0 = e.cropY;
+            uint32_t uX1 = e.cropX + e.cropW;
+            uint32_t uY1 = e.cropY + e.cropH;
+            if (hasDirtyPrev && prevW > 0 && prevH > 0) {
+                uX0 = std::min(uX0, prevX);
+                uY0 = std::min(uY0, prevY);
+                uX1 = std::max(uX1, prevX + prevW);
+                uY1 = std::max(uY1, prevY + prevH);
+            }
+
+            D3D11_BOX box = {};
+            box.left = uX0;
+            box.top = uY0;
+            box.front = 0;
+            box.right = uX1;
+            box.bottom = uY1;
+            box.back = 1;
+            ctx->UpdateSubresource(
+                tex.Get(),
+                0,
+                &box,
+                frameBuf.data() + (size_t)uY0 * rowPitch + (size_t)uX0 * 4,
+                (UINT)rowPitch,
+                0
+            );
+
+            prevX = e.cropX;
+            prevY = e.cropY;
+            prevW = e.cropW;
+            prevH = e.cropH;
+            hasDirtyPrev = true;
+            hasNonEmptyCurrent = true;
+            return true;
+        }
+
+        if (!hPipeRead) return false;
         bool updated = false;
         while (!eof && currentIdx < targetIdx) {
             size_t need = frameBuf.size();
@@ -2304,17 +2563,17 @@ static int runRender(const RenderJob& job) {
     }
 
     // The Media Foundation encoder can consume a shared surface on a separate GPU queue.
-    // Use per-slot event queries + a 4-frame pipelined submission queue so GPU rendering
-    // overlaps NVENC encoding at full speed while still guaranteeing every surface is
-    // finished before WriteSample touches it!
+    // Scale the NV12 VRAM ring buffer & deferred pipeline depth to GPU VRAM so 6 GB+ GPUs
+    // keep NVENC fully saturated across rapid cuts, transitions & 4K motion title spikes!
+    const bool highVramGpu = (bestVram >= (SIZE_T)5 * 1024 * 1024 * 1024);
+    const int ringN = highVramGpu ? 24 : 12;
+    const size_t deferEncFrames = highVramGpu ? 8 : 4;
     D3D11_QUERY_DESC readyDesc = { D3D11_QUERY_EVENT, 0 };
-    constexpr int RING_N = 12;
-    constexpr size_t DEFER_ENC_FRAMES = 4;
-    ComPtr<ID3D11Query> frameReady[RING_N];
-    ComPtr<ID3D11Texture2D> outNv12Ring[RING_N];
-    ComPtr<ID3D11VideoProcessorOutputView> vpOutViews[RING_N];
-    ULONG ringBaseRef[RING_N] = {};
-    for (int i = 0; i < RING_N; ++i) {
+    std::vector<ComPtr<ID3D11Query>> frameReady(ringN);
+    std::vector<ComPtr<ID3D11Texture2D>> outNv12Ring(ringN);
+    std::vector<ComPtr<ID3D11VideoProcessorOutputView>> vpOutViews(ringN);
+    std::vector<ULONG> ringBaseRef(ringN, 0);
+    for (int i = 0; i < ringN; ++i) {
         if (FAILED(dev->CreateQuery(&readyDesc, &frameReady[i]))) {
             fprintf(stderr, "ERROR: Cannot synchronize hardware encoder surfaces\n");
             return 18;
@@ -2514,6 +2773,141 @@ static int runRender(const RenderJob& job) {
         return 0;
     };
 
+    // Async background clip pre-opener & teardown thread (uses spare VRAM to pre-warm upcoming
+    // D3D11VA MFSourceReader decoders 2.5s ahead and release finished readers off the render thread!)
+    struct AsyncClipPreloader {
+        std::vector<ClipDecoder>& decoders;
+        ID3D11Device* dev;
+        IMFDXGIDeviceManager* dxgiMgr;
+        std::string ffmpegPath;
+        int jobFps;
+        std::mutex mtx;
+        std::condition_variable cvWork;
+        std::condition_variable cvDone;
+        bool stopping = false;
+        std::deque<size_t> openQueue;
+        std::vector<ComPtr<IMFSourceReader>> closeReaders;
+        // 0 = Closed, 1 = Opening, 2 = Open, 3 = Failed
+        std::vector<int> state;
+        int openOrOpeningCount = 0;
+        std::thread worker;
+
+        AsyncClipPreloader(
+            std::vector<ClipDecoder>& decs,
+            ID3D11Device* d,
+            IMFDXGIDeviceManager* mgr,
+            std::string ff,
+            int fpsVal
+        ) : decoders(decs), dev(d), dxgiMgr(mgr), ffmpegPath(std::move(ff)), jobFps(fpsVal), state(decs.size(), 0) {
+            worker = std::thread([this]() { run(); });
+        }
+
+        ~AsyncClipPreloader() { stop(); }
+
+        void stop() {
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (stopping) return;
+                stopping = true;
+                openQueue.clear();
+            }
+            cvWork.notify_all();
+            if (worker.joinable()) worker.join();
+        }
+
+        void run() {
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION);
+            for (;;) {
+                size_t ci = (size_t)-1;
+                std::vector<ComPtr<IMFSourceReader>> toRelease;
+                {
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cvWork.wait(lk, [&]() { return stopping || !openQueue.empty() || !closeReaders.empty(); });
+                    if (!closeReaders.empty()) {
+                        toRelease.swap(closeReaders);
+                    }
+                    if (!stopping && !openQueue.empty()) {
+                        ci = openQueue.front();
+                        openQueue.pop_front();
+                    } else if (stopping && toRelease.empty()) {
+                        break;
+                    }
+                }
+                toRelease.clear();
+                if (ci != (size_t)-1) {
+                    bool ok = decoders[ci].open(dev, dxgiMgr, nullptr, ffmpegPath, jobFps);
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        state[ci] = ok ? 2 : 3;
+                        if (!ok && openOrOpeningCount > 0) --openOrOpeningCount;
+                    }
+                    cvDone.notify_all();
+                }
+            }
+            MFShutdown();
+            CoUninitialize();
+        }
+
+        void enqueueOpen(size_t ci) {
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (state[ci] != 0) return;
+                state[ci] = 1;
+                ++openOrOpeningCount;
+                openQueue.push_back(ci);
+            }
+            cvWork.notify_one();
+        }
+
+        int waitUntilReady(size_t ci) {
+            std::unique_lock<std::mutex> lk(mtx);
+            cvDone.wait(lk, [&]() { return state[ci] != 1 || stopping; });
+            return state[ci];
+        }
+
+        void markMainOpen(size_t ci, bool ok) {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (state[ci] == 0 && ok) ++openOrOpeningCount;
+            state[ci] = ok ? 2 : 3;
+        }
+
+        void closeClipAsync(size_t ci) {
+            ComPtr<IMFSourceReader> r;
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                // If still queued/opening, wait briefly before tearing down
+                if (state[ci] == 1) {
+                    cvDone.wait(lk, [&]() { return state[ci] != 1 || stopping; });
+                }
+                if (state[ci] == 0) return;
+                if (state[ci] == 2 && openOrOpeningCount > 0) --openOrOpeningCount;
+                state[ci] = 0;
+            }
+            r = std::move(decoders[ci].reader);
+            decoders[ci].close();
+            if (r) {
+                std::lock_guard<std::mutex> lk(mtx);
+                closeReaders.push_back(std::move(r));
+                cvWork.notify_one();
+            }
+        }
+
+        int getState(size_t ci) {
+            std::lock_guard<std::mutex> lk(mtx);
+            return state[ci];
+        }
+
+        int activeCount() {
+            std::lock_guard<std::mutex> lk(mtx);
+            return openOrOpeningCount;
+        }
+    };
+
+    const double lookaheadMs = highVramGpu ? 2500.0 : 900.0;
+    const int maxPreloadDecoders = (bestVram >= (SIZE_T)9 * 1024 * 1024 * 1024) ? 8 : (highVramGpu ? 5 : 3);
+    AsyncClipPreloader preloader(decoders, dev.Get(), dxgiMgr.Get(), job.ffmpegPath, job.fps);
+
     const bool hasAnyPostComposite = !job.texts.empty() || !job.overlays.empty();
 
     for (int f = 0; f < totalFrames; ++f) {
@@ -2538,18 +2932,33 @@ static int runRender(const RenderJob& job) {
             double cStart = c.tlStartMs;
             double cEnd = c.effectiveEndMs();
 
-            if (tMs > cEnd + 250.0) {
-                if (dec.opened) dec.close();
+            if (tMs > cEnd + 350.0) {
+                if (preloader.getState(ci) != 0) preloader.closeClipAsync(ci);
                 continue;
             }
-            if (tMs < cStart - 500.0) continue;
-            if (!dec.opened) {
-                if (!dec.open(dev.Get(), dxgiMgr.Get(), wicFactory.Get(), job.ffmpegPath, job.fps)) {
-                    fprintf(stderr, "ERROR: Failed to open clip %s\n", c.filePath.c_str());
-                    return 21;
+            if (tMs < cStart - lookaheadMs) continue;
+
+            int st = preloader.getState(ci);
+            if (tMs < cStart) {
+                // Async background lookahead warm-up (keeps spare VRAM fed with upcoming NVDEC decoders!)
+                if (st == 0 && !c.isImage && !c.forceFfmpegPipe && preloader.activeCount() < maxPreloadDecoders) {
+                    preloader.enqueueOpen(ci);
                 }
+                continue;
             }
-            if (tMs < cStart || tMs >= cEnd) continue;
+
+            if (st == 1) {
+                st = preloader.waitUntilReady(ci);
+            } else if (st == 0) {
+                bool ok = dec.open(dev.Get(), dxgiMgr.Get(), wicFactory.Get(), job.ffmpegPath, job.fps);
+                preloader.markMainOpen(ci, ok);
+                st = ok ? 2 : 3;
+            }
+            if (st != 2 || !dec.opened) {
+                fprintf(stderr, "ERROR: Failed to open clip %s\n", c.filePath.c_str());
+                return 21;
+            }
+            if (tMs >= cEnd) continue;
 
             double localMs = tMs - cStart;
             double clampedLocalMs = std::min(localMs, c.durMs);
@@ -3055,7 +3464,7 @@ static int runRender(const RenderJob& job) {
         }
 
         // Pass 4: Hardware VideoProcessor GPU BGRA -> NV12 Rec.709 into Refcount-Safe Ring Buffer
-        int ringIdx = f % RING_N;
+        int ringIdx = f % ringN;
         {
             int waitMs = 0;
             while (getRefCount(outNv12Ring[ringIdx].Get()) > ringBaseRef[ringIdx]) {
@@ -3079,7 +3488,7 @@ static int runRender(const RenderJob& job) {
         ctx->Flush();
         pendingEnc.push_back({ f, ringIdx });
 
-        if (pendingEnc.size() >= DEFER_ENC_FRAMES) {
+        if (pendingEnc.size() >= deferEncFrames) {
             PendingEncFrame pf = pendingEnc.front();
             pendingEnc.pop_front();
             int subRc = submitReadyFrame(pf);
@@ -3102,6 +3511,7 @@ static int runRender(const RenderJob& job) {
         if (subRc != 0) return subRc;
     }
 
+    preloader.stop();
     for (auto& d : decoders) d.close();
     for (auto& o : ovPipes) o.close();
     HRESULT fhr = writer->Finalize();

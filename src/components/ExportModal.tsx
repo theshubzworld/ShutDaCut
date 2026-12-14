@@ -958,10 +958,21 @@ export const ExportModal: React.FC = () => {
               )}
             </div>
           </div>
-          <button onClick={() => setShowHistory(true)}
-            className="ml-auto mr-2 shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-ink border border-[var(--hairline)] hover:bg-carbon-750">
-            <Clock className="w-3.5 h-3.5" /> Render history
-          </button>
+          <div className="ml-auto mr-2 shrink-0 flex items-center gap-1.5">
+            {window.shutdacut?.openRenderMonitor && (
+              <button
+                onClick={() => window.shutdacut?.openRenderMonitor?.()}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-signal-400 border border-signal-500/35 bg-signal-500/10 hover:bg-signal-500/20 transition-colors"
+                title="Open detached Live GPU Telemetry & Render Log Window"
+              >
+                <Gauge className="w-3.5 h-3.5" /> Live Logs
+              </button>
+            )}
+            <button onClick={() => setShowHistory(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-ink border border-[var(--hairline)] hover:bg-carbon-750">
+              <Clock className="w-3.5 h-3.5" /> Render history
+            </button>
+          </div>
           <button
             onClick={() => !exporting && setExportModalOpen(false)}
             disabled={exporting}

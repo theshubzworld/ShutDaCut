@@ -8,6 +8,7 @@ import type {
   AudioSyncRequest,
   BeatDetectRequest,
   ExportConfig,
+  ExportProgressEvent,
   ExtractMediaFramesRequest,
   GroqTranscribeRequest,
   GroqTranslateRequest,
@@ -27,6 +28,13 @@ import { splitAudioStems } from './stemSplitter';
 import { stabilizeVideoClip } from './videoStabilize';
 import { registerRenderIpc } from './renderIpc';
 import { cancelActiveExport, probeRealExportSize } from './exporter';
+import {
+  closeRenderMonitorWindow,
+  openRenderMonitorWindow,
+  queryGpuTelemetry,
+  recordRenderMonitorProgress,
+  setRenderMonitorAlwaysOnTop,
+} from './renderMonitorWindow';
 import {
   beginTitleOverlayEncode,
   cleanupTitleOverlays,
@@ -640,14 +648,28 @@ function registerIpc(): void {
 
   registerRenderIpc(ipcMain, app.getPath('userData'));
 
+  ipcMain.handle('sdc:open-render-monitor', () => {
+    const iconCandidate = app.isPackaged
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist', 'icons', 'shutdacut.ico')
+      : path.join(process.cwd(), 'public', 'icons', 'shutdacut.ico');
+    openRenderMonitorWindow(iconCandidate);
+  });
+  ipcMain.handle('sdc:render-monitor-pin', (_ev, pinned: boolean) =>
+    setRenderMonitorAlwaysOnTop(pinned)
+  );
+  ipcMain.handle('sdc:gpu-telemetry', () => queryGpuTelemetry());
+  ipcMain.on('sdc:report-render-prep-progress', (_ev, event: ExportProgressEvent) => {
+    if (event) recordRenderMonitorProgress(event);
+  });
+
   ipcMain.handle(
     'sdc:title-overlay-begin',
-    (_ev, req: { clipId: string; width: number; height: number; fps: number }) =>
+    (_ev, req: { clipId: string; width: number; height: number; fps: number; format?: 'sdctitle' | 'mkv' }) =>
       beginTitleOverlayEncode(req)
   );
   ipcMain.handle(
     'sdc:title-overlay-frame',
-    (_ev, req: { sessionId: string; rgba: Uint8Array; repeat?: number }) =>
+    (_ev, req: { sessionId: string; rgba: Uint8Array; repeat?: number; x?: number; y?: number; w?: number; h?: number }) =>
       writeTitleOverlayFrame(req)
   );
   ipcMain.handle('sdc:title-overlay-end', (_ev, req: { sessionId: string }) =>
@@ -934,7 +956,10 @@ if (!app.requestSingleInstanceLock()) {
     });
   });
 
-  app.on('before-quit', stopMcpBridge);
+  app.on('before-quit', () => {
+    closeRenderMonitorWindow();
+    stopMcpBridge();
+  });
   app.on('window-all-closed', () => {
     cancelActiveExport();
     stopMcpBridge();

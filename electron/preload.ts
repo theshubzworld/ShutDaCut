@@ -70,6 +70,13 @@ const api: ShutDaCutBridge = {
   startExport: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:start-export', project, config),
   cancelExport: () => ipcRenderer.invoke('sdc:cancel-export'),
+  canUseNativeGpuExport: (project: ProjectPayload, config: ExportConfig) =>
+    ipcRenderer.invoke('sdc:can-use-native-gpu', project, config),
+  openRenderMonitor: () => ipcRenderer.invoke('sdc:open-render-monitor'),
+  setRenderMonitorAlwaysOnTop: (pinned: boolean) => ipcRenderer.invoke('sdc:render-monitor-pin', pinned),
+  getGpuTelemetry: () => ipcRenderer.invoke('sdc:gpu-telemetry'),
+  reportRenderPrepProgress: (event: ExportProgressEvent) =>
+    ipcRenderer.send('sdc:report-render-prep-progress', event),
   beginTitleOverlayEncode: (req) => ipcRenderer.invoke('sdc:title-overlay-begin', req),
   writeTitleOverlayFrame: (req) => ipcRenderer.invoke('sdc:title-overlay-frame', req),
   endTitleOverlayEncode: (req) => ipcRenderer.invoke('sdc:title-overlay-end', req),

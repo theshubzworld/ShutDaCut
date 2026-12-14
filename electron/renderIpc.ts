@@ -2,7 +2,8 @@ import type { IpcMain } from 'electron';
 import type { ExportConfig, ProjectPayload } from '../shared/types';
 import { trackFile } from './projectCatalog';
 import { previewRender, RenderHistory } from './renderHistory';
-import { cancelActiveExport, checkExportAi, runProjectExport } from './exporter';
+import { cancelActiveExport, canUseNativeGpuExport, checkExportAi, runProjectExport } from './exporter';
+import { recordRenderMonitorProgress } from './renderMonitorWindow';
 
 export function registerRenderIpc(ipcMain: Pick<IpcMain, 'handle'>, userData: string) {
   const history = new RenderHistory(userData);
@@ -18,6 +19,8 @@ export function registerRenderIpc(ipcMain: Pick<IpcMain, 'handle'>, userData: st
     history.list(projectId, file, id));
   ipcMain.handle('sdc:preview-render', (_ev, project: ProjectPayload, config: ExportConfig) =>
     previewRender(project, config));
+  ipcMain.handle('sdc:can-use-native-gpu', (_ev, project: ProjectPayload, config: ExportConfig) =>
+    canUseNativeGpuExport(project, config));
   ipcMain.handle('sdc:end-preparation', (_ev, id: string, error: string, cancelled: boolean) => {
     if (preparingId === id) {
       history.fail(id, error, cancelled);
@@ -67,7 +70,9 @@ export function registerRenderIpc(ipcMain: Pick<IpcMain, 'handle'>, userData: st
     try {
       const result = await runProjectExport(project, config, progress => {
         if (progress.stage === 'preparing' || progress.stage === 'encoding') history.record(id, progress);
-        if (!ev.sender.isDestroyed()) ev.sender.send('sdc:export-progress', { ...progress, jobId:id });
+        const enriched = { ...progress, jobId: id };
+        recordRenderMonitorProgress(enriched);
+        if (!ev.sender.isDestroyed()) ev.sender.send('sdc:export-progress', enriched);
       });
       history.finish(id, config, result);
       if (result.ok) trackFile({projectPath:config.job?.projectPath ?? null,projectId:project.projectId,

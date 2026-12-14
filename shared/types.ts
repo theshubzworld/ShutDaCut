@@ -936,6 +936,19 @@ export interface ListFontsResult {
   system: Array<{ family: string; source: 'system' }>;
 }
 
+export interface GpuTelemetry {
+  gpuName: string;
+  gpuUtilPct: number;
+  memUtilPct: number;
+  encUtilPct: number;
+  decUtilPct: number;
+  vramUsedMb: number;
+  vramTotalMb: number;
+  tempC: number;
+  powerW?: number;
+  timestamp: number;
+}
+
 export interface ShutDaCutBridge {
   getCapabilities: () => Promise<SystemCapabilities>;
   pickMediaFiles: () => Promise<string[]>;
@@ -991,16 +1004,26 @@ export interface ShutDaCutBridge {
   startExport: (project: ProjectPayload, config: ExportConfig) => Promise<ExportResult>;
   cancelExport: () => Promise<void>;
   onExportProgress: (cb: (event: ExportProgressEvent) => void) => () => void;
+  canUseNativeGpuExport?: (project: ProjectPayload, config: ExportConfig) => Promise<boolean>;
+  openRenderMonitor?: () => Promise<void>;
+  setRenderMonitorAlwaysOnTop?: (pinned: boolean) => Promise<boolean>;
+  getGpuTelemetry?: () => Promise<GpuTelemetry | null>;
+  reportRenderPrepProgress?: (event: ExportProgressEvent) => void;
   beginTitleOverlayEncode?: (req: {
     clipId: string;
     width: number;
     height: number;
     fps: number;
+    format?: 'sdctitle' | 'mkv';
   }) => Promise<{ ok: boolean; sessionId?: string; filePath?: string; error?: string }>;
   writeTitleOverlayFrame?: (req: {
     sessionId: string;
     rgba: Uint8Array;
     repeat?: number;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
   }) => Promise<{ ok: boolean; error?: string }>;
   endTitleOverlayEncode?: (req: { sessionId: string }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   cleanupTitleOverlays?: (filePaths: string[]) => Promise<void>;

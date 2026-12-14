@@ -31,6 +31,7 @@ const bundle = await build({
       export * from './electron/renderHistory';
       export * from './electron/renderIpc';
       export * from './electron/exporter';
+      export * from './electron/titleOverlayEncoder';
       export * from './electron/renderTiming';
       export * from './shared/exportAi';
       export * from './electron/mediaProbe';
@@ -1156,6 +1157,122 @@ test('Native D3D11 GPU renderer handles split-screen borderWidth + faceCropBias 
   const caps = await api.detectCapabilities();
   if (caps.nvencAvailable) {
     assert.ok(engines.includes('Hardware GPU'), `expected Hardware GPU, got: ${JSON.stringify(engines)}`);
+    assert.ok(!engines.includes('Vulkan+NVENC'), `unexpected Vulkan fallback: ${JSON.stringify(engines)}`);
+  }
+});
+
+test('.sdctitle Zero-Skip RGBA RLE round-trip, static-hold compaction & Native D3D11 GPU overlay render', async () => {
+  // 1. Pure RLE round-trip with >32768 transparent pixel run + opaque pixels + trailing transparency
+  const pxCount = 40000;
+  const rgba = new Uint8Array(pxCount * 4);
+  // Leave first 35000 pixels transparent (tests multi-packet >32768 zero run!)
+  for (let i = 35000; i < 35250; i++) {
+    rgba[i * 4 + 0] = (i * 7) & 255;
+    rgba[i * 4 + 1] = (i * 13) & 255;
+    rgba[i * 4 + 2] = (i * 29) & 255;
+    rgba[i * 4 + 3] = 255;
+  }
+  const comp = api.encodeRgbaZeroRle(rgba);
+  assert.ok(comp.length < 2500, `expected high RLE compression (<2500 B), got ${comp.length}`);
+  const decoded = new Uint8Array(pxCount * 4);
+  assert.equal(api.decodeRgbaZeroRle(comp, pxCount, decoded), true);
+  assert.deepEqual(decoded, rgba);
+
+  // 2. Write a compact .sdctitle session (empty intro + 60-frame static gold banner hold + empty outro)
+  const started = api.beginTitleOverlayEncode({
+    clipId: 'title-sdct-test',
+    width: 320,
+    height: 180,
+    fps: 30,
+    format: 'sdctitle',
+  });
+  assert.equal(started.ok, true, started.error);
+  assert.ok(started.filePath.endsWith('.sdctitle'));
+
+  // Empty intro frames (coalesced into 1 entry!)
+  await api.writeTitleOverlayFrame({ sessionId: started.sessionId, rgba: new Uint8Array(0), repeat: 5, x: 0, y: 0, w: 0, h: 0 });
+  await api.writeTitleOverlayFrame({ sessionId: started.sessionId, rgba: new Uint8Array(0), repeat: 5, x: 0, y: 0, w: 0, h: 0 });
+  // Cropped 120x24 gold banner repeated 50 frames as ONE static hold entry
+  const cropW = 120, cropH = 24;
+  const banner = new Uint8Array(cropW * cropH * 4);
+  for (let p = 0; p < cropW * cropH; p++) {
+    banner[p * 4 + 0] = 242;
+    banner[p * 4 + 1] = 180;
+    banner[p * 4 + 2] = 60;
+    banner[p * 4 + 3] = 255;
+  }
+  const wr = await api.writeTitleOverlayFrame({
+    sessionId: started.sessionId,
+    rgba: banner,
+    repeat: 50,
+    x: 100,
+    y: 78,
+    w: cropW,
+    h: cropH,
+  });
+  assert.equal(wr.ok, true, wr.error);
+  const finished = await api.endTitleOverlayEncode({ sessionId: started.sessionId });
+  assert.equal(finished.ok, true, finished.error);
+  assert.equal(api.isSdctitleFile(finished.filePath), true);
+  // 60 full 320x180 RGBA frames uncompressed = 13.8 MB; .sdctitle should be < 20 KB!
+  const fileSize = fs.statSync(finished.filePath).size;
+  assert.ok(fileSize < 20_000, `expected compact .sdctitle (<20KB), got ${fileSize}`);
+
+  // 3. Real Native D3D11 Hardware GPU render with .sdctitle overlay (zero FFmpeg title pipe!)
+  const p = project();
+  p.tracks.push({ id: 'track-t1', name: 'T1', type: 'text', muted: false, solo: false, locked: false, hidden: false, volume: 1 });
+  p.clips.push({
+    id: 'title-sdct-test',
+    trackId: 'track-t1',
+    assetId: null,
+    kind: 'text',
+    name: 'Gold Title',
+    timelineStartMs: 0,
+    durationMs: 2000,
+    sourceStartMs: 0,
+    sourceDurationMs: 2000,
+    speed: 1,
+    volume: 1,
+    muted: false,
+    fadeInMs: 0,
+    fadeOutMs: 0,
+    voiceEnhance: false,
+    audioFx: { pan: 0, eqBass: 0, eqMid: 0, eqTreble: 0, denoiseStrength: 0, compressor: false },
+    transform: { ...p.clips[0].transform },
+    color: { ...p.clips[0].color },
+    textStyle: {
+      text: 'Gold Title',
+      titleTemplate: 'wedding_romance',
+      fontSize: 48,
+      color: '#FFFFFF',
+      bgColor: 'transparent',
+      accentColor: '#F28C28',
+      preset: 'clean',
+      yPos: 0.5,
+      uppercase: false,
+      bold: true,
+      align: 'center',
+    },
+  });
+
+  const caps = await api.detectCapabilities();
+  const nativeOk = await api.canUseNativeGpuExport(p, { ...opts, encoder: 'auto' });
+  if (caps.nvencAvailable) {
+    assert.equal(nativeOk, true, 'canUseNativeGpuExport should be true for project with motion title');
+  }
+
+  const outMp4 = path.join(dir, 'gpu-sdctitle-test.mp4');
+  const engines = [];
+  const res = await api.runProjectExport(
+    p,
+    { ...opts, encoder: 'auto', outputPath: outMp4, titleOverlayPaths: { 'title-sdct-test': finished.filePath } },
+    (ev) => { if (ev.engineLabel) engines.push(ev.engineLabel); }
+  );
+  api.cleanupTitleOverlays([finished.filePath]);
+  assert.ok(res.ok, res.error);
+  assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
+  if (caps.nvencAvailable) {
+    assert.ok(engines.includes('Hardware GPU'), `expected Hardware GPU for .sdctitle render, got: ${JSON.stringify(engines)}`);
     assert.ok(!engines.includes('Vulkan+NVENC'), `unexpected Vulkan fallback: ${JSON.stringify(engines)}`);
   }
 });

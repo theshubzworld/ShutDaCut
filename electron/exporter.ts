@@ -27,6 +27,7 @@ import { checkExportInputs, publishDirect } from './exportSafety';
 import { hardCutFrames, renderMuxTiming } from './renderTiming';
 import { planExportAi } from '../shared/exportAi';
 import { aiError, enhanceAndVerify, finishAiExport } from './exportAi';
+import { isSdctitleFile, transcodeSdctitleToMkv } from './titleOverlayEncoder';
 
 const activeExportProcs = new Set<ChildProcess>();
 let exportCancelled = false;
@@ -1376,6 +1377,66 @@ function canUseNativeGpuRenderer(
   return true;
 }
 
+export async function canUseNativeGpuExport(
+  rawProject: ProjectPayload,
+  config: ExportConfig
+): Promise<boolean> {
+  try {
+    const caps = await detectCapabilities();
+    const useNvenc =
+      config.encoder === 'nvenc'
+        ? caps.nvencAvailable
+        : config.encoder === 'auto'
+          ? caps.nvencAvailable
+          : false;
+    if (!useNvenc || !resolveNativeGpuRendererPath()) return false;
+
+    const project = resolveProjectBuiltinLuts(rawProject);
+    const assetMap = new Map<string, MediaAsset>();
+    for (const a of project.assets) assetMap.set(a.id, a);
+    const trackMap = new Map(project.tracks.map((t, idx) => [t.id, { track: t, order: idx }]));
+
+    const activeClips = project.clips.filter((c) => {
+      if (c.disabled) return false;
+      const tInfo = trackMap.get(c.trackId);
+      if (!tInfo) return false;
+      if (tInfo.track.hidden && c.kind !== 'audio') return false;
+      return c.durationMs > 30;
+    });
+    if (activeClips.length === 0) return false;
+
+    const totalDurationMs = Math.max(500, ...activeClips.map((c) => c.timelineStartMs + c.durationMs));
+    const rangeStartMs =
+      config.useInOutRange && project.inPointMs !== null ? Math.max(0, project.inPointMs) : 0;
+    const rangeEndMs =
+      config.useInOutRange && project.outPointMs !== null && project.outPointMs > (project.inPointMs ?? 0)
+        ? Math.min(totalDurationMs, project.outPointMs)
+        : totalDurationMs;
+
+    const visualClips = activeClips.filter(
+      (c) =>
+        c.kind === 'adjustment' ||
+        ((c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
+    );
+    const textClips = activeClips.filter((c) => c.kind === 'text');
+    // Motion template titles will be pre-rendered as overlays; plain text/captions go through assTextClips
+    const assTextClips = textClips.filter((c) => !c.textStyle?.titleTemplate);
+    const overlayTitleClips = textClips.filter((c) => Boolean(c.textStyle?.titleTemplate));
+
+    return canUseNativeGpuRenderer(
+      visualClips,
+      assTextClips,
+      overlayTitleClips,
+      assetMap,
+      rangeStartMs,
+      rangeEndMs,
+      useNvenc
+    );
+  } catch {
+    return false;
+  }
+}
+
 function writeNativeGpuManifest(
   manifestPath: string,
   outVideoPath: string,
@@ -1794,7 +1855,7 @@ export async function runProjectExport(
     });
 
   // Text / caption clips (separate pre-rendered title overlays if provided)
-  const titleOverlayPaths = config.titleOverlayPaths || {};
+  const titleOverlayPaths: Record<string, string> = { ...(config.titleOverlayPaths || {}) };
   const textClips = activeClips.filter((c) => c.kind === 'text');
   for (const title of textClips) {
     if (title.id in titleOverlayPaths && !fs.existsSync(titleOverlayPaths[title.id])) {
@@ -3927,6 +3988,17 @@ export async function runProjectExport(
     let useCudaDecode = useNvenc;
     let activeConcurrency = 1;
     if (!usedNativeGpu) {
+      // Safety net: if Native GPU fell back to FFmpeg and titles were packed as .sdctitle, convert to .mkv
+      for (const tc of overlayTitleClips) {
+        const curPath = titleOverlayPaths[tc.id];
+        if (curPath && isSdctitleFile(curPath)) {
+          const fallbackMkv = path.join(tempDir, `fallback-title-${tc.id.replace(/[^a-zA-Z0-9_-]/g, '')}.mkv`);
+          const conv = await transcodeSdctitleToMkv(curPath, fallbackMkv);
+          if (conv.ok) {
+            titleOverlayPaths[tc.id] = fallbackMkv;
+          }
+        }
+      }
     if (chunks.length >= 2) {
       if (useNvenc) {
         if (is4kExport) {
