@@ -1916,7 +1916,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
       const hoverCfg = buildDefaultBackdropConfig(hoverPreview.themeId, { audioReactive: true });
       const hoverSec = Math.max(0, (nowMs - hoverPreview.startedAt) / 1000);
       const hoverCover =
-        hoverCfg.themeId === 'spotify_vinyl' && assets
+        (hoverCfg.themeId === 'spotify_vinyl' || hoverCfg.themeId === 'cassette_deck') && assets
           ? (() => {
               const firstImg = assets.find((a) => a.kind === 'image');
               return firstImg ? imageElements.get(firstImg.id) ?? null : null;

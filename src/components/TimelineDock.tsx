@@ -1,5 +1,6 @@
 import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { importMediaPathsBatched } from '../engine/batchImport';
 import {
   Activity,
@@ -12,6 +13,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Flag,
   GripVertical,
   Lock,
   Magnet,
@@ -44,6 +46,7 @@ import type {
   ClipVideoFx,
   LocalEffectCategory,
   MediaAsset,
+  ReviewFlagType,
   TimelineClip,
   Track,
   TrackType,
@@ -305,6 +308,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     autoCutSelectedToBeats,
     insertFreezeFrameAsset,
     toggleSelectedClipsDisabled,
+    setClipReviewFlag,
+    clearAllReviewFlags,
     copySelectedClips,
     cutSelectedClips,
     pasteClipsAtPlayhead,
@@ -333,7 +338,21 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
   const [bladeHover, setBladeHover] = useState<{ clipId: string; ms: number } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
+  const [flagNoteDraft, setFlagNoteDraft] = useState('');
+  const [flagJumpIdx, setFlagJumpIdx] = useState(0);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+
+  const REVIEW_FLAGS: ReadonlyArray<{ id: ReviewFlagType; label: string; short: string; stripe: string; badge: string; btn: string }> = [
+    { id: 'remove', label: 'Remove', short: 'REMOVE', stripe: 'bg-rose-500', badge: 'bg-rose-500 text-white', btn: 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border-rose-500/50' },
+    { id: 'replace', label: 'Replace', short: 'REPLACE', stripe: 'bg-amber-500', badge: 'bg-amber-400 text-[#0C0D0F]', btn: 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border-amber-500/50' },
+    { id: 'ai_edit', label: 'AI Edit', short: 'AI FIX', stripe: 'bg-purple-500', badge: 'bg-purple-400 text-[#0C0D0F]', btn: 'bg-purple-500/20 hover:bg-purple-500/35 text-purple-300 border-purple-500/50' },
+    { id: 'review', label: 'Note', short: 'NOTE', stripe: 'bg-yellow-400', badge: 'bg-yellow-300 text-[#0C0D0F]', btn: 'bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border-yellow-400/50' },
+    { id: 'keep', label: 'Keep', short: 'KEEP', stripe: 'bg-emerald-500', badge: 'bg-emerald-400 text-[#0C0D0F]', btn: 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border-emerald-500/50' },
+  ];
+  const flaggedClips = useMemo(
+    () => clips.filter((c) => Boolean(c.reviewFlag)).sort((a, b) => a.timelineStartMs - b.timelineStartMs),
+    [clips]
+  );
   const [renameDraft, setRenameDraft] = useState('');
   const [effectDropClipId, setEffectDropClipId] = useState<string | null>(null);
   const [syncingAudio, setSyncingAudio] = useState(false);
@@ -1507,6 +1526,29 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             <span>Marker</span>
           </button>
 
+          {flaggedClips.length > 0 && (
+            <button
+              onClick={() => {
+                const idx = flagJumpIdx % flaggedClips.length;
+                const target = flaggedClips[idx];
+                if (target) {
+                  setPlayheadMs(target.timelineStartMs);
+                  selectClip(target.id, 'replace');
+                  setFlagJumpIdx((idx + 1) % flaggedClips.length);
+                }
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                clearAllReviewFlags();
+              }}
+              className="flex h-6 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-[10.5px] font-mono text-rose-300 items-center gap-1"
+              title="Click to jump to next AI-flagged clip · Right-click to clear all flags"
+            >
+              <Flag className="w-3 h-3" />
+              <span>Flags ({flaggedClips.length})</span>
+            </button>
+          )}
+
           {markers.length >= 2 && (
             <button
               onClick={() => autoCutSelectedToBeats(2)}
@@ -2048,8 +2090,9 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               e.stopPropagation();
                               if (!selectedSet.has(clip.id)) selectClip(clip.id, 'replace');
                               setRenamingId(null);
-                              const menuW = 240;
-                              const menuH = 520;
+                              setFlagNoteDraft(clip.reviewNote || '');
+                              const menuW = 248;
+                              const menuH = 560;
                               const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
                               const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
                               setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), clipId: clip.id });
@@ -2265,10 +2308,32 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               </svg>
                             )}
 
+                            {/* AI Review Flag top stripe (always visible even on narrow clips) */}
+                            {clip.reviewFlag && (() => {
+                              const fm = REVIEW_FLAGS.find((f) => f.id === clip.reviewFlag);
+                              return fm ? (
+                                <div
+                                  className={`absolute top-0 inset-x-0 h-[3px] z-20 pointer-events-none ${fm.stripe}`}
+                                  title={clip.reviewNote ? `[${fm.short}] ${clip.reviewNote}` : fm.label}
+                                />
+                              ) : null;
+                            })()}
+
                             {/* Clip Header Label (hidden on micro slivers < 30px so text never mashes) */}
                             {widthPx >= 30 && (
                               <div className="relative px-2 pt-0.5 flex items-center justify-between gap-1 pointer-events-none">
                                 <span className={`text-[10px] font-medium truncate drop-shadow flex items-center gap-1 ${theme.label}`}>
+                                  {clip.reviewFlag && (() => {
+                                    const fm = REVIEW_FLAGS.find((f) => f.id === clip.reviewFlag);
+                                    return fm ? (
+                                      <span
+                                        className={`px-1 rounded-sm text-[8px] font-mono font-bold shrink-0 ${fm.badge}`}
+                                        title={clip.reviewNote || fm.label}
+                                      >
+                                        {fm.short}
+                                      </span>
+                                    ) : null;
+                                  })()}
                                   {clip.disabled && (
                                     <span className="px-1 rounded-sm bg-black/75 text-[8px] font-mono uppercase text-rose-400">
                                       OFF
@@ -2705,12 +2770,74 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
           }
         };
 
-        return (
+        const targetIdsForFlag = selectedClipIds.includes(ctxClip.id) ? selectedClipIds : [ctxClip.id];
+        return createPortal(
           <div
+            ref={(el) => {
+              if (!el) return;
+              const rect = el.getBoundingClientRect();
+              const clampedX = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
+              const clampedY = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
+              el.style.left = `${clampedX}px`;
+              el.style.top = `${clampedY}px`;
+            }}
             onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
             style={{ left: contextMenu.x, top: contextMenu.y }}
-            className="fixed z-50 w-56 max-h-[calc(100vh-16px)] overflow-y-auto sidebar-scroll rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
+            className="fixed z-[9999] w-60 max-h-[calc(100vh-16px)] overflow-y-auto sidebar-scroll rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
           >
+            {/* AI Review Flag Bar */}
+            <div className="px-2 py-1.5 border-b border-[var(--hairline)] space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] font-mono uppercase tracking-wider text-[#9AA0AC] flex items-center gap-1">
+                  <Flag className="w-2.5 h-2.5 text-signal-400" /> Flag for AI{targetIdsForFlag.length > 1 ? ` (${targetIdsForFlag.length})` : ''}
+                </span>
+                {ctxClip.reviewFlag && (
+                  <button
+                    onClick={() => {
+                      setClipReviewFlag(targetIdsForFlag, undefined);
+                      setFlagNoteDraft('');
+                      setContextMenu(null);
+                    }}
+                    className="text-[9.5px] text-[#9AA0AC] hover:text-rose-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {REVIEW_FLAGS.map((rf) => {
+                  const active = ctxClip.reviewFlag === rf.id;
+                  return (
+                    <button
+                      key={rf.id}
+                      onClick={() => {
+                        setClipReviewFlag(targetIdsForFlag, active ? undefined : rf.id, flagNoteDraft);
+                        if (!active) setContextMenu(null);
+                      }}
+                      className={`h-6 rounded border text-[9px] font-medium transition-colors ${rf.btn} ${active ? 'ring-1 ring-white/80' : ''}`}
+                      title={`Flag as ${rf.label}`}
+                    >
+                      {rf.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="text"
+                value={flagNoteDraft}
+                onChange={(e) => setFlagNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    setClipReviewFlag(targetIdsForFlag, ctxClip.reviewFlag || 'review', flagNoteDraft);
+                    setContextMenu(null);
+                  }
+                }}
+                placeholder="Note for AI (Enter to save)…"
+                className="w-full h-6 px-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder:text-[#636976] focus:outline-none focus:border-signal-500/70"
+              />
+            </div>
             {selectedClipIds.filter((id) => {
               const c = clips.find((cl) => cl.id === id);
               if (!c || !c.assetId) return false;
@@ -3149,7 +3276,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               <span className="pl-5">Ripple Delete (Close Gap)</span>
               <span className="text-[9px] font-mono opacity-70">Shift+Del</span>
             </button>
-          </div>
+          </div>,
+          document.body
         );
       })()}
     </section>

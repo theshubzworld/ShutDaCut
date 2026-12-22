@@ -190,14 +190,21 @@ export async function renderTitleOverlaysForExport(
         const spec = getMusicTheme(bCfg.themeId);
         const isReactiveBake = Boolean(bCfg.audioReactive && hasActiveAudio);
 
-        // Soft blur/ambient themes render crisply at 1280 long-edge (FFmpeg upscales cleanly), vector themes render full-res up to 1920
-        const softTheme =
-          bCfg.themeId === 'apple_aurora' || bCfg.themeId === 'golden_bokeh' || bCfg.themeId === 'deep_nebula';
-        const maxBakeLong = softTheme ? 1080 : 1920;
+        // Fast crisp procedural bake resolution (GPU bilinearly upscales cleanly to 1080p/4K -> 4x-9x faster prep!)
+        const vectorTheme =
+          bCfg.themeId === 'spotify_vinyl' ||
+          bCfg.themeId === 'bass_halo' ||
+          bCfg.themeId === 'synthwave_grid' ||
+          bCfg.themeId === 'cassette_deck' ||
+          bCfg.themeId === 'soundwave_bars' ||
+          bCfg.themeId === 'prism_tunnel' ||
+          bCfg.themeId === 'pulse_ripples' ||
+          bCfg.themeId === 'sacred_embers';
+        const maxBakeLong = vectorTheme ? 1080 : 720;
         const bakeScale = Math.min(1, maxBakeLong / Math.max(outW, outH));
         const bw = Math.max(2, Math.round((outW * bakeScale) / 2) * 2);
         const bh = Math.max(2, Math.round((outH * bakeScale) / 2) * 2);
-        const bakeFps = Math.min(fps, isReactiveBake ? 30 : fps);
+        const bakeFps = Math.min(fps, isReactiveBake ? 24 : Math.min(fps, 30));
 
         const speed = Math.max(0.25, Math.min(2.5, bCfg.speed || 1));
         const seamlessLoopSec = 8 / speed;
@@ -243,6 +250,7 @@ export async function renderTitleOverlaysForExport(
         const bctx = bgCanvas.getContext('2d', { willReadFrequently: true });
         if (!bctx) throw new Error('Cannot allocate backdrop canvas.');
 
+        let lastTelemetryReportMs = Date.now();
         for (let f = 0; f < totalFrames; f++) {
           if (cancelled()) throw new Error('Export cancelled');
           const localSec = f / bakeFps;
@@ -255,24 +263,41 @@ export async function renderTitleOverlaysForExport(
           const res = await bridge.writeTitleOverlayFrame({ sessionId: started.sessionId, rgba, repeat: 1 });
           if (!res.ok) throw new Error(`Failed to encode backdrop "${clip.name}". ${res.error || ''}`);
 
-          if (f > 0 && f % 45 === 0) {
-            const pct = Math.min(4, 2 + Math.round((f / totalFrames) * 2));
-            onStatus(`${statusMsg} (${Math.round((f / totalFrames) * 100)}%)`, pct);
+          const nowReportMs = Date.now();
+          if (f > 0 && (f % 30 === 0 || nowReportMs - lastTelemetryReportMs >= 900)) {
+            lastTelemetryReportMs = nowReportMs;
+            const framePct = Math.round(((f + 1) / totalFrames) * 100);
+            const pct = Math.min(4, 2 + Math.round(((f + 1) / totalFrames) * 2));
+            const liveMsg = `${statusMsg} (${framePct}%)`;
+            onStatus(liveMsg, pct);
+            bridge.reportRenderPrepProgress?.({
+              jobId: cfg.job?.id,
+              stage: 'preparing',
+              percent: pct,
+              elapsedSec: (nowReportMs - prepStartMs) / 1000,
+              totalSec: totalExportSec,
+              engineLabel: 'Music Backdrop',
+              message: liveMsg,
+            });
           }
         }
 
-        const finished = await bridge.endTitleOverlayEncode({ sessionId: started.sessionId });
+        const finished = await bridge.endTitleOverlayEncode({
+          sessionId: started.sessionId,
+          ...(useLoop ? { loopToDurationSec: clipDurSec + 0.15 } : {}),
+        });
         activeSession = undefined;
         if (!finished.ok || !finished.filePath) {
           throw new Error(`Could not finish backdrop "${clip.name}". ${finished.error || ''}`);
         }
+        const wasRemuxedFull = useLoop && /-loop\.mp4$/i.test(finished.filePath);
         backdropMediaPaths[clip.id] = {
           filePath: finished.filePath,
           width: bw,
           height: bh,
           fps: bakeFps,
-          durationMs: Math.round(bakeDurSec * 1000),
-          loop: useLoop,
+          durationMs: Math.round((wasRemuxedFull ? clipDurSec : bakeDurSec) * 1000),
+          loop: wasRemuxedFull ? false : useLoop,
         };
         createdFiles.push(finished.filePath);
       }
@@ -419,6 +444,57 @@ export async function renderTitleOverlaysForExport(
         }
         for (let f = holdEndFrame; f < totalFrames; f++) {
           await renderAndSendFrame(f, 1);
+        }
+      } else if (!isTemplateTitle && !hasContinuousCombo && !hasAnyKeyframes(clip)) {
+        // Coalesce identical consecutive Music Lyric frames between word boundaries into O(1) hold-repeats (~25x faster!)
+        const rawWords =
+          Array.isArray(st.words) && st.words.length > 0
+            ? st.words
+            : st.text
+                .split(/\s+/)
+                .filter(Boolean)
+                .map((word, idx, arr) => ({
+                  word,
+                  startMs: clip.timelineStartMs + (idx / Math.max(1, arr.length)) * clip.durationMs,
+                  endMs: clip.timelineStartMs + ((idx + 1) / Math.max(1, arr.length)) * clip.durationMs,
+                }));
+        const fadeInEndMs = Math.max(clip.fadeInMs || 0, hasExtraIn ? clip.animation?.inDurMs ?? 450 : 0);
+        const fadeOutStartMs = Math.max(
+          0,
+          clip.durationMs - Math.max(clip.fadeOutMs || 0, hasExtraOut ? clip.animation?.outDurMs ?? 450 : 0)
+        );
+        const isWordReveal = st.preset === 'word_reveal';
+
+        const stateKeyForFrame = (frameIdx: number): string => {
+          const localMs = (frameIdx / fps) * 1000;
+          if (localMs < fadeInEndMs + 20 || localMs > fadeOutStartMs - 20) {
+            return `dyn:${frameIdx}`;
+          }
+          const absMs = clip.timelineStartMs + localMs;
+          let key = '';
+          for (let wi = 0; wi < rawWords.length; wi++) {
+            const w = rawWords[wi];
+            if (isWordReveal && absMs >= w.startMs && absMs < w.startMs + 145) {
+              return `dyn:${frameIdx}`;
+            }
+            if (absMs >= w.startMs && absMs < w.endMs) key += 'A';
+            else if (absMs >= w.startMs) key += 'S';
+            else key += 'U';
+          }
+          return key;
+        };
+
+        let f = 0;
+        while (f < totalFrames) {
+          const k0 = stateKeyForFrame(f);
+          let run = 1;
+          if (!k0.startsWith('dyn:')) {
+            while (f + run < totalFrames && stateKeyForFrame(f + run) === k0) {
+              run++;
+            }
+          }
+          await renderAndSendFrame(f, run);
+          f += run;
         }
       } else {
         for (let f = 0; f < totalFrames; f++) {

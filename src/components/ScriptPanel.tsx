@@ -613,7 +613,7 @@ export const ScriptPanel: React.FC<{ width: number }> = ({ width }) => {
               <span className="uppercase tracking-wider font-semibold text-[#636976]">1-Click Music Backdrop</span>
               <span className="text-[9px] text-[#636976]">Hover to preview</span>
             </div>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-4 gap-1 max-h-[126px] overflow-y-auto sidebar-scroll pr-0.5">
               {MUSIC_THEMES.map((theme) => {
                 const isActive = clips.some((c) => c.kind === 'backdrop' && c.backdrop?.themeId === theme.id);
                 return (

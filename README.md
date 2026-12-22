@@ -47,16 +47,16 @@ Edit and export on your PC, even offline. Use ShutDaCut for personal projects, m
 
 ## 🚀 Quick start
 
-1. [Download ShutDaCut v0.8.26 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.26/ShutDaCut.Setup.0.8.26.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
+1. [Download ShutDaCut v0.8.37 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.37/ShutDaCut.Setup.0.8.37.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
 2. Install the editor and open **Sample Kit** to try a ready-made timeline, or drag your clips into the **Media Pool**.
 3. Press `Space` to play, `C` to split a clip and `Ctrl+E` to export an MP4 or audio master (MP3, WAV, FLAC, Opus, M4A).
 
 <details>
-<summary>Verify the unsigned v0.8.26 installer</summary>
+<summary>Verify the unsigned v0.8.37 installer</summary>
 
-In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.8.26.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
+In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.8.37.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
 
-`f406bdff6c4801742e07b860198567fa4cd90af85ae0bf143fc0f57b3481577a`
+`fc0ae028cf685d34fcfc351051406fbd58a36599323da770681a5491e4d79f30`
 
 </details>
 
@@ -134,7 +134,7 @@ Open **Appearance** in the editor or Project Hub. Hover to preview a theme and c
 
 ## 🔌 ShutDaCut MCP Server (AI Agent Editing)
 
-Connect an assistant such as Claude Desktop or Cursor through the **Model Context Protocol (MCP)**. ShutDaCut provides 50 tools for working with your open project.
+Connect an assistant such as Claude Desktop or Cursor through the **Model Context Protocol (MCP)**. ShutDaCut provides 52 tools for working with your open project.
 
 1. Open **MCP** in ShutDaCut. Choose **Zero-Node (Built-in)** for the installed app or **Node.js** for a development build.
 2. Click **Copy JSON** and add the configuration to your assistant’s MCP settings.
@@ -145,17 +145,17 @@ Connect an assistant such as Claude Desktop or Cursor through the **Model Contex
 Open **MCP** to review, apply or discard the plan. One undo reverses the batch. **Preview is optional.** A connected assistant can also edit directly and access project data and frames. Check your provider’s permissions, privacy policy and fees.
 
 <details>
-<summary>All 50 MCP tools</summary>
+<summary>All 52 MCP tools</summary>
 
 | Task | Tools |
 | --- | --- |
 | Projects | `get_studio_status`, `list_projects`, `create_project`, `open_project`, `save_project`, `rename_project`, `clear_timeline`, `undo`, `redo` |
-| Timeline & Batch | `get_timeline_state`, `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `batch_add_clips`, `edit_clip`, `split_clip`, `delete_clips`, `smart_reframe` |
+| Timeline & Batch | `get_timeline_state`, `import_media`, `load_sample_kit`, `add_clip_to_timeline`, `batch_add_clips`, `edit_clip`, `split_clip`, `delete_clips`, `ripple_delete_range`, `smart_reframe` |
 | Tracks & Layout | `add_track`, `update_track`, `remove_track`, `reorder_tracks`, `set_grid_layout` |
 | Audio & Captions | `remove_silence`, `transcribe_and_caption`, `detect_beats`, `analyze_audio`, `apply_audio_crossfade`, `set_master_audio` |
 | Color, LUTs & FX | `apply_color_and_fx`, `batch_apply_color_and_fx`, `list_luts`, `create_custom_lut`, `apply_transition`, `batch_apply_transition`, `set_keyframes`, `clear_keyframes` |
 | Titles, Fonts & Markers | `list_title_templates`, `list_fonts`, `add_title`, `add_marker`, `delete_markers`, `clear_markers`, `set_appearance` |
-| Inspection & Export | `inspect_media_frames`, `capture_monitor_frame`, `preview_timeline_edits`, `batch_edit_timeline`, `export_video`, `get_render_history` |
+| Inspection & Export | `audit_timeline_health`, `inspect_media_frames`, `capture_monitor_frame`, `preview_timeline_edits`, `batch_edit_timeline`, `export_video`, `get_render_history` |
 
 To apply an approved plan, pass only its `previewId` to `batch_edit_timeline`. Only the latest preview is valid. Changes to clips, tracks or assets invalidate it.
 

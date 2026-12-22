@@ -229,6 +229,7 @@ struct ClipSpec {
     double srcFpsHint = 0.0;
     std::string codecHint;
     bool forceFfmpegPipe = false;
+    bool smoothSlowMo = false;
     double tlStartMs = 0.0;
     double durMs = 0.0;
     double srcStartMs = 0.0;
@@ -348,6 +349,7 @@ struct GradeSpec {
     float tiltShift = 0.0f;
     float oldFilm = 0.0f;
     float lightLeak = 0.0f;
+    int afterClipCount = -1; // -1 => after all clips (legacy); >=0 => apply after first N clips in Z-order
 };
 
 struct CaptionWordSpec {
@@ -485,6 +487,7 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 c.srcFpsHint = std::stod(p[4]);
                 c.codecHint = p[5];
                 c.forceFfmpegPipe = (std::stoi(p[6]) != 0);
+                if (p.size() >= 8) c.smoothSlowMo = (std::stoi(p[7]) != 0);
             }
         } else if (p[0] == "CLIP_XFORM" && p.size() >= 12) {
             int idx = std::stoi(p[1]);
@@ -636,6 +639,9 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 g.oldFilm = std::stof(p[30]);
                 g.lightLeak = std::stof(p[31]);
             }
+            if (p.size() >= 33 && !p[32].empty()) {
+                g.afterClipCount = std::stoi(p[32]);
+            }
             job.grades.push_back(g);
         } else if (p[0] == "TEXT" && p.size() >= 11) {
             TextSpec t;
@@ -741,12 +747,14 @@ VSOut mainVS(uint vid : SV_VertexID) {
 // Full Color + 3-Way Color Wheels + Per-Clip 3D LUT + Gradient Overlays +
 // Creative FX (Sharpen/RGBSplit/DreamGlow/VHS/FilmGrain/CinemaBars) + True Blend Modes!
 static const char* HLSL_LAYER_PS_A = R"(
-Texture2D<float>  texY     : register(t0);
-Texture2D<float2> texUV    : register(t1);
-Texture2D<float4> texRgba  : register(t2);
-Texture3D<float4> lutTex   : register(t3);
-Texture2D<float4> dstBgTex : register(t4);
-SamplerState      linSmp   : register(s0);
+Texture2D<float>  texY      : register(t0);
+Texture2D<float2> texUV     : register(t1);
+Texture2D<float4> texRgba   : register(t2);
+Texture3D<float4> lutTex    : register(t3);
+Texture2D<float4> dstBgTex  : register(t4);
+Texture2D<float>  prevTexY  : register(t5);
+Texture2D<float2> prevTexUV : register(t6);
+SamplerState      linSmp    : register(s0);
 
 cbuffer LayerCB : register(b0) {
     float4 transform0; // x=scaleX, y=scaleY, z=offsetX, w=offsetY
@@ -770,6 +778,7 @@ cbuffer LayerCB : register(b0) {
     float4 mask2;      // x=invert(1/0), y=animBlur, z=burnAlpha, w=glitchAmt
     float4 fxParams3;  // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
     float4 borderParams; // xyz=borderRGB, w=borderWidthPx
+    float4 slowMoParams; // x=prevFrameWeight (0..1 GPU temporal frame blend)
 };
 
 struct VSOut {
@@ -777,13 +786,7 @@ struct VSOut {
     float2 uv  : TEXCOORD0;
 };
 
-float4 sampleSourceRaw(float2 suv) {
-    float2 sampleUv = saturate(suv) * params1.zw;
-    if (params2.x > 0.5) {
-        return texRgba.Sample(linSmp, sampleUv);
-    }
-    float yVal = texY.Sample(linSmp, sampleUv);
-    float2 uvVal = texUV.Sample(linSmp, sampleUv);
+float3 decodeNv12(float yVal, float2 uvVal) {
     float Y = (yVal - (16.0 / 255.0)) * (255.0 / 219.0);
     float Cb = (uvVal.x - (128.0 / 255.0)) * (255.0 / 224.0);
     float Cr = (uvVal.y - (128.0 / 255.0)) * (255.0 / 224.0);
@@ -791,7 +794,20 @@ float4 sampleSourceRaw(float2 suv) {
     rgb.r = Y + 1.5748 * Cr;
     rgb.g = Y - 0.187324 * Cb - 0.468124 * Cr;
     rgb.b = Y + 1.8556 * Cb;
-    return float4(saturate(rgb), 1.0);
+    return saturate(rgb);
+}
+
+float4 sampleSourceRaw(float2 suv) {
+    float2 sampleUv = saturate(suv) * params1.zw;
+    if (params2.x > 0.5) {
+        return texRgba.Sample(linSmp, sampleUv);
+    }
+    float3 rgb = decodeNv12(texY.Sample(linSmp, sampleUv), texUV.Sample(linSmp, sampleUv));
+    if (slowMoParams.x > 0.005) {
+        float3 prevRgb = decodeNv12(prevTexY.Sample(linSmp, sampleUv), prevTexUV.Sample(linSmp, sampleUv));
+        rgb = lerp(rgb, prevRgb, saturate(slowMoParams.x));
+    }
+    return float4(rgb, 1.0);
 }
 
 float hash12(float2 p) {
@@ -1406,6 +1422,7 @@ struct LayerCB {
     float mask2[4];
     float fxParams3[4];
     float borderParams[4];
+    float slowMoParams[4];
 };
 
 struct GradeCB {
@@ -1428,11 +1445,16 @@ public:
     ComPtr<ID3D11Texture2D> gpuNv12;
     ComPtr<ID3D11ShaderResourceView> srvY;
     ComPtr<ID3D11ShaderResourceView> srvUV;
+    ComPtr<ID3D11Texture2D> prevGpuNv12;
+    ComPtr<ID3D11ShaderResourceView> prevSrvY;
+    ComPtr<ID3D11ShaderResourceView> prevSrvUV;
     ComPtr<ID3D11Texture2D> gpuRgba;
     ComPtr<ID3D11ShaderResourceView> srvRgba;
     UINT srcW = 0, srcH = 0;
     UINT texW = 0, texH = 0;
     LONGLONG lastPts100ns = -1;
+    LONGLONG prevPts100ns = -1;
+    float smoothPrevWeight = 0.0f;
     bool eof = false;
     bool opened = false;
 
@@ -1690,19 +1712,29 @@ public:
         srvY.Reset();
         srvUV.Reset();
         gpuNv12.Reset();
+        prevSrvY.Reset();
+        prevSrvUV.Reset();
+        prevGpuNv12.Reset();
         srvRgba.Reset();
         gpuRgba.Reset();
         reader.Reset();
         opened = false;
         eof = false;
         lastPts100ns = -1;
+        prevPts100ns = -1;
+        smoothPrevWeight = 0.0f;
     }
 
     bool ensureNv12CopyTarget(ID3D11Device* dev, UINT w, UINT h) {
-        if (gpuNv12 && texW == w && texH == h) return true;
+        if (gpuNv12 && texW == w && texH == h && (!spec.smoothSlowMo || prevGpuNv12)) return true;
         srvY.Reset();
         srvUV.Reset();
         gpuNv12.Reset();
+        prevSrvY.Reset();
+        prevSrvUV.Reset();
+        prevGpuNv12.Reset();
+        prevPts100ns = -1;
+        smoothPrevWeight = 0.0f;
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = w;
         td.Height = h;
@@ -1726,12 +1758,19 @@ public:
         uvDesc.Texture2D.MipLevels = 1;
         if (FAILED(dev->CreateShaderResourceView(gpuNv12.Get(), &uvDesc, &srvUV))) return false;
 
+        if (spec.smoothSlowMo) {
+            if (FAILED(dev->CreateTexture2D(&td, nullptr, &prevGpuNv12))) return false;
+            if (FAILED(dev->CreateShaderResourceView(prevGpuNv12.Get(), &yDesc, &prevSrvY))) return false;
+            if (FAILED(dev->CreateShaderResourceView(prevGpuNv12.Get(), &uvDesc, &prevSrvUV))) return false;
+        }
+
         texW = w;
         texH = h;
         return true;
     }
 
     bool advanceTo(ID3D11Device* dev, ID3D11DeviceContext* ctx, double targetSrcMs) {
+        smoothPrevWeight = 0.0f;
         if (isRgbaStream) {
             if (!opened || !gpuRgba || !srvRgba) return false;
             int targetIdx = spec.isImage
@@ -1754,7 +1793,8 @@ public:
         if (spec.isImage) return srvRgba != nullptr;
         if (!opened || !reader) return false;
         LONGLONG target100ns = (LONGLONG)(targetSrcMs * 10000.0);
-        while (!eof && (lastPts100ns < 0 || lastPts100ns + 80000 < target100ns)) {
+        const bool blendSlow = spec.smoothSlowMo && (spec.speed < 0.98 || spec.speedCurve != "none");
+        while (!eof && (lastPts100ns < 0 || (blendSlow ? (lastPts100ns < target100ns) : (lastPts100ns + 80000 < target100ns)))) {
             DWORD flags = 0;
             LONGLONG pts = 0;
             ComPtr<IMFSample> sample;
@@ -1783,6 +1823,10 @@ public:
                     D3D11_TEXTURE2D_DESC d = {};
                     decTex->GetDesc(&d);
                     if (ensureNv12CopyTarget(dev, d.Width, d.Height)) {
+                        if (blendSlow && lastPts100ns >= 0 && prevGpuNv12) {
+                            ctx->CopyResource(prevGpuNv12.Get(), gpuNv12.Get());
+                            prevPts100ns = lastPts100ns;
+                        }
                         ctx->CopySubresourceRegion(gpuNv12.Get(), 0, 0, 0, 0, decTex.Get(), subIdx, nullptr);
                         lastPts100ns = pts;
                     }
@@ -1792,11 +1836,22 @@ public:
                 DWORD maxLen = 0, curLen = 0;
                 if (SUCCEEDED(buf->Lock(&ptr, &maxLen, &curLen)) && ptr) {
                     if (ensureNv12CopyTarget(dev, srcW, srcH)) {
+                        if (blendSlow && lastPts100ns >= 0 && prevGpuNv12) {
+                            ctx->CopyResource(prevGpuNv12.Get(), gpuNv12.Get());
+                            prevPts100ns = lastPts100ns;
+                        }
                         ctx->UpdateSubresource(gpuNv12.Get(), 0, nullptr, ptr, srcW, 0);
                         lastPts100ns = pts;
                     }
                     buf->Unlock();
                 }
+            }
+        }
+        if (blendSlow && prevGpuNv12 && prevPts100ns >= 0 && lastPts100ns > prevPts100ns && target100ns >= prevPts100ns && target100ns <= lastPts100ns) {
+            double span = (double)(lastPts100ns - prevPts100ns);
+            if (span > 1000.0 && span < 5000000.0) {
+                double fracCurr = std::clamp((double)(target100ns - prevPts100ns) / span, 0.0, 1.0);
+                smoothPrevWeight = (float)(1.0 - fracCurr);
             }
         }
         return gpuNv12 != nullptr;
@@ -2926,7 +2981,83 @@ static int runRender(const RenderJob& job) {
         ctx->PSSetShader(layerPs.Get(), nullptr, 0);
         ctx->PSSetSamplers(0, 1, linSmp.GetAddressOf());
 
+        auto runGradesList = [&](const std::vector<const GradeSpec*>& list, bool copyBackToCanvas) {
+            if (list.empty()) return;
+            ID3D11RenderTargetView* nullTmp = nullptr;
+            ctx->OMSetRenderTargets(1, &nullTmp, nullptr);
+            ctx->OMSetBlendState(nullptr, blendFactor, 0xFFFFFFFF);
+            ctx->PSSetShader(gradePs.Get(), nullptr, 0);
+            for (size_t gi = 0; gi < list.size(); ++gi) {
+                const auto& g = *list[gi];
+                bool isLast = (gi + 1 == list.size());
+                ID3D11RenderTargetView* dstRtv = gradedRtv.Get();
+                ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
+                CachedLut* gLut = (!g.lutPath.empty() && lutCache.count(g.lutPath)) ? &lutCache[g.lutPath] : nullptr;
+
+                D3D11_MAPPED_SUBRESOURCE mapped = {};
+                if (SUCCEEDED(ctx->Map(gradeCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+                    GradeCB* cb = (GradeCB*)mapped.pData;
+                    cb->lutParams[0] = (gLut && gLut->size > 0) ? 1.0f : 0.0f;
+                    cb->lutParams[1] = gLut ? (float)gLut->size : 0.0f;
+                    cb->lutParams[2] = g.lutIntensity;
+                    cb->lutParams[3] = std::min(1.56f, 0.3f + g.vignette * 0.9f);
+                    cb->colorParams[0] = g.brightness;
+                    cb->colorParams[1] = g.contrast;
+                    cb->colorParams[2] = g.saturation;
+                    cb->colorParams[3] = (g.vignette > 0.02f) ? 1.0f : 0.0f;
+                    cb->wbParams[0] = g.temp;
+                    cb->wbParams[1] = g.tint;
+                    cb->wbParams[2] = g.sharpen;
+                    cb->wbParams[3] = g.cinemaBars;
+                    cb->liftVec[0] = g.liftR; cb->liftVec[1] = g.liftG; cb->liftVec[2] = g.liftB;
+                    cb->liftVec[3] = (float)g.gradientType;
+                    cb->gammaVec[0] = g.gammaR; cb->gammaVec[1] = g.gammaG; cb->gammaVec[2] = g.gammaB;
+                    cb->gammaVec[3] = g.gradientOpacity;
+                    cb->gainVec[0] = g.gainR; cb->gainVec[1] = g.gainG; cb->gainVec[2] = g.gainB;
+                    cb->gainVec[3] = tSec;
+                    cb->fxParams[0] = g.filmGrain;
+                    cb->fxParams[1] = g.dreamGlow;
+                    cb->fxParams[2] = g.rgbSplit;
+                    cb->fxParams[3] = g.vhsRetro;
+                    cb->texInfo[0] = 1.0f / (float)job.width;
+                    cb->texInfo[1] = 1.0f / (float)job.height;
+                    cb->texInfo[2] = outAspect;
+                    cb->texInfo[3] = 0.0f;
+                    cb->fxParams3[0] = g.mosaic;
+                    cb->fxParams3[1] = g.tiltShift;
+                    cb->fxParams3[2] = g.oldFilm;
+                    cb->fxParams3[3] = g.lightLeak;
+                    ctx->Unmap(gradeCb.Get(), 0);
+                }
+                ID3D11ShaderResourceView* gSrvs[2] = { canvasSrv.Get(), gLut ? gLut->srv.Get() : nullptr };
+                ctx->PSSetConstantBuffers(0, 1, gradeCb.GetAddressOf());
+                ctx->PSSetShaderResources(0, 2, gSrvs);
+                ctx->Draw(3, 0);
+                ID3D11ShaderResourceView* nullSrvs[2] = { nullptr, nullptr };
+                ctx->PSSetShaderResources(0, 2, nullSrvs);
+                if (!isLast || copyBackToCanvas) {
+                    ID3D11RenderTargetView* nr = nullptr;
+                    ctx->OMSetRenderTargets(1, &nr, nullptr);
+                    ctx->CopyResource(canvasTex.Get(), gradedTex.Get());
+                }
+            }
+            if (copyBackToCanvas) {
+                ctx->OMSetRenderTargets(1, canvasRtv.GetAddressOf(), nullptr);
+                ctx->PSSetShader(layerPs.Get(), nullptr, 0);
+            }
+        };
+
         for (size_t ci = 0; ci < decoders.size(); ++ci) {
+            // Apply any Adjustment Layers positioned strictly below clip `ci` in Z-order!
+            if (!job.grades.empty()) {
+                std::vector<const GradeSpec*> midGrades;
+                for (const auto& g : job.grades) {
+                    if (g.enabled && g.afterClipCount == (int)ci && tMs >= g.tlStartMs && tMs < g.tlEndMs) {
+                        midGrades.push_back(&g);
+                    }
+                }
+                if (!midGrades.empty()) runGradesList(midGrades, true);
+            }
             auto& dec = decoders[ci];
             const auto& c = dec.spec;
             double cStart = c.tlStartMs;
@@ -3188,21 +3319,27 @@ static int runRender(const RenderJob& job) {
                     cb->borderParams[1] = c.borderG;
                     cb->borderParams[2] = c.borderB;
                     cb->borderParams[3] = (c.borderWidthPx > 0.3f) ? std::max(1.0f, (c.borderWidthPx / 1080.0f) * (float)job.width) : 0.0f;
+                    cb->slowMoParams[0] = (dec.prevSrvY && dec.prevSrvUV) ? dec.smoothPrevWeight : 0.0f;
+                    cb->slowMoParams[1] = 0.0f;
+                    cb->slowMoParams[2] = 0.0f;
+                    cb->slowMoParams[3] = 0.0f;
                     ctx->Unmap(layerCb.Get(), 0);
                 }
 
-                ID3D11ShaderResourceView* srvs[5] = {
+                ID3D11ShaderResourceView* srvs[7] = {
                     dec.srvY.Get(),
                     dec.srvUV.Get(),
                     dec.srvRgba.Get(),
                     clipLut ? clipLut->srv.Get() : nullptr,
-                    (effectiveBlendMode > 0 && snapSrv) ? snapSrv.Get() : nullptr
+                    (effectiveBlendMode > 0 && snapSrv) ? snapSrv.Get() : nullptr,
+                    (dec.smoothPrevWeight > 0.005f) ? dec.prevSrvY.Get() : nullptr,
+                    (dec.smoothPrevWeight > 0.005f) ? dec.prevSrvUV.Get() : nullptr
                 };
                 ctx->PSSetConstantBuffers(0, 1, layerCb.GetAddressOf());
-                ctx->PSSetShaderResources(0, 5, srvs);
+                ctx->PSSetShaderResources(0, 7, srvs);
                 ctx->Draw(3, 0);
-                ID3D11ShaderResourceView* nullSrvs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
-                ctx->PSSetShaderResources(0, 5, nullSrvs);
+                ID3D11ShaderResourceView* nullSrvs[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+                ctx->PSSetShaderResources(0, 7, nullSrvs);
             };
 
             // Optional GPU Blur-BG fill behind contained/scaled clip (ideal for 16:9 inside 9:16 Reels!)
@@ -3212,11 +3349,12 @@ static int runRender(const RenderJob& job) {
             drawLayerPass(0.0f, c.blendMode);
         }
 
-        // Pass 2: Global Adjustment Layers (0, 1, or N stacked grades via GPU ping-pong -> final result in gradedTex!)
+        // Pass 2: Top-level Adjustment Layers (grades positioned above all video/image clips -> final result in gradedTex!)
         ctx->OMSetBlendState(nullptr, blendFactor, 0xFFFFFFFF);
         std::vector<const GradeSpec*> activeGrades;
         for (const auto& g : job.grades) {
-            if (g.enabled && tMs >= g.tlStartMs && tMs < g.tlEndMs) activeGrades.push_back(&g);
+            bool isTopGrade = (g.afterClipCount < 0 || g.afterClipCount >= (int)decoders.size());
+            if (g.enabled && isTopGrade && tMs >= g.tlStartMs && tMs < g.tlEndMs) activeGrades.push_back(&g);
         }
 
         bool usedGradedTex = true;
@@ -3227,62 +3365,7 @@ static int runRender(const RenderJob& job) {
                 usedGradedTex = false;
             }
         } else {
-            ctx->PSSetShader(gradePs.Get(), nullptr, 0);
-            for (size_t gi = 0; gi < activeGrades.size(); ++gi) {
-                const auto& g = *activeGrades[gi];
-                bool isLast = (gi + 1 == activeGrades.size());
-                // Read from canvasSrv -> write to gradedRtv; if more grades remain, copy gradedTex back to canvasTex
-                ID3D11RenderTargetView* dstRtv = gradedRtv.Get();
-                ctx->OMSetRenderTargets(1, &dstRtv, nullptr);
-                CachedLut* gLut = (!g.lutPath.empty() && lutCache.count(g.lutPath)) ? &lutCache[g.lutPath] : nullptr;
-
-                D3D11_MAPPED_SUBRESOURCE mapped = {};
-                if (SUCCEEDED(ctx->Map(gradeCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-                    GradeCB* cb = (GradeCB*)mapped.pData;
-                    cb->lutParams[0] = (gLut && gLut->size > 0) ? 1.0f : 0.0f;
-                    cb->lutParams[1] = gLut ? (float)gLut->size : 0.0f;
-                    cb->lutParams[2] = g.lutIntensity;
-                    cb->lutParams[3] = std::min(1.56f, 0.3f + g.vignette * 0.9f);
-                    cb->colorParams[0] = g.brightness;
-                    cb->colorParams[1] = g.contrast;
-                    cb->colorParams[2] = g.saturation;
-                    cb->colorParams[3] = (g.vignette > 0.02f) ? 1.0f : 0.0f;
-                    cb->wbParams[0] = g.temp;
-                    cb->wbParams[1] = g.tint;
-                    cb->wbParams[2] = g.sharpen;
-                    cb->wbParams[3] = g.cinemaBars;
-                    cb->liftVec[0] = g.liftR; cb->liftVec[1] = g.liftG; cb->liftVec[2] = g.liftB;
-                    cb->liftVec[3] = (float)g.gradientType;
-                    cb->gammaVec[0] = g.gammaR; cb->gammaVec[1] = g.gammaG; cb->gammaVec[2] = g.gammaB;
-                    cb->gammaVec[3] = g.gradientOpacity;
-                    cb->gainVec[0] = g.gainR; cb->gainVec[1] = g.gainG; cb->gainVec[2] = g.gainB;
-                    cb->gainVec[3] = tSec;
-                    cb->fxParams[0] = g.filmGrain;
-                    cb->fxParams[1] = g.dreamGlow;
-                    cb->fxParams[2] = g.rgbSplit;
-                    cb->fxParams[3] = g.vhsRetro;
-                    cb->texInfo[0] = 1.0f / (float)job.width;
-                    cb->texInfo[1] = 1.0f / (float)job.height;
-                    cb->texInfo[2] = outAspect;
-                    cb->texInfo[3] = 0.0f;
-                    cb->fxParams3[0] = g.mosaic;
-                    cb->fxParams3[1] = g.tiltShift;
-                    cb->fxParams3[2] = g.oldFilm;
-                    cb->fxParams3[3] = g.lightLeak;
-                    ctx->Unmap(gradeCb.Get(), 0);
-                }
-                ID3D11ShaderResourceView* gSrvs[2] = { canvasSrv.Get(), gLut ? gLut->srv.Get() : nullptr };
-                ctx->PSSetConstantBuffers(0, 1, gradeCb.GetAddressOf());
-                ctx->PSSetShaderResources(0, 2, gSrvs);
-                ctx->Draw(3, 0);
-                ID3D11ShaderResourceView* nullSrvs[2] = { nullptr, nullptr };
-                ctx->PSSetShaderResources(0, 2, nullSrvs);
-                if (!isLast) {
-                    ID3D11RenderTargetView* nr = nullptr;
-                    ctx->OMSetRenderTargets(1, &nr, nullptr);
-                    ctx->CopyResource(canvasTex.Get(), gradedTex.Get());
-                }
-            }
+            runGradesList(activeGrades, false);
         }
         ID3D11RenderTargetView* nullRtv = nullptr;
         ctx->OMSetRenderTargets(1, &nullRtv, nullptr);

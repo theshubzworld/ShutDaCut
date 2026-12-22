@@ -852,7 +852,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         onChange={(dimForLyrics) => updateSelectedBackdrop({ dimForLyrics }, false)}
                       />
 
-                      {bg.themeId === 'spotify_vinyl' && (
+                      {(bg.themeId === 'spotify_vinyl' || bg.themeId === 'cassette_deck') && (
                         <div className="pt-1 border-t border-[var(--hairline)] space-y-1.5">
                           <div className="grid grid-cols-[74px_minmax(0,1fr)] items-center gap-2 min-w-0">
                             <span className="text-[11px] text-[#9AA0AC] truncate">Cover Art</span>
@@ -871,16 +871,18 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               ))}
                             </select>
                           </div>
-                          <label className="flex items-center justify-between cursor-pointer">
-                            <span className="text-[11px] text-[#9AA0AC]">Spinning Vinyl Disc</span>
-                            <button
-                              type="button"
-                              onClick={() => updateSelectedBackdrop({ vinylSpin: !(bg.vinylSpin !== false) }, true)}
-                              className={`pro-switch ${bg.vinylSpin !== false ? 'is-on' : ''}`}
-                            >
-                              <span className="pro-switch-thumb" />
-                            </button>
-                          </label>
+                          {bg.themeId === 'spotify_vinyl' && (
+                            <label className="flex items-center justify-between cursor-pointer">
+                              <span className="text-[11px] text-[#9AA0AC]">Spinning Vinyl Disc</span>
+                              <button
+                                type="button"
+                                onClick={() => updateSelectedBackdrop({ vinylSpin: !(bg.vinylSpin !== false) }, true)}
+                                className={`pro-switch ${bg.vinylSpin !== false ? 'is-on' : ''}`}
+                              >
+                                <span className="pro-switch-thumb" />
+                              </button>
+                            </label>
+                          )}
                         </div>
                       )}
                     </Accordion>

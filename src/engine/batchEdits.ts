@@ -3,6 +3,7 @@ import {
   type BlendModeId,
   type ClipAnimation,
   type ClipAudioFx,
+  type ReviewFlagType,
   type SpeedCurveId,
   type TimelineClip,
 } from '../../shared/types';
@@ -33,7 +34,7 @@ type Mode = 'overwrite' | 'shift' | 'ripple';
 const end = (c: TimelineClip) => c.timelineStartMs + c.durationMs;
 const duration = (clips: TimelineClip[]) => clips.reduce((last, c) => Math.max(last, end(c)), 0);
 
-function patchClip(c: TimelineClip, op: Args) {
+function patchClip(c: TimelineClip, op: Args, assetsById: Map<string, State['assets'][number]>) {
   const next = { ...c };
   const number = (key: string, min: number, max = Number.MAX_SAFE_INTEGER) => {
     const value = op[key];
@@ -41,6 +42,23 @@ function patchClip(c: TimelineClip, op: Args) {
       throw new Error(`Invalid ${key} for ${c.name}`);
     return value;
   };
+  if (typeof op.assetId === 'string' && op.assetId.trim()) {
+    if (c.kind === 'text' || c.kind === 'adjustment' || c.kind === 'backdrop') {
+      throw new Error(`Cannot swap media asset on a ${c.kind} clip (${c.name})`);
+    }
+    const nextAsset = assetsById.get(op.assetId);
+    if (!nextAsset) throw new Error(`Asset not found for ${c.name}: ${op.assetId}`);
+    if ((c.kind === 'audio') !== (nextAsset.kind === 'audio')) {
+      throw new Error(`Incompatible asset kind "${nextAsset.kind}" for ${c.kind} clip ${c.name}`);
+    }
+    next.assetId = nextAsset.id;
+    next.kind = nextAsset.kind;
+    next.sourceDurationMs = nextAsset.durationMs;
+    if (op.sourceInMs === undefined && nextAsset.kind !== 'image') {
+      const maxStart = Math.max(0, nextAsset.durationMs - 50);
+      if (next.sourceStartMs > maxStart) next.sourceStartMs = 0;
+    }
+  }
   if (typeof op.trackId === 'string') next.trackId = op.trackId;
   if (op.startMs !== undefined) next.timelineStartMs = Math.round(number('startMs', 0));
   if (op.speed !== undefined) next.speed = number('speed', 0.25, 8);
@@ -53,6 +71,17 @@ function patchClip(c: TimelineClip, op: Args) {
   if (op.volume !== undefined) next.volume = number('volume', 0, 2);
   if (typeof op.pitchLock === 'boolean') next.pitchLock = op.pitchLock;
   if (typeof op.disabled === 'boolean') next.disabled = op.disabled;
+  if (op.reviewFlag === null) {
+    next.reviewFlag = undefined;
+    if (op.reviewNote === undefined) next.reviewNote = undefined;
+  } else if (typeof op.reviewFlag === 'string' && ['remove', 'replace', 'ai_edit', 'review', 'keep'].includes(op.reviewFlag)) {
+    next.reviewFlag = op.reviewFlag as ReviewFlagType;
+  }
+  if (op.reviewNote === null) {
+    next.reviewNote = undefined;
+  } else if (typeof op.reviewNote === 'string') {
+    next.reviewNote = op.reviewNote.trim() || undefined;
+  }
   if (typeof op.muted === 'boolean') next.muted = op.muted;
   if (typeof op.voiceEnhance === 'boolean') next.voiceEnhance = op.voiceEnhance;
   if (typeof op.smoothSlowMo === 'boolean') next.smoothSlowMo = op.smoothSlowMo;
@@ -117,7 +146,7 @@ function diff(before: TimelineClip, after: TimelineClip) {
   function change(field: string, from: unknown, to: unknown) {
     if (from !== to) fields.push({ field, before: from, after: to });
   }
-  for (const key of ['trackId', 'timelineStartMs', 'durationMs', 'sourceStartMs', 'speed', 'speedCurve', 'smoothSlowMo', 'pitchLock', 'volume', 'muted', 'disabled', 'voiceEnhance', 'fadeInMs', 'fadeOutMs', 'name'] as const) {
+  for (const key of ['assetId', 'sourceDurationMs', 'trackId', 'timelineStartMs', 'durationMs', 'sourceStartMs', 'speed', 'speedCurve', 'smoothSlowMo', 'pitchLock', 'volume', 'muted', 'disabled', 'reviewFlag', 'reviewNote', 'voiceEnhance', 'fadeInMs', 'fadeOutMs', 'name'] as const) {
     const fallback = key === 'pitchLock' ? true : key === 'speedCurve' ? 'none' : false;
     change(key, before[key] ?? fallback, after[key] ?? fallback);
   }
@@ -140,6 +169,7 @@ function plan(s: State, args: Args, skipLocked: boolean) {
   if (!Array.isArray(args.operations) || !args.operations.length) throw new Error('operations array is required');
   const mode: Mode = args.collisionMode === 'shift' || args.collisionMode === 'ripple' ? args.collisionMode : 'overwrite';
   const tracks = new Map(s.tracks.map(t => [t.id, t]));
+  const assetsById = new Map(s.assets.map(a => [a.id, a]));
   const planned = new Map(s.clips.map(c => [c.id, c]));
   const direct = new Set<string>();
   const skipped: {clipId: string; name: string; reason: string}[] = [];
@@ -157,7 +187,7 @@ function plan(s: State, args: Args, skipLocked: boolean) {
     }
     const kind = clip.kind === 'text' || clip.kind === 'audio' ? clip.kind : 'video';
     if (from !== to && to.type !== kind) throw new Error(`Incompatible track for ${clip.name}`);
-    planned.set(clip.id, patchClip(clip, op));
+    planned.set(clip.id, patchClip(clip, op, assetsById));
     direct.add(clip.id);
   }
 

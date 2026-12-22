@@ -110,7 +110,17 @@ export type MusicBackdropThemeId =
   | 'rainy_night'
   | 'synthwave_grid'
   | 'deep_nebula'
-  | 'silk_waves';
+  | 'silk_waves'
+  | 'cassette_deck'
+  | 'soundwave_bars'
+  | 'firefly_night'
+  | 'prism_tunnel'
+  | 'sakura_drift'
+  | 'stage_beams'
+  | 'pulse_ripples'
+  | 'sacred_embers';
+
+export type MusicThemeCategory = 'visualizer' | 'romantic' | 'lofi' | 'stage' | 'devotional';
 
 export interface ClipBackdropConfig {
   themeId: MusicBackdropThemeId;
@@ -285,6 +295,7 @@ export interface RecentProjectEntry {
   durationMs?: number;
   clipCount?: number;
   thumbnailDataUrl?: string | null;
+  archived?: boolean;
 }
 
 export interface WorkspaceInfo {
@@ -337,6 +348,8 @@ export type ExportAiEnhanceId =
   | 'dlss5_natural'
   | 'dlss5_cinematic';
 
+export type ReviewFlagType = 'remove' | 'replace' | 'ai_edit' | 'review' | 'keep';
+
 export interface MediaAsset {
   id: string;
   name: string;
@@ -358,6 +371,8 @@ export interface MediaAsset {
   thumbnailDataUrl: string | null;
   filmstripDataUrls: string[];
   waveformPeaks: number[];
+  reviewFlag?: ReviewFlagType;
+  reviewNote?: string;
 }
 
 export interface Track {
@@ -527,6 +542,8 @@ export interface TimelineClip {
   volume: number; // 0..2
   muted: boolean;
   disabled?: boolean; // Premiere-style Enable/Disable clip (E)
+  reviewFlag?: ReviewFlagType; // Human -> AI review flag (remove/replace/ai_edit/review/keep)
+  reviewNote?: string; // Optional short note attached to the review flag
   audioDetached?: boolean; // Set when audio was extracted to an audio track
   originalAssetId?: string; // Saved before AI Upscale / Stabilize so user can 1-click Revert
   aiEnhancedTag?: string; // e.g. 'VSR 2×', 'DLSS-FG 60fps', 'DLSS 5', 'Stabilized'
@@ -629,6 +646,7 @@ export interface ProjectPayload {
   inPointMs: number | null;
   outPointMs: number | null;
   masterAudio?: MasterAudioConfig;
+  posterDataUrl?: string | null;
 }
 
 export interface RenderRequest {
@@ -1095,7 +1113,10 @@ export interface ShutDaCutBridge {
     w?: number;
     h?: number;
   }) => Promise<{ ok: boolean; error?: string }>;
-  endTitleOverlayEncode?: (req: { sessionId: string }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+  endTitleOverlayEncode?: (req: {
+    sessionId: string;
+    loopToDurationSec?: number;
+  }) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
   cleanupTitleOverlays?: (filePaths: string[]) => Promise<void>;
   revealInFolder: (filePath: string) => Promise<void>;
   getEffectsPackFolder: () => Promise<string>;
@@ -1123,6 +1144,7 @@ export interface ShutDaCutBridge {
   listProjects: () => Promise<RecentProjectEntry[]>;
   duplicateProjectFile: (filePath: string) => Promise<RecentProjectEntry | null>;
   deleteProjectFile: (filePath: string) => Promise<boolean>;
+  archiveProjectFile: (filePath: string, archived: boolean) => Promise<{ ok: boolean; newPath?: string; error?: string }>;
   getWorkspaceInfo: () => Promise<WorkspaceInfo>;
   chooseWorkspaceFolder: () => Promise<WorkspaceInfo | null>;
   resetWorkspaceFolder: () => Promise<WorkspaceInfo>;

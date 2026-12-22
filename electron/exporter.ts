@@ -1446,6 +1446,7 @@ function mapColorToNative(color: ClipColor): {
     c += 0.18 * k;
   }
 
+  const fadeLift = (color.fadedFilm || 0) * 0.14;
   return {
     brightness: b,
     contrast: Math.max(0.1, c),
@@ -1454,9 +1455,9 @@ function mapColorToNative(color: ClipColor): {
     tint,
     vignette: color.vignette || 0,
     sharpen: color.sharpen || 0,
-    liftR: color.liftR || 0,
-    liftG: color.liftG || 0,
-    liftB: color.liftB || 0,
+    liftR: (color.liftR || 0) + fadeLift,
+    liftG: (color.liftG || 0) + fadeLift,
+    liftB: (color.liftB || 0) + fadeLift,
     gammaR: color.gammaR || 0,
     gammaG: color.gammaG || 0,
     gammaB: color.gammaB || 0,
@@ -1508,7 +1509,7 @@ function isUnsupportedNativeCubeLut(lutPath: string): boolean {
   return unsupported;
 }
 
-function canUseNativeGpuRenderer(
+function getNativeGpuFallbackReason(
   visualClips: TimelineClip[],
   _assTextClips: TimelineClip[],
   _overlayTitleClips: TimelineClip[],
@@ -1516,69 +1517,65 @@ function canUseNativeGpuRenderer(
   rangeStartMs: number,
   rangeEndMs: number,
   useNvenc: boolean
-): boolean {
-  if (!useNvenc) return false;
-  if (!resolveNativeGpuRendererPath()) return false;
+): string | null {
+  if (!useNvenc) return 'Software CPU encoder selected';
+  if (!resolveNativeGpuRendererPath()) return 'Hardware GPU renderer binary not found';
 
   const overlappingVisual = visualClips.filter(
     (c) => c.timelineStartMs < rangeEndMs && c.timelineStartMs + c.durationMs > rangeStartMs
   );
-  if (overlappingVisual.length === 0) return false;
+  if (overlappingVisual.length === 0) return 'No visual clips in range';
 
   for (let i = 0; i < overlappingVisual.length; i++) {
     const clip = overlappingVisual[i];
+    const label = clip.name || clip.id;
     // The native manifest currently encodes only a whole preset, not sub-intervals or custom curves.
-    if ((clip.curveWindow || clip.speedCurve === 'custom') && clip.speedCurve && clip.speedCurve !== 'none') return false;
+    if ((clip.curveWindow || clip.speedCurve === 'custom') && clip.speedCurve && clip.speedCurve !== 'none') {
+      return `Custom speed ramp on "${label}"`;
+    }
     if (clip.kind === 'adjustment') {
-      if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
-      if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) return false;
-      if (clip.color.enabled && (clip.color.fadedFilm || 0) > 0.02) return false;
-      if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) return false;
-      if (clip.transform.opacity < 0.99 || (clip.fadeInMs || 0) > 30 || (clip.fadeOutMs || 0) > 30) return false;
-      if (clip.keyframes?.opacity && clip.keyframes.opacity.length > 0) return false;
-      if (clip.mask && clip.mask.shape !== 'none') return false;
-      if (ffmpegBlendMode(clip.transform.blendMode)) return false;
-      if (hasAdjustmentSpatialTransform(clip)) return false;
-      // Native GPU runs all adjustment layers globally AFTER Pass 1; if any video/image sits ABOVE
-      // this adjustment layer in Z-order (e.g. V3 sticker above V2 Adjustment Layer), use FFmpeg for exact layer isolation!
-      const hasUpperMedia = overlappingVisual
-        .slice(i + 1)
-        .some(
-          (upper) =>
-            upper.kind !== 'adjustment' &&
-            upper.timelineStartMs < clip.timelineStartMs + clip.durationMs &&
-            upper.timelineStartMs + upper.durationMs > clip.timelineStartMs
-        );
-      if (hasUpperMedia) return false;
+      if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return `Temporal denoise/deflicker on "${label}"`;
+      if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) {
+        return `Impact Shake/Whip Blur on "${label}"`;
+      }
+      if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) {
+        return `Custom LUT format on "${label}"`;
+      }
+      if (clip.transform.opacity < 0.99 || (clip.fadeInMs || 0) > 30 || (clip.fadeOutMs || 0) > 30) {
+        return `Adjustment opacity/fade on "${label}"`;
+      }
+      if (clip.keyframes?.opacity && clip.keyframes.opacity.length > 0) return `Adjustment opacity keyframes on "${label}"`;
+      if (clip.mask && clip.mask.shape !== 'none') return `Adjustment mask on "${label}"`;
+      if (ffmpegBlendMode(clip.transform.blendMode)) return `Adjustment blend mode on "${label}"`;
+      if (hasAdjustmentSpatialTransform(clip)) return `Adjustment transform on "${label}"`;
+      // Native GPU now supports exact Z-order Adjustment Layer isolation (mid-stack LUT ping-pong),
+      // so overlays/logos/PiP stacked ABOVE an Adjustment Layer stay 100% on Hardware GPU!
       continue;
     }
 
     const asset = clip.assetId ? assetMap.get(clip.assetId) : null;
-    if (!asset || !asset.filePath || !fs.existsSync(asset.filePath)) return false;
+    if (!asset || !asset.filePath || !fs.existsSync(asset.filePath)) return `Missing media on "${label}"`;
 
     if (clip.kind !== 'image' && clip.kind !== 'video') {
-      return false;
+      return `Unsupported clip type "${clip.kind}"`;
     }
 
     // Seamless looping video stickers/overlays use FFmpeg -stream_loop -1
-    if (clip.loop && clip.kind === 'video') return false;
+    if (clip.loop && clip.kind === 'video') return `Seamless loop video on "${label}"`;
 
-    // Only optical-flow smoothSlowMo, temporal CPU denoise/deflicker, HDR tone-mapping,
-    // and impact/whip FX need FFmpeg's full filtergraph (borderWidth & faceCropBias now run natively on GPU!)
-    if (clip.smoothSlowMo) return false;
-    if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
-    if (asset.isHdr) return false;
-    if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) return false;
-    if (clip.transform.blendMode === 'soft-light') return false;
-    if (clip.chromaKey?.enabled) return false;
-    if (clip.mask && clip.mask.shape === 'linear') return false;
-    if (clip.color.enabled && (clip.color.fadedFilm || 0) > 0.02) return false;
-    if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) return false;
-    // Rounded corners on non-square canvases, standalone transitions, dip_black/dip_white,
-    // and non-easeInOut keyframe curves (linear/bounce/spring/hold/easeIn/easeOut) route to FFmpeg for exact parity.
-    if ((clip.transform.borderRadius || 0) > 0.5) return false;
+    // Only temporal CPU denoise/deflicker, HDR tone-mapping, soft-light blend, and impact/whip FX
+    // need FFmpeg's filtergraph. smoothSlowMo (GPU temporal frame-blend), fadedFilm, borderRadius,
+    // chromaKey, linear masks, mid-stack adjustment layers, and standalone fade/dissolve run natively in HLSL!
+    if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return `Temporal denoise/deflicker on "${label}"`;
+    if (asset.isHdr) return `HDR tone-mapping on "${label}"`;
+    if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) {
+      return `Impact Shake/Whip Blur on "${label}"`;
+    }
+    if (clip.transform.blendMode === 'soft-light') return `Soft-Light blend mode on "${label}"`;
+    if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) {
+      return `Custom LUT format on "${label}"`;
+    }
     if (clip.transitionIn && clip.transitionIn.type !== 'none' && clip.transitionIn.durationMs > 30) {
-      if (clip.transitionIn.type === 'dip_black' || clip.transitionIn.type === 'dip_white') return false;
       const hasAdjPrev = visualClips.some(
         (prev) =>
           prev.id !== clip.id &&
@@ -1586,13 +1583,18 @@ function canUseNativeGpuRenderer(
           prev.kind !== 'adjustment' &&
           Math.abs(prev.timelineStartMs + prev.durationMs - clip.timelineStartMs) <= 80
       );
-      if (!hasAdjPrev) return false;
+      const isAlphaStandalone =
+        clip.transitionIn.type === 'fade' ||
+        clip.transitionIn.type === 'dissolve' ||
+        clip.transitionIn.type === 'film_dissolve' ||
+        clip.transitionIn.type === 'dip_black';
+      if (!hasAdjPrev && !isAlphaStandalone) return `Standalone transition on "${label}"`;
     }
     if (clip.keyframes) {
       const hasNonDefaultEasing = Object.values(clip.keyframes).some(
         (pts) => Array.isArray(pts) && pts.some((pt) => pt.easing && pt.easing !== 'easeInOut')
       );
-      if (hasNonDefaultEasing) return false;
+      if (hasNonDefaultEasing) return `Custom keyframe easing on "${label}"`;
     }
   }
 
@@ -1608,11 +1610,10 @@ function canUseNativeGpuRenderer(
     const hasTextKf = Boolean(
       tc.keyframes && Object.values(tc.keyframes).some((pts) => Array.isArray(pts) && pts.length > 0)
     );
+    // Direct2D TEXTPRO natively supports fadeInMs, fadeOutMs, and bgColor (including rgba/hex alpha pills).
     if (
       Math.abs(tc.transform.rotation || 0) > 0.1 ||
       (tc.transform.opacity ?? 1) < 0.99 ||
-      (tc.fadeInMs || 0) > 30 ||
-      (tc.fadeOutMs || 0) > 30 ||
       hasTextAnim ||
       hasTextKf ||
       (st &&
@@ -1621,14 +1622,35 @@ function canUseNativeGpuRenderer(
           (st.strokeWidth ?? 0) > 0.2 ||
           st.shadowBlur !== undefined ||
           st.shadowOpacity !== undefined ||
-          (st.lineHeight !== undefined && Math.abs(st.lineHeight - 1.28) > 0.05) ||
-          (st.bgColor && st.bgColor !== 'transparent')))
+          (st.lineHeight !== undefined && Math.abs(st.lineHeight - 1.28) > 0.05)))
     ) {
-      return false;
+      return `Styled caption effect on "${tc.name || 'Caption'}"`;
     }
   }
 
-  return true;
+  return null;
+}
+
+function canUseNativeGpuRenderer(
+  visualClips: TimelineClip[],
+  _assTextClips: TimelineClip[],
+  _overlayTitleClips: TimelineClip[],
+  assetMap: Map<string, MediaAsset>,
+  rangeStartMs: number,
+  rangeEndMs: number,
+  useNvenc: boolean
+): boolean {
+  return (
+    getNativeGpuFallbackReason(
+      visualClips,
+      _assTextClips,
+      _overlayTitleClips,
+      assetMap,
+      rangeStartMs,
+      rangeEndMs,
+      useNvenc
+    ) === null
+  );
 }
 
 function resolveProjectBackdropClips(project: ProjectPayload, config: ExportConfig): ProjectPayload {
@@ -1772,18 +1794,16 @@ function writeNativeGpuManifest(
     `FFMPEG|${ffmpegPath}`,
   ];
 
-  const layerClips = visualClips.filter(
-    (c) =>
-      (c.kind === 'video' || c.kind === 'image') &&
-      c.timelineStartMs < rangeEndMs &&
-      c.timelineStartMs + c.durationMs > rangeStartMs
-  );
-  const adjClips = visualClips.filter(
-    (c) =>
-      c.kind === 'adjustment' &&
-      c.timelineStartMs < rangeEndMs &&
-      c.timelineStartMs + c.durationMs > rangeStartMs
-  );
+  const layerClips: TimelineClip[] = [];
+  const adjEntries: Array<{ adj: TimelineClip; afterClipCount: number }> = [];
+  for (const c of visualClips) {
+    if (c.timelineStartMs >= rangeEndMs || c.timelineStartMs + c.durationMs <= rangeStartMs) continue;
+    if (c.kind === 'adjustment') {
+      adjEntries.push({ adj: c, afterClipCount: layerClips.length });
+    } else if ((c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId)) {
+      layerClips.push(c);
+    }
+  }
 
   let clipIdx = 0;
   for (const clip of layerClips) {
@@ -1793,13 +1813,24 @@ function writeNativeGpuManifest(
     const hasPrev = Boolean(findAdjacentPrevClip(clip, visualClips));
     const trType = hasPrev && clip.transitionIn && clip.transitionIn.type !== 'none' ? clip.transitionIn.type : 'none';
     const trDur = trType !== 'none' ? clip.transitionIn!.durationMs : 0;
+    const standaloneFadeInMs =
+      !hasPrev &&
+      clip.transitionIn &&
+      clip.transitionIn.durationMs > 30 &&
+      (clip.transitionIn.type === 'fade' ||
+        clip.transitionIn.type === 'dissolve' ||
+        clip.transitionIn.type === 'film_dissolve' ||
+        clip.transitionIn.type === 'dip_black')
+        ? Math.min(clip.durationMs * 0.85, clip.transitionIn.durationMs)
+        : 0;
+    const effFadeInMs = Math.max(clip.fadeInMs || 0, standaloneFadeInMs);
     const outTailType = outTail ? outTail.type : 'none';
     const outTailMs = outTail ? outTail.durationMs : 0;
     const tr = clip.transform;
     const tagKind = clip.kind === 'image' ? 'IMG' : 'CLIP';
 
     lines.push(
-      `${tagKind}|${asset.filePath}|${clip.timelineStartMs.toFixed(2)}|${clip.durationMs.toFixed(2)}|${clip.sourceStartMs.toFixed(2)}|${(clip.speed || 1).toFixed(4)}|${tr.scale.toFixed(4)}|${tr.x.toFixed(4)}|${tr.y.toFixed(4)}|${tr.rotation.toFixed(3)}|${tr.opacity.toFixed(4)}|${tr.fit || 'cover'}|${(clip.fadeInMs || 0).toFixed(1)}|${(clip.fadeOutMs || 0).toFixed(1)}|${trType}|${trDur.toFixed(1)}|${outTailType}|${outTailMs.toFixed(1)}`
+      `${tagKind}|${asset.filePath}|${clip.timelineStartMs.toFixed(2)}|${clip.durationMs.toFixed(2)}|${clip.sourceStartMs.toFixed(2)}|${(clip.speed || 1).toFixed(4)}|${tr.scale.toFixed(4)}|${tr.x.toFixed(4)}|${tr.y.toFixed(4)}|${tr.rotation.toFixed(3)}|${tr.opacity.toFixed(4)}|${tr.fit || 'cover'}|${effFadeInMs.toFixed(1)}|${(clip.fadeOutMs || 0).toFixed(1)}|${trType}|${trDur.toFixed(1)}|${outTailType}|${outTailMs.toFixed(1)}`
     );
 
     const extLow = path.extname(asset.filePath || '').toLowerCase();
@@ -1815,7 +1846,7 @@ function writeNativeGpuManifest(
     const hintH = Math.max(2, Math.round(asset.height || outH));
     const hintFps = asset.fps && asset.fps > 0.5 && asset.fps <= 240 ? asset.fps : fps;
     lines.push(
-      `CLIP_MEDIA|${clipIdx}|${hintW}|${hintH}|${hintFps.toFixed(4)}|${codecLow}|${forceFfmpegPipe ? 1 : 0}`
+      `CLIP_MEDIA|${clipIdx}|${hintW}|${hintH}|${hintFps.toFixed(4)}|${codecLow}|${forceFfmpegPipe ? 1 : 0}|${clip.smoothSlowMo ? 1 : 0}`
     );
 
     const hasExtraXform =
@@ -1897,8 +1928,8 @@ function writeNativeGpuManifest(
     clipIdx++;
   }
 
-  // All Adjustment Layers (supports multiple ranged adjustment layers with LUT, wheels, gradients & FX!)
-  for (const adj of adjClips) {
+  // All Adjustment Layers (supports exact Z-order mid-stack & top-level ranged grades with LUT, wheels, gradients & FX!)
+  for (const { adj, afterClipCount } of adjEntries) {
     const m = mapColorToNative(adj.color);
     const lutPath = adj.color.enabled && adj.color.lutPath && fs.existsSync(adj.color.lutPath) ? adj.color.lutPath : '';
     const lutIntensity = Math.max(0, Math.min(1, adj.color.intensity ?? 1));
@@ -1906,7 +1937,7 @@ function writeNativeGpuManifest(
     const gStart = adj.timelineStartMs;
     const gEnd = adj.timelineStartMs + adj.durationMs;
     lines.push(
-      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}`
+      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}|${afterClipCount}`
     );
   }
 
@@ -4564,18 +4595,18 @@ export async function runProjectExport(
     }
 
     const nativeExe = resolveNativeGpuRendererPath();
-    const canTryNativeGpu = Boolean(
-      nativeExe &&
-      canUseNativeGpuRenderer(
-        visualClips,
-        assTextClips,
-        overlayTitleClips,
-        assetMap,
-        rangeStartSec * 1000,
-        rangeEndSec * 1000,
-        useNvenc
-      )
-    );
+    const nativeFallbackReason = nativeExe
+      ? getNativeGpuFallbackReason(
+          visualClips,
+          assTextClips,
+          overlayTitleClips,
+          assetMap,
+          rangeStartSec * 1000,
+          rangeEndSec * 1000,
+          useNvenc
+        )
+      : 'Hardware GPU renderer binary not found';
+    const canTryNativeGpu = nativeFallbackReason === null;
 
     onProgress({
       stage: 'preparing',
@@ -4587,7 +4618,7 @@ export async function runProjectExport(
       engineLabel: canTryNativeGpu ? 'Hardware GPU' : useNvenc ? 'FFmpeg GPU' : 'Software CPU',
       message: canTryNativeGpu
         ? 'Preparing Hardware GPU render…'
-        : `Preparing ${useNvenc ? 'FFmpeg GPU' : 'Software CPU'} export (${chunks.length} ${chunks.length === 1 ? 'pass' : 'chunks'})…`,
+        : `Preparing ${useNvenc ? 'FFmpeg GPU' : 'Software CPU'} export (${chunks.length} ${chunks.length === 1 ? 'pass' : 'chunks'}${nativeFallbackReason ? ` · ${nativeFallbackReason}` : ''})…`,
     });
 
     // Step 1: Render seamless single-pass audio mix (super fast, zero chunk-boundary clicks!)

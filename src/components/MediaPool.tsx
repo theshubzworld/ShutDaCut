@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Film,
+  Flag,
   Folder,
   FolderSearch,
   Image as ImageIcon,
@@ -17,7 +19,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { MediaAsset, MediaKind } from '../../shared/types';
+import type { MediaAsset, MediaKind, ReviewFlagType } from '../../shared/types';
 import { importMediaPathsBatched, type BatchImportProgress } from '../engine/batchImport';
 import { useEditorStore } from '../store/editorStore';
 import { EffectsLibrary } from './EffectsLibrary';
@@ -43,11 +45,36 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
     setAutoProxy4k,
     updateAssetPreviewUrl,
     relinkAssetFiles,
+    setAssetReviewFlag,
   } = useEditorStore();
   const [poolTab, setPoolTab] = useState<'media' | 'titles' | 'effects' | 'assets'>('media');
   const [missingPaths, setMissingPaths] = useState<Set<string>>(new Set());
   const [buildingProxies, setBuildingProxies] = useState(false);
   const [relinking, setRelinking] = useState(false);
+  const [assetMenu, setAssetMenu] = useState<{ x: number; y: number; assetId: string } | null>(null);
+  const [assetNoteDraft, setAssetNoteDraft] = useState('');
+
+  const ASSET_FLAGS: ReadonlyArray<{ id: ReviewFlagType; label: string; short: string; badge: string; btn: string }> = [
+    { id: 'remove', label: 'Remove', short: 'REMOVE', badge: 'bg-rose-500 text-white', btn: 'bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border-rose-500/50' },
+    { id: 'replace', label: 'Replace', short: 'REPLACE', badge: 'bg-amber-400 text-[#0C0D0F]', btn: 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 border-amber-500/50' },
+    { id: 'ai_edit', label: 'AI Edit', short: 'AI FIX', badge: 'bg-purple-400 text-[#0C0D0F]', btn: 'bg-purple-500/20 hover:bg-purple-500/35 text-purple-300 border-purple-500/50' },
+    { id: 'review', label: 'Note', short: 'NOTE', badge: 'bg-yellow-300 text-[#0C0D0F]', btn: 'bg-yellow-500/20 hover:bg-yellow-500/35 text-yellow-200 border-yellow-400/50' },
+    { id: 'keep', label: 'Keep', short: 'HERO', badge: 'bg-emerald-400 text-[#0C0D0F]', btn: 'bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border-emerald-500/50' },
+  ];
+
+  useEffect(() => {
+    if (!assetMenu) return;
+    const close = () => setAssetMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAssetMenu(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [assetMenu]);
 
   // Check for offline/moved media whenever assets list changes (e.g. opening a saved project)
   useEffect(() => {
@@ -607,6 +634,14 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                 draggable
                 onDragStart={(e) => e.dataTransfer.setData('application/x-shutdacut-asset', asset.id)}
                 onDoubleClick={() => addAssetToTimeline(asset.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setAssetNoteDraft(asset.reviewNote || '');
+                  const x = Math.min(e.clientX, window.innerWidth - 248);
+                  const y = Math.min(e.clientY, window.innerHeight - 240);
+                  setAssetMenu({ x: Math.max(8, x), y: Math.max(8, y), assetId: asset.id });
+                }}
                 style={{ contentVisibility: 'auto', containIntrinsicSize: '116px 104px' }}
                 className="group rounded bg-carbon-800 border border-[var(--hairline)] hover:border-signal-500/60 overflow-hidden transition-colors cursor-grab active:cursor-grabbing"
               >
@@ -651,6 +686,18 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                     </span>
                   ) : null}
 
+                  {asset.reviewFlag && (() => {
+                    const fm = ASSET_FLAGS.find((f) => f.id === asset.reviewFlag);
+                    return fm ? (
+                      <span
+                        className={`absolute top-1 right-1 z-20 px-1 py-0.5 rounded text-[8px] font-mono font-bold uppercase shadow pointer-events-none ${fm.badge}`}
+                        title={asset.reviewNote || fm.label}
+                      >
+                        {fm.short}
+                      </span>
+                    ) : null;
+                  })()}
+
                   <span className="absolute bottom-1 right-1 z-20 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-white tabular-nums pointer-events-none">
                     {formatDur(asset.durationMs)}
                   </span>
@@ -692,6 +739,100 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
       </div>
         </>
       )}
+
+      {assetMenu && (() => {
+        const ctxAsset = assets.find((a) => a.id === assetMenu.assetId);
+        if (!ctxAsset) return null;
+        return createPortal(
+          <div
+            ref={(el) => {
+              if (!el) return;
+              const rect = el.getBoundingClientRect();
+              const clampedX = Math.max(8, Math.min(assetMenu.x, window.innerWidth - rect.width - 8));
+              const clampedY = Math.max(8, Math.min(assetMenu.y, window.innerHeight - rect.height - 8));
+              el.style.left = `${clampedX}px`;
+              el.style.top = `${clampedY}px`;
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{ left: assetMenu.x, top: assetMenu.y }}
+            className="fixed z-[9999] w-60 max-h-[calc(100vh-16px)] overflow-y-auto sidebar-scroll rounded-md bg-carbon-800 border border-[var(--hairline-strong)] shadow-2xl py-1 text-[11px] text-[#F1F3F5] select-none"
+          >
+            <div className="px-2 py-1.5 border-b border-[var(--hairline)] space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] font-mono uppercase tracking-wider text-[#9AA0AC] flex items-center gap-1">
+                  <Flag className="w-2.5 h-2.5 text-signal-400" /> Flag Asset for AI
+                </span>
+                {ctxAsset.reviewFlag && (
+                  <button
+                    onClick={() => {
+                      setAssetReviewFlag(ctxAsset.id, undefined);
+                      setAssetNoteDraft('');
+                      setAssetMenu(null);
+                    }}
+                    className="text-[9.5px] text-[#9AA0AC] hover:text-rose-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {ASSET_FLAGS.map((rf) => {
+                  const active = ctxAsset.reviewFlag === rf.id;
+                  return (
+                    <button
+                      key={rf.id}
+                      onClick={() => {
+                        setAssetReviewFlag(ctxAsset.id, active ? undefined : rf.id, assetNoteDraft);
+                        if (!active) setAssetMenu(null);
+                      }}
+                      className={`h-6 rounded border text-[9px] font-medium transition-colors ${rf.btn} ${active ? 'ring-1 ring-white/80' : ''}`}
+                      title={`Flag as ${rf.label}`}
+                    >
+                      {rf.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="text"
+                value={assetNoteDraft}
+                onChange={(e) => setAssetNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') {
+                    setAssetReviewFlag(ctxAsset.id, ctxAsset.reviewFlag || 'review', assetNoteDraft);
+                    setAssetMenu(null);
+                  }
+                }}
+                placeholder="Note for AI (Enter to save)…"
+                className="w-full h-6 px-2 rounded bg-carbon-900 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] placeholder:text-[#636976] focus:outline-none focus:border-signal-500/70"
+              />
+            </div>
+
+            <button
+              onClick={() => {
+                setAssetMenu(null);
+                addAssetToTimeline(ctxAsset.id);
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center gap-2 text-left"
+            >
+              <Plus className="w-3.5 h-3.5 text-signal-400" /> Add to Timeline
+            </button>
+
+            <button
+              onClick={() => {
+                setAssetMenu(null);
+                removeAsset(ctxAsset.id);
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-rose-500/20 text-rose-400 flex items-center gap-2 text-left"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Remove from Media Pool
+            </button>
+          </div>,
+          document.body
+        );
+      })()}
     </aside>
   );
 };

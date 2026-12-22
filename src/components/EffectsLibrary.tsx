@@ -24,13 +24,14 @@ import {
   makeBuiltinLutPath,
   type BuiltinLutCategory,
 } from '../../shared/builtinLuts';
-import { MUSIC_THEMES } from '../../shared/musicThemes';
+import { MUSIC_THEMES, MUSIC_THEME_CATEGORIES } from '../../shared/musicThemes';
 import { TRANSITION_CATALOG } from '../../shared/transitions';
 import type {
   ClipVideoFx,
   LocalEffectCategory,
   LocalEffectItem,
   LocalEffectsScanResult,
+  MusicThemeCategory,
   SplitScreenPresetId,
 } from '../../shared/types';
 import { clearHoverPreview, scheduleHoverPreview } from '../engine/hoverPreview';
@@ -228,6 +229,7 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
   const activeSection: 'themes' | 'luts' | 'fx' | 'transitions' | 'split' | 'pack' =
     mode === 'assets' ? 'pack' : section;
   const [themeStyleLyrics, setThemeStyleLyrics] = useState(true);
+  const [themeCat, setThemeCat] = useState<'all' | MusicThemeCategory>('all');
   const [builtinLutCat, setBuiltinLutCat] = useState<'all' | BuiltinLutCategory>('all');
   const [builtinLutSearch, setBuiltinLutSearch] = useState('');
   const [packScan, setPackScan] = useState<LocalEffectsScanResult | null>(null);
@@ -256,11 +258,31 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
     null;
   const activeLutPath = activeLutClip?.color.lutPath || null;
 
-  // Feed current project's real video/image frame into WebGL2 Auto LUT Thumbnail generator!
+  // Feed active selected clip (or first real V1 video/image clip) into WebGL2 Auto LUT Thumbnail generator!
   const firstVisualThumb = useMemo(() => {
-    const a = assets.find((x) => (x.kind === 'video' || x.kind === 'image') && x.thumbnailDataUrl);
-    return a?.thumbnailDataUrl || null;
-  }, [assets]);
+    const byId = new Map(assets.map((a) => [a.id, a]));
+    const thumbForClip = (c: typeof clips[number] | null | undefined) => {
+      if (!c || !c.assetId) return null;
+      const a = byId.get(c.assetId);
+      return a?.thumbnailDataUrl || a?.filmstripDataUrls?.[0] || null;
+    };
+    // 1. Selected visual clip (if it has an asset thumbnail)
+    const selThumb = thumbForClip(activeLutClip);
+    if (selThumb) return selThumb;
+    // 2. First visual clip on track-v1 sorted by timelineStartMs (avoids transparent PNG overlays/logos)
+    const v1Clips = clips
+      .filter((c) => c.trackId === 'track-v1' && (c.kind === 'video' || c.kind === 'image'))
+      .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+    for (const c of v1Clips) {
+      const t = thumbForClip(c);
+      if (t) return t;
+    }
+    // 3. Fallback to first video asset, then image asset in Media Pool
+    const vid = assets.find((x) => x.kind === 'video' && (x.thumbnailDataUrl || x.filmstripDataUrls?.[0]));
+    if (vid) return vid.thumbnailDataUrl || vid.filmstripDataUrls?.[0] || null;
+    const img = assets.find((x) => x.kind === 'image' && x.thumbnailDataUrl);
+    return img?.thumbnailDataUrl || null;
+  }, [assets, clips, activeLutClip]);
 
   useEffect(() => {
     setLutThumbSourceDataUrl(firstVisualThumb);
@@ -548,8 +570,25 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
             </label>
           </div>
 
+          <div className="flex flex-wrap gap-1">
+            {MUSIC_THEME_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setThemeCat(cat.id)}
+                className={`px-2 py-0.5 rounded text-[9px] font-medium border transition-colors ${
+                  themeCat === cat.id
+                    ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-semibold'
+                    : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
           <div className="grid grid-cols-2 gap-1.5">
-            {MUSIC_THEMES.map((theme) => {
+            {MUSIC_THEMES.filter((t) => themeCat === 'all' || t.category === themeCat).map((theme) => {
               const activeBackdrop = clips.find((c) => c.kind === 'backdrop' && c.backdrop?.themeId === theme.id);
               const isActive = Boolean(activeBackdrop);
               return (

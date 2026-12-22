@@ -2253,8 +2253,12 @@ test('Audit Phase B-D real FFmpeg export: rgba minimal caption, soft-light+pop_i
   assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
 });
 
-test('1-Click Music Themes: 8 animated backdrops, 6 music lyric styles, in-place swap, exportSafety & baked MP4 export', async () => {
-  assert.equal(api.MUSIC_THEMES.length, 8);
+test('1-Click Music Themes: 16 animated backdrops, 6 music lyric styles, in-place swap, exportSafety & baked MP4 export', async () => {
+  assert.equal(api.MUSIC_THEMES.length, 16);
+  for (const theme of api.MUSIC_THEMES) {
+    assert.ok(theme.palettes.length === 4, `${theme.id} must have 4 palettes`);
+    assert.ok(theme.category, `${theme.id} must have a category`);
+  }
   assert.equal(api.isRichLyricPreset('apple_live'), true);
   assert.equal(api.isRichLyricPreset('active_pill'), true);
   assert.equal(api.isRichLyricPreset('poetry_serif'), true);
@@ -2290,33 +2294,273 @@ test('1-Click Music Themes: 8 animated backdrops, 6 music lyric styles, in-place
   assert.equal(get().clips.find((c) => c.id === bgId).backdrop.themeId, 'apple_aurora');
   assert.equal(get().clips.find((c) => c.id === capId).textStyle.preset, 'apple_live');
 
+  // Inspector transform edits (opacity/blendMode) also apply to backdrop clips
+  get().selectClip(bgId);
+  get().updateSelectedTransform({ opacity: 0.75 });
+  assert.equal(get().clips.find((c) => c.id === bgId).transform.opacity, 0.75);
+  get().updateSelectedTransform({ opacity: 1 });
+
   // checkExportInputs accepts backdrop clip without false missing-asset error
   const payload = get().getProjectPayload();
   const outMp4 = path.join(dir, 'music-theme-export.mp4');
   assert.equal(api.checkExportInputs(payload, { ...opts, outputPath: outMp4 }), undefined);
 
-  // Bake a tiny H.264 backdrop loop via beginTitleOverlayEncode(format: 'mp4') and export full video!
+  // Bake a tiny H.264 backdrop loop with zero-reencode loopToDurationSec remux (stays Hardware GPU eligible!)
   const enc = api.beginTitleOverlayEncode({ clipId: bgId, width: 160, height: 90, fps: 15, format: 'mp4' });
   assert.equal(enc.ok, true, enc.error);
   const rgbaFrame = new Uint8Array(160 * 90 * 4).fill(180);
   const wf = await api.writeTitleOverlayFrame({ sessionId: enc.sessionId, rgba: rgbaFrame, repeat: 15 });
   assert.equal(wf.ok, true, wf.error);
-  const done = await api.endTitleOverlayEncode({ sessionId: enc.sessionId });
+  const done = await api.endTitleOverlayEncode({ sessionId: enc.sessionId, loopToDurationSec: 3.1 });
   assert.equal(done.ok, true, done.error);
+  assert.ok(/-loop\.mp4$/i.test(done.filePath), 'expected zero-reencode remuxed loop mp4');
   assert.ok(fs.existsSync(done.filePath) && fs.statSync(done.filePath).size > 300);
 
-  const expRes = await api.runProjectExport(
-    payload,
-    {
-      ...opts,
-      outputPath: outMp4,
-      backdropMediaPaths: {
-        [bgId]: { filePath: done.filePath, width: 160, height: 90, fps: 15, durationMs: 1000, loop: true },
-      },
+  const backdropCfg = {
+    ...opts,
+    outputPath: outMp4,
+    backdropMediaPaths: {
+      [bgId]: { filePath: done.filePath, width: 160, height: 90, fps: 15, durationMs: 3000, loop: false },
     },
-    () => {}
-  );
+  };
+  const expRes = await api.runProjectExport(payload, backdropCfg, () => {});
   assert.equal(expRes.ok, true, `Music theme export failed: ${expRes.error}`);
   assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
+
+  // Verify Hardware GPU eligibility on fadedFilm + borderRadius + chromaKey + minimal rgba caption + remuxed Music Theme
+  const pHw = project();
+  pHw.clips[0].color = { ...pHw.clips[0].color, enabled: true, fadedFilm: 0.35 };
+  pHw.clips[0].transform = { ...pHw.clips[0].transform, borderRadius: 24 };
+  pHw.clips[0].chromaKey = { enabled: true, mode: 'luma_dark', keyColor: '#000000', similarity: 0.1, smoothness: 0.05, spillSuppress: 0 };
+  pHw.tracks.push({ id: 'track-t1', name: 'T1', shortLabel: 'T1', type: 'text', muted: false, solo: false, locked: false, hidden: false, volume: 1 });
+  pHw.clips.push({
+    ...pHw.clips[0],
+    id: 'cap-hw-min',
+    trackId: 'track-t1',
+    assetId: null,
+    kind: 'text',
+    fadeInMs: 120,
+    fadeOutMs: 120,
+    chromaKey: undefined,
+    transform: { ...pHw.clips[0].transform, borderRadius: 0 },
+    color: { ...pHw.clips[0].color, enabled: false },
+    textStyle: { text: 'GPU Fast', preset: 'minimal', fontSize: 44, color: '#FFFFFF', bgColor: 'rgba(11,12,14,0.78)', accentColor: '#F28C28', bold: false, uppercase: false, yPos: 0.84, align: 'center' },
+  });
+  const caps = await api.detectCapabilities();
+  if (caps.nvencAvailable) {
+    assert.equal(
+      await api.canUseNativeGpuExport(pHw, { ...opts, outputPath: outMp4, encoder: 'auto' }),
+      true,
+      'fadedFilm + borderRadius + chromaKey + minimal caption must stay on Hardware GPU'
+    );
+    assert.equal(
+      await api.canUseNativeGpuExport(payload, { ...backdropCfg, encoder: 'auto' }),
+      true,
+      'remuxed looped Music Theme + rich music lyrics must stay on Hardware GPU'
+    );
+  }
   api.cleanupTitleOverlays([done.filePath]);
+});
+
+test('MCP v4 features: ripple_delete_range, audit_timeline_health, videoFx pruning/resetClipFinish, and transition none ergonomics', async () => {
+  // 1. Setup multi-track timeline: V1 (3 clips), V2 (adjustment spanning all), A2 (music spanning all), T1 (title at 5000ms), markers
+  get().startNewProject('MCPv4Test', '16:9', 30);
+  store.setState({ pushToast() {} });
+  get().addAssets([
+    { id: 'vid1', kind: 'video', name: 'ClipA', durationMs: 4000, width: 320, height: 180, fps: 25, codec: 'h264', filePath: src, hasAudio: true },
+    { id: 'song1', kind: 'audio', name: 'Music1', durationMs: 12000, width: 0, height: 0, fps: 0, codec: 'aac', filePath: src, hasAudio: true },
+  ]);
+  get().addAssetToTimeline('vid1', 'track-v1', 0);
+  get().addAssetToTimeline('vid1', 'track-v1', 4000);
+  get().addAssetToTimeline('vid1', 'track-v1', 8000);
+  const v1Ids = get().clips.filter((c) => c.trackId === 'track-v1').map((c) => c.id);
+  get().addAssetToTimeline('song1', 'track-a2', 0);
+  const musId = get().clips.find((c) => c.trackId === 'track-a2').id;
+  const adjId = get().addAdjustmentLayer(0, 12000);
+  const titleId = get().addTextClip('Title', 'minimal', 9000, 1500);
+  get().addMarker('InRange', 5000);
+  get().addMarker('AfterRange', 10000);
+
+  // Test ripple_delete_range [4000, 8000]: deletes middle V1 clip, shifts 3rd V1 clip + title + AfterRange marker by -4000ms,
+  // trims spanning music & adjustment layer by -4000ms, deletes InRange marker, all in 1 atomic Undo step!
+  const ripRes = await api.executeMcpMethod('ripple_delete_range', { startMs: 4000, endMs: 8000 });
+  assert.equal(ripRes.data.cutMs, 4000);
+  assert.equal(ripRes.data.removedCount, 1);
+  assert.equal(ripRes.data.shiftedCount, 2); // 3rd V1 clip + title
+  assert.equal(ripRes.data.trimmedCount, 2); // music + adjustment
+  assert.equal(ripRes.data.removedMarkerCount, 1);
+  assert.equal(ripRes.data.shiftedMarkerCount, 1);
+  assert.equal(get().clips.find((c) => c.id === v1Ids[1]), undefined);
+  assert.equal(get().clips.find((c) => c.id === v1Ids[2]).timelineStartMs, 4000);
+  assert.equal(get().clips.find((c) => c.id === titleId).timelineStartMs, 5000);
+  assert.equal(get().clips.find((c) => c.id === musId).durationMs, 8000);
+  assert.equal(get().clips.find((c) => c.id === adjId).durationMs, 8000);
+  assert.deepEqual(get().markers.map((m) => [m.label, m.timeMs]), [['AfterRange', 6000]]);
+
+  // Single atomic Undo restores the entire timeline
+  get().undo();
+  assert.equal(get().clips.filter((c) => c.trackId === 'track-v1').length, 3);
+  assert.equal(get().clips.find((c) => c.id === musId).durationMs, 12000);
+  assert.equal(get().clips.find((c) => c.id === titleId).timelineStartMs, 9000);
+  assert.equal(get().markers.length, 2);
+
+  // 2. Test videoFx pruning + clearVideoFx + resetClipFinish on apply_color_and_fx & batch_apply_color_and_fx
+  await api.executeMcpMethod('apply_color_and_fx', {
+    clipId: v1Ids[0],
+    color: { look: 'cinema', fadedFilm: 0.25, vignette: 0.3, sharpen: 0.2, brightness: 0.05 },
+    videoFx: { vhsRetro: 0.4, oldFilm: 0.3, dreamGlow: 0.15 },
+    summaryOnly: true,
+  });
+  let c0 = get().clips.find((c) => c.id === v1Ids[0]);
+  assert.equal(c0.videoFx.vhsRetro, 0.4);
+  assert.equal(c0.videoFx.oldFilm, 0.3);
+  await api.executeMcpMethod('batch_apply_color_and_fx', {
+    clipIds: [v1Ids[0]],
+    videoFx: { vhsRetro: 0 },
+    clearVideoFx: ['oldFilm'],
+    resetClipFinish: true,
+    color: { brightness: -0.04 },
+  });
+  c0 = get().clips.find((c) => c.id === v1Ids[0]);
+  assert.equal('vhsRetro' in (c0.videoFx || {}), false, '0-valued videoFx key must be pruned');
+  assert.equal('oldFilm' in (c0.videoFx || {}), false, 'clearVideoFx key must be deleted');
+  assert.equal(c0.videoFx.dreamGlow, 0.15);
+  assert.equal(c0.color.look, 'none');
+  assert.equal(c0.color.fadedFilm, 0);
+  assert.equal(c0.color.vignette, 0);
+  assert.equal(c0.color.sharpen, 0);
+  assert.equal(c0.color.brightness, -0.04);
+
+  // Clearing the last videoFx key sets videoFx to undefined
+  await api.executeMcpMethod('apply_color_and_fx', {
+    clipId: v1Ids[0],
+    clearVideoFx: ['dreamGlow'],
+    summaryOnly: true,
+  });
+  assert.equal(get().clips.find((c) => c.id === v1Ids[0]).videoFx, undefined);
+
+  // 3. Test apply_transition & batch_apply_transition with type:'none' and omitted / 0 durationMs
+  await api.executeMcpMethod('apply_transition', { clipId: v1Ids[1], type: 'dissolve', durationMs: 400, summaryOnly: true });
+  assert.equal(get().clips.find((c) => c.id === v1Ids[1]).transitionIn.type, 'dissolve');
+  await api.executeMcpMethod('apply_transition', { clipId: v1Ids[1], type: 'none', durationMs: 0, summaryOnly: true });
+  assert.equal(get().clips.find((c) => c.id === v1Ids[1]).transitionIn, undefined);
+  await api.executeMcpMethod('batch_apply_transition', { clipIds: [v1Ids[1], v1Ids[2]], type: 'film_dissolve', durationMs: 300 });
+  assert.equal(get().clips.find((c) => c.id === v1Ids[2]).transitionIn.type, 'film_dissolve');
+  await api.executeMcpMethod('batch_apply_transition', { operations: [{ clipId: v1Ids[1], type: 'none' }, { clipId: v1Ids[2], type: 'none', durationMs: 0 }] });
+  assert.equal(get().clips.find((c) => c.id === v1Ids[1]).transitionIn, undefined);
+  assert.equal(get().clips.find((c) => c.id === v1Ids[2]).transitionIn, undefined);
+
+  // 4. Test audit_timeline_health catching double-stack, invalid/overlong transition, legacy grid double-scale, choppy slow-mo, unmuted video over music, V1 gap, flags
+  store.setState({
+    clips: get().clips.map((c) => {
+      if (c.id === adjId) return { ...c, color: { ...c.color, enabled: true, fadedFilm: 0.15, vignette: 0.2 } };
+      if (c.id === v1Ids[0]) {
+        return {
+          ...c,
+          speed: 0.6,
+          smoothSlowMo: false,
+          muted: false,
+          volume: 1,
+          reviewFlag: 'replace',
+          color: { ...c.color, enabled: true, fadedFilm: 0.2 },
+          transform: { ...c.transform, scale: 0.5, boxScaleX: 0.5, boxScaleY: 0.5 },
+          transitionIn: { type: 'cross_dissolve', durationMs: 500 },
+        };
+      }
+      if (c.id === v1Ids[1]) return { ...c, timelineStartMs: 4500, transitionIn: { type: 'dissolve', durationMs: 2200 } };
+      return c;
+    }),
+  });
+  const audit = await api.executeMcpMethod('audit_timeline_health', {});
+  assert.equal(audit.data.healthy, false);
+  assert.ok(audit.data.doubleStackedFx.some((x) => x.effect === 'fadedFilm'));
+  assert.equal(audit.data.invalidOrOverlongTransitions.length, 2);
+  assert.equal(audit.data.legacyGridDoubleScale.length, 1);
+  assert.equal(audit.data.choppySlowMoWithoutOpticalFlow.length, 1);
+  assert.ok(audit.data.unmutedVideoOverMusic.length >= 1);
+  assert.equal(audit.data.v1GapsAndOverlaps.gaps.length, 1);
+  assert.equal(audit.data.unresolvedFlagCount, 1);
+});
+
+test('Native Hardware GPU supports smoothSlowMo, mid-stack Adjustment Layers (clips stacked above LUT), and standalone fade/dissolve', async () => {
+  const p = project();
+  // Add an Adjustment Layer on a middle track AND a video/overlay clip stacked ABOVE it,
+  // plus smoothSlowMo + standalone fade/film_dissolve on clips with no predecessor!
+  p.tracks = [
+    { id: 'track-top-logo', name: 'Top Overlay', shortLabel: 'V3', type: 'video', role: 'overlay', muted: false, hidden: false, locked: false, volume: 1 },
+    { id: 'track-adj', name: 'Master LUT', shortLabel: 'V2', type: 'video', role: 'overlay', muted: false, hidden: false, locked: false, volume: 1 },
+    ...p.tracks,
+  ];
+  p.clips[0].smoothSlowMo = true;
+  p.clips[0].speed = 0.65;
+  p.clips[0].transitionIn = { type: 'fade', durationMs: 500 }; // standalone opening fade
+  p.clips.push(
+    {
+      ...p.clips[0],
+      id: 'adj-mid-lut',
+      trackId: 'track-adj',
+      assetId: null,
+      kind: 'adjustment',
+      smoothSlowMo: false,
+      speed: 1,
+      transitionIn: undefined,
+      color: { ...p.clips[0].color, enabled: true, contrast: 0.08, vignette: 0.15 },
+    },
+    {
+      ...p.clips[0],
+      id: 'top-above-adj',
+      trackId: 'track-top-logo',
+      smoothSlowMo: false,
+      speed: 1,
+      transitionIn: { type: 'film_dissolve', durationMs: 400 }, // standalone dissolve above LUT
+      transform: { ...p.clips[0].transform, scale: 0.25, x: 0.7, y: 0.7 },
+    }
+  );
+  const caps = await api.detectCapabilities();
+  if (caps.nvencAvailable) {
+    assert.equal(
+      await api.canUseNativeGpuExport(p, { ...opts, outputPath: path.join(dir, 'gpu-zorder-slowmo.mp4'), encoder: 'auto' }),
+      true,
+      'smoothSlowMo + clip stacked above Adjustment Layer + standalone fade/film_dissolve must stay 100% on Native Hardware GPU'
+    );
+  }
+});
+
+test('transcribed lyric clips can be manually stretched earlier and longer on the timeline without losing word timings', () => {
+  lyricFixture();
+  const cueId = lyrics()[0].id;
+  // Original cue spans [500, 1800] (duration 1300) with words ONE [500..900] and TWO [1200..1800]
+  assert.equal(lyrics()[0].timelineStartMs, 500);
+  assert.equal(lyrics()[0].durationMs, 1300);
+
+  // Stretch right edge outward to 2800ms (duration 2300ms)
+  get().trimClipRight(cueId, 2300, true);
+  assert.equal(lyrics()[0].timelineStartMs, 500);
+  assert.equal(lyrics()[0].durationMs, 2300);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words), [[500, 900], [1200, 1800]]);
+  assert.match(get().buildSrtContent(), /00:00:00,500 --> 00:00:02,800/);
+
+  // Stretch left edge earlier to 200ms (span [200, 2800], duration 2600ms)
+  get().trimClipLeft(cueId, 200, true);
+  assert.equal(lyrics()[0].timelineStartMs, 200);
+  assert.equal(lyrics()[0].durationMs, 2600);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words), [[500, 900], [1200, 1800]]);
+  assert.match(get().buildSrtContent(), /00:00:00,200 --> 00:00:02,800/);
+
+  // Move stretched lyric clip forward by +400ms -> span [600, 3200], words shift by +400ms
+  get().moveClip(cueId, 600, undefined, true);
+  assert.equal(lyrics()[0].timelineStartMs, 600);
+  assert.equal(lyrics()[0].durationMs, 2600);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words), [[900, 1300], [1600, 2200]]);
+
+  // Trim right edge inward past second word -> drops TWO, preserves left extension
+  get().trimClipRight(cueId, 800, true);
+  assert.equal(lyrics()[0].textStyle.text, 'ONE');
+  assert.equal(lyrics()[0].timelineStartMs, 600);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words), [[900, 1300]]);
+
+  // Undo restores full stretched cue cleanly
+  get().undo();
+  assert.equal(lyrics()[0].textStyle.text, 'ONE TWO');
+  assert.equal(lyrics()[0].durationMs, 2600);
 });

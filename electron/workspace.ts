@@ -264,13 +264,17 @@ function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpd
         name?: string;
         aspectRatio?: RecentProjectEntry['aspectRatio'];
         fps?: number;
-        clips?: Array<{ timelineStartMs?: number; durationMs?: number }>;
-        assets?: Array<{ thumbnailDataUrl?: string | null; filmstripDataUrls?: string[] }>;
+        posterDataUrl?: string | null;
+        clips?: Array<{ trackId?: string; kind?: string; assetId?: string | null; timelineStartMs?: number; durationMs?: number }>;
+        assets?: Array<{ id?: string; kind?: string; thumbnailDataUrl?: string | null; filmstripDataUrls?: string[] }>;
       };
       if (typeof parsed.projectId === 'string') projectId = parsed.projectId;
       if (parsed.name && typeof parsed.name === 'string') name = parsed.name;
       if (parsed.aspectRatio) aspectRatio = parsed.aspectRatio;
       if (typeof parsed.fps === 'number') fps = parsed.fps;
+      if (typeof parsed.posterDataUrl === 'string' && parsed.posterDataUrl) {
+        thumbnailDataUrl = parsed.posterDataUrl;
+      }
       if (Array.isArray(parsed.clips)) {
         clipCount = parsed.clips.length;
         for (const c of parsed.clips) {
@@ -278,12 +282,42 @@ function readProjectSummary(filePath: string, fallbackName?: string, fallbackUpd
           if (end > durationMs) durationMs = end;
         }
       }
-      if (Array.isArray(parsed.assets)) {
+      if (!thumbnailDataUrl && Array.isArray(parsed.assets)) {
+        const assetMap = new Map<string, { kind?: string; thumbnailDataUrl?: string | null; filmstripDataUrls?: string[] }>();
         for (const a of parsed.assets) {
-          const thumb = a?.thumbnailDataUrl || a?.filmstripDataUrls?.[0];
-          if (thumb && typeof thumb === 'string') {
-            thumbnailDataUrl = thumb;
-            break;
+          if (a?.id) assetMap.set(a.id, a);
+        }
+        // 1. Prefer the first visual clip actually placed on track-v1 (avoids unused Media Pool clips or black PNG overlays)
+        if (Array.isArray(parsed.clips)) {
+          const visualClips = parsed.clips
+            .filter((c) => c?.assetId && (c.kind === 'video' || c.kind === 'image'))
+            .sort((a, b) => {
+              const av1 = a.trackId === 'track-v1' ? 0 : 1;
+              const bv1 = b.trackId === 'track-v1' ? 0 : 1;
+              if (av1 !== bv1) return av1 - bv1;
+              return (a.timelineStartMs || 0) - (b.timelineStartMs || 0);
+            });
+          for (const c of visualClips) {
+            const a = c.assetId ? assetMap.get(c.assetId) : undefined;
+            const thumb = a?.thumbnailDataUrl || a?.filmstripDataUrls?.[0];
+            if (thumb && typeof thumb === 'string') {
+              thumbnailDataUrl = thumb;
+              break;
+            }
+          }
+        }
+        // 2. Fallback: prefer video assets before image overlays
+        if (!thumbnailDataUrl) {
+          const ordered = [
+            ...parsed.assets.filter((a) => a?.kind === 'video'),
+            ...parsed.assets.filter((a) => a?.kind !== 'video'),
+          ];
+          for (const a of ordered) {
+            const thumb = a?.thumbnailDataUrl || a?.filmstripDataUrls?.[0];
+            if (thumb && typeof thumb === 'string') {
+              thumbnailDataUrl = thumb;
+              break;
+            }
           }
         }
       }
@@ -348,7 +382,8 @@ export function listWorkspaceProjects(): RecentProjectEntry[] {
   };
   for (const file of knownProjects(ws.projectsDir)) add(file);
   for (const folder of fs.readdirSync(ws.projectsDir,{withFileTypes:true})) {
-    if (!folder.isDirectory() || folder.name.toLowerCase()==='recovery') continue;
+    const fl = folder.name.toLowerCase();
+    if (!folder.isDirectory() || fl==='recovery' || fl==='_archive') continue;
     const dir = path.join(ws.projectsDir,folder.name,'Project');
     try {
       for (const ent of fs.readdirSync(dir,{withFileTypes:true})) {
@@ -357,9 +392,30 @@ export function listWorkspaceProjects(): RecentProjectEntry[] {
     } catch { /* not a project folder */ }
   }
 
+  // 3. Scan workspace/Projects/_Archive (both flat files and nested Project/ folders)
+  const archiveDir = path.join(ws.projectsDir, '_Archive');
+  const archivePrefix = path.resolve(archiveDir).toLowerCase() + path.sep;
+  try {
+    if (fs.existsSync(archiveDir)) {
+      for (const ent of fs.readdirSync(archiveDir, { withFileTypes: true })) {
+        if (ent.isFile() && /\.(sdcproj|json)$/i.test(ent.name) && ent.name.toLowerCase() !== '_autosave.sdcproj') {
+          add(path.join(archiveDir, ent.name));
+        } else if (ent.isDirectory()) {
+          const nested = path.join(archiveDir, ent.name, 'Project');
+          try {
+            for (const sub of fs.readdirSync(nested, { withFileTypes: true })) {
+              if (sub.isFile() && /\.(sdcproj|json)$/i.test(sub.name)) add(path.join(nested, sub.name));
+            }
+          } catch { /* not a structured project folder */ }
+        }
+      }
+    }
+  } catch { /* ignore archive scan errors */ }
+
   return Array.from(seen.values()).map(p => {
     const exportPaths = outputsFor({...p,projectPath:p.filePath}).filter(o=>o.group==='exports').map(o=>o.filePath);
-    return {...p,exportPaths,latestExport:exportPaths.find(f=>fs.existsSync(f))};
+    const archived = path.resolve(p.filePath).toLowerCase().startsWith(archivePrefix);
+    return {...p,archived,exportPaths,latestExport:exportPaths.find(f=>fs.existsSync(f))};
   })
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
@@ -400,5 +456,76 @@ export function deleteProjectFile(filePath: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function uniqueDestPath(dir: string, name: string): string {
+  const ext = path.extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  let candidate = path.join(dir, name);
+  let i = 2;
+  while (fs.existsSync(candidate)) {
+    candidate = path.join(dir, `${stem} (${i++})${ext}`);
+  }
+  return candidate;
+}
+
+function movePathSafe(src: string, dest: string): void {
+  try {
+    fs.renameSync(src, dest);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      fs.cpSync(src, dest, { recursive: true, force: true });
+      fs.rmSync(src, { recursive: true, force: true });
+      return;
+    }
+    throw err;
+  }
+}
+
+export function archiveProjectFile(
+  filePath: string,
+  archived: boolean
+): { ok: boolean; newPath?: string; error?: string } {
+  try {
+    const ws = getWorkspaceInfo();
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, error: 'Project file not found on disk.' };
+    }
+    const projectsRoot = path.resolve(ws.projectsDir);
+    const archiveDir = path.join(projectsRoot, '_Archive');
+    if (archived) fs.mkdirSync(archiveDir, { recursive: true });
+
+    const parentDir = path.dirname(resolved);
+    const grandParentDir = path.dirname(parentDir);
+    const targetBaseDir = archived ? archiveDir : projectsRoot;
+
+    // Structured project folder: <base>/<ProjectName>/Project/<file>.sdcproj
+    const isStructured =
+      path.basename(parentDir).toLowerCase() === 'project' &&
+      path.dirname(grandParentDir).toLowerCase() === (archived ? projectsRoot : archiveDir).toLowerCase();
+
+    let newFilePath: string;
+    if (isStructured) {
+      const folderName = path.basename(grandParentDir);
+      const destFolder = uniqueDestPath(targetBaseDir, folderName);
+      movePathSafe(grandParentDir, destFolder);
+      newFilePath = path.join(destFolder, 'Project', path.basename(resolved));
+    } else {
+      const destFile = uniqueDestPath(targetBaseDir, path.basename(resolved));
+      movePathSafe(resolved, destFile);
+      newFilePath = destFile;
+    }
+
+    const recents = loadRecentProjects().map((r) =>
+      path.resolve(r.filePath).toLowerCase() === resolved.toLowerCase()
+        ? { ...r, filePath: newFilePath }
+        : r
+    );
+    writeSettings({ recentProjects: recents });
+    return { ok: true, newPath: newFilePath };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }

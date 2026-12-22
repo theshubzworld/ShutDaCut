@@ -23,6 +23,7 @@ import {
   type MasterAudioConfig,
   type McpRpcRequest,
   type McpRpcResponse,
+  type ReviewFlagType,
   type SpeedCurveId,
   type SplitScreenPresetId,
   type TimelineClip,
@@ -32,6 +33,7 @@ import {
   type TransitionTypeId,
 } from '../../shared/types';
 import { detectAudioCrossfades, isMusicTrack } from '../../shared/audioMix';
+import { isRichLyricPreset } from '../../shared/musicThemes';
 import {
   BUILTIN_LUTS,
   BUILTIN_LUT_PREFIX,
@@ -42,6 +44,7 @@ import {
 } from '../../shared/builtinLuts';
 import { getTitleTemplate, supportsTitleWordAccent, supportsTitleWrapping, TITLE_TEMPLATES } from '../../shared/titles';
 import {
+  CLIP_FINISH_RESET_COLOR,
   useEditorStore,
   type CornerStyleMode,
   type IconPackMode,
@@ -64,6 +67,33 @@ const VALID_SPEED_CURVES: ReadonlySet<string> = new Set([
   'flash_in',
   'flash_out',
   'custom',
+]);
+const VALID_TRANSITIONS: ReadonlySet<string> = new Set([
+  'none',
+  'dissolve',
+  'film_dissolve',
+  'additive_dissolve',
+  'dip_black',
+  'dip_white',
+  'light_burn',
+  'fade',
+  'wipeleft',
+  'wiperight',
+  'slideleft',
+  'slideright',
+  'whip_left',
+  'whip_right',
+  'zoomin',
+  'cross_zoom',
+  'glitch_cut',
+  'split_open',
+  'circleopen',
+]);
+const ALPHA_STANDALONE_TRANSITIONS: ReadonlySet<string> = new Set([
+  'fade',
+  'dissolve',
+  'film_dissolve',
+  'dip_black',
 ]);
 
 function shouldReturnTimeline(p: Record<string, unknown>, defaultFull: boolean): boolean {
@@ -91,6 +121,8 @@ function summarizeClip(c: TimelineClip) {
     volume: c.volume,
     muted: Boolean(c.muted),
     disabled: Boolean(c.disabled),
+    ...(c.reviewFlag ? { reviewFlag: c.reviewFlag } : {}),
+    ...(c.reviewNote ? { reviewNote: c.reviewNote } : {}),
     fadeInMs: c.fadeInMs,
     fadeOutMs: c.fadeOutMs,
     isAdjustmentLayer: c.kind === 'adjustment',
@@ -122,16 +154,37 @@ function summarizeTimeline(options?: {
   includeMarkers?: boolean;
   trackId?: string;
   clipIds?: string[];
+  startMs?: number;
+  endMs?: number;
+  flaggedOnly?: boolean;
+  flagType?: ReviewFlagType;
 }) {
   const s = useEditorStore.getState();
   const includeAssets = options?.includeAssets !== false;
   const includeClips = options?.includeClips !== false;
   const includeMarkers = options?.includeMarkers !== false;
   const clipIdFilter = options?.clipIds?.length ? new Set(options.clipIds) : null;
+  const rangeStart = typeof options?.startMs === 'number' && Number.isFinite(options.startMs) ? options.startMs : undefined;
+  const rangeEnd = typeof options?.endMs === 'number' && Number.isFinite(options.endMs) ? options.endMs : undefined;
+  const flaggedOnly = Boolean(options?.flaggedOnly);
+  const flagType = options?.flagType;
   const filteredClips = includeClips
     ? s.clips.filter((c) => {
         if (options?.trackId && c.trackId !== options.trackId) return false;
         if (clipIdFilter && !clipIdFilter.has(c.id)) return false;
+        if (flaggedOnly && !c.reviewFlag) return false;
+        if (flagType && c.reviewFlag !== flagType) return false;
+        const cStart = c.timelineStartMs;
+        const cEnd = c.timelineStartMs + c.durationMs;
+        if (rangeStart !== undefined && cEnd <= rangeStart) return false;
+        if (rangeEnd !== undefined && cStart >= rangeEnd) return false;
+        return true;
+      })
+    : [];
+  const filteredAssets = includeAssets
+    ? s.assets.filter((a) => {
+        if (flaggedOnly && !a.reviewFlag) return false;
+        if (flagType && a.reviewFlag !== flagType) return false;
         return true;
       })
     : [];
@@ -174,7 +227,7 @@ function summarizeTimeline(options?: {
     masterAudio: s.masterAudio,
     ...(includeAssets
       ? {
-          assets: s.assets.map((a) => ({
+          assets: filteredAssets.map((a) => ({
             id: a.id,
             name: a.name,
             kind: a.kind,
@@ -184,6 +237,8 @@ function summarizeTimeline(options?: {
             height: a.height,
             fps: a.fps,
             hasAudio: a.hasAudio,
+            ...(a.reviewFlag ? { reviewFlag: a.reviewFlag } : {}),
+            ...(a.reviewNote ? { reviewNote: a.reviewNote } : {}),
           })),
         }
       : {}),
@@ -488,12 +543,19 @@ async function executeMcpMethod(
     }
 
     case 'get_timeline_state': {
+      const validFlags: ReadonlySet<string> = new Set(['remove', 'replace', 'ai_edit', 'review', 'keep']);
+      const flagType =
+        typeof p.flagType === 'string' && validFlags.has(p.flagType) ? (p.flagType as ReviewFlagType) : undefined;
       const state = summarizeTimeline({
         includeAssets: p.includeAssets !== false,
         includeClips: p.includeClips !== false,
         includeMarkers: p.includeMarkers !== false,
         trackId: typeof p.trackId === 'string' && p.trackId ? p.trackId : undefined,
         clipIds: Array.isArray(p.clipIds) ? p.clipIds.filter((x): x is string => typeof x === 'string') : undefined,
+        startMs: typeof p.startMs === 'number' && Number.isFinite(p.startMs) ? Math.max(0, p.startMs) : undefined,
+        endMs: typeof p.endMs === 'number' && Number.isFinite(p.endMs) ? Math.max(0, p.endMs) : undefined,
+        flaggedOnly: p.flaggedOnly === true,
+        flagType,
       });
       return { data: state, summary: `${state.clipCount} clips · ${(state.durationMs / 1000).toFixed(1)}s` };
     }
@@ -827,6 +889,27 @@ async function executeMcpMethod(
       const speedCurvePoints =
         p.speedCurvePoints !== undefined ? normalizeSpeedCurvePoints(p.speedCurvePoints) : undefined;
       const clipPatch: Partial<TimelineClip> = {};
+      if (typeof p.assetId === 'string' && p.assetId.trim()) {
+        if (target.kind === 'text' || target.kind === 'adjustment') {
+          throw new Error(`Cannot swap media asset on a ${target.kind} clip (${target.name})`);
+        }
+        const nextAsset = s.assets.find((a) => a.id === p.assetId);
+        if (!nextAsset) throw new Error(`Asset not found: ${p.assetId}`);
+        const targetIsAudio = target.kind === 'audio';
+        const assetIsAudio = nextAsset.kind === 'audio';
+        if (targetIsAudio !== assetIsAudio) {
+          throw new Error(`Incompatible asset kind "${nextAsset.kind}" for ${target.kind} clip "${target.name}"`);
+        }
+        clipPatch.assetId = nextAsset.id;
+        clipPatch.kind = nextAsset.kind;
+        clipPatch.sourceDurationMs = nextAsset.durationMs;
+        if (typeof p.sourceInMs !== 'number' && nextAsset.kind !== 'image') {
+          const maxStart = Math.max(0, nextAsset.durationMs - 50);
+          if (target.sourceStartMs > maxStart) {
+            clipPatch.sourceStartMs = 0;
+          }
+        }
+      }
       const nextSpeed = typeof p.speed === 'number' ? Math.max(0.25, Math.min(8, p.speed)) : target.speed;
       if (typeof p.speed === 'number') clipPatch.speed = nextSpeed;
       if (typeof p.pitchLock === 'boolean') clipPatch.pitchLock = p.pitchLock;
@@ -843,7 +926,10 @@ async function executeMcpMethod(
         clipPatch.sourceStartMs = Math.max(0, Math.round(p.sourceInMs));
       }
       if (typeof p.sourceOutMs === 'number') {
-        const srcIn = typeof p.sourceInMs === 'number' ? Math.max(0, Math.round(p.sourceInMs)) : target.sourceStartMs;
+        const srcIn =
+          typeof p.sourceInMs === 'number'
+            ? Math.max(0, Math.round(p.sourceInMs))
+            : (clipPatch.sourceStartMs ?? target.sourceStartMs);
         const srcSpan = Math.max(50, Math.round(p.sourceOutMs) - srcIn);
         clipPatch.durationMs = Math.max(50, Math.round(srcSpan / nextSpeed));
       } else if (typeof p.durationMs === 'number') {
@@ -852,6 +938,17 @@ async function executeMcpMethod(
       if (typeof p.volume === 'number') clipPatch.volume = Math.max(0, Math.min(2, p.volume));
       if (typeof p.muted === 'boolean') clipPatch.muted = p.muted;
       if (typeof p.disabled === 'boolean') clipPatch.disabled = p.disabled;
+      if (p.reviewFlag === null) {
+        clipPatch.reviewFlag = undefined;
+        if (p.reviewNote === undefined) clipPatch.reviewNote = undefined;
+      } else if (typeof p.reviewFlag === 'string' && ['remove', 'replace', 'ai_edit', 'review', 'keep'].includes(p.reviewFlag)) {
+        clipPatch.reviewFlag = p.reviewFlag as ReviewFlagType;
+      }
+      if (p.reviewNote === null) {
+        clipPatch.reviewNote = undefined;
+      } else if (typeof p.reviewNote === 'string') {
+        clipPatch.reviewNote = p.reviewNote.trim() || undefined;
+      }
       if (typeof p.voiceEnhance === 'boolean') clipPatch.voiceEnhance = p.voiceEnhance;
       if (typeof p.fadeInMs === 'number') clipPatch.fadeInMs = Math.max(0, Math.round(p.fadeInMs));
       if (typeof p.fadeOutMs === 'number') clipPatch.fadeOutMs = Math.max(0, Math.round(p.fadeOutMs));
@@ -1338,6 +1435,12 @@ async function executeMcpMethod(
         p.color && typeof p.color === 'object'
           ? await prepareColorPatch(p.color as Record<string, unknown>)
           : undefined;
+      const resetClipFinish = p.resetClipFinish === true;
+      const clearVideoFx = Array.isArray(p.clearVideoFx)
+        ? p.clearVideoFx.filter((k): k is string => typeof k === 'string' && k.length > 0)
+        : undefined;
+      const videoFxPatch =
+        p.videoFx && typeof p.videoFx === 'object' ? (p.videoFx as Partial<ClipVideoFx>) : undefined;
 
       let createdAdjId: string | undefined;
       if (p.createAdjustmentLayer) {
@@ -1359,12 +1462,24 @@ async function executeMcpMethod(
 
       if (st.tracks.find((t) => t.id === target.trackId)?.locked) throw new Error('Target track is locked');
       st.selectClip(target.id, 'replace');
-      if (preparedColor) {
-        if (!createdAdjId) st.commitHistorySnapshot();
-        st.updateClipColor(target.id, preparedColor);
+      let pushedHistory = Boolean(createdAdjId);
+      if (preparedColor || resetClipFinish) {
+        if (!pushedHistory) {
+          st.commitHistorySnapshot();
+          pushedHistory = true;
+        }
+        const mergedColor: Partial<ClipColor> = {
+          ...(resetClipFinish ? CLIP_FINISH_RESET_COLOR : {}),
+          ...(preparedColor || {}),
+        };
+        st.updateClipColor(target.id, mergedColor);
       }
-      if (p.videoFx && typeof p.videoFx === 'object') {
-        st.updateSelectedVideoFx(p.videoFx as Partial<ClipVideoFx>);
+      if (videoFxPatch || (clearVideoFx && clearVideoFx.length > 0)) {
+        if (!pushedHistory) {
+          st.commitHistorySnapshot();
+          pushedHistory = true;
+        }
+        st.updateSelectedVideoFx(videoFxPatch || {}, clearVideoFx);
       }
       st.pushToast(`MCP: Applied Color/FX to "${target.name}"`, 'success');
       const finalTarget = useEditorStore.getState().clips.find((c) => c.id === target.id);
@@ -1383,7 +1498,13 @@ async function executeMcpMethod(
     }
 
     case 'batch_apply_color_and_fx': {
-      const updates: Array<{ clipId: string; color?: Partial<ClipColor>; videoFx?: Partial<ClipVideoFx> }> = [];
+      const updates: Array<{
+        clipId: string;
+        color?: Partial<ClipColor>;
+        videoFx?: Partial<ClipVideoFx>;
+        clearVideoFx?: string[];
+        resetClipFinish?: boolean;
+      }> = [];
 
       if (Array.isArray(p.operations) && p.operations.length > 0) {
         for (const rawOp of p.operations as Record<string, unknown>[]) {
@@ -1398,7 +1519,11 @@ async function executeMcpMethod(
             rawOp.videoFx && typeof rawOp.videoFx === 'object'
               ? (rawOp.videoFx as Partial<ClipVideoFx>)
               : undefined;
-          updates.push({ clipId: cid, color, videoFx });
+          const clearVideoFx = Array.isArray(rawOp.clearVideoFx)
+            ? rawOp.clearVideoFx.filter((k): k is string => typeof k === 'string' && k.length > 0)
+            : undefined;
+          const resetClipFinish = rawOp.resetClipFinish === true ? true : undefined;
+          updates.push({ clipId: cid, color, videoFx, clearVideoFx, resetClipFinish });
         }
       } else {
         let targetIds: string[] = [];
@@ -1420,11 +1545,21 @@ async function executeMcpMethod(
             : undefined;
         const sharedFx =
           p.videoFx && typeof p.videoFx === 'object' ? (p.videoFx as Partial<ClipVideoFx>) : undefined;
-        if (!sharedColor && !sharedFx) {
-          throw new Error('Provide color and/or videoFx to apply');
+        const sharedClearFx = Array.isArray(p.clearVideoFx)
+          ? p.clearVideoFx.filter((k): k is string => typeof k === 'string' && k.length > 0)
+          : undefined;
+        const sharedResetFinish = p.resetClipFinish === true ? true : undefined;
+        if (!sharedColor && !sharedFx && !(sharedClearFx && sharedClearFx.length > 0) && !sharedResetFinish) {
+          throw new Error('Provide color, videoFx, clearVideoFx, and/or resetClipFinish to apply');
         }
         for (const cid of targetIds) {
-          updates.push({ clipId: cid, color: sharedColor, videoFx: sharedFx });
+          updates.push({
+            clipId: cid,
+            color: sharedColor,
+            videoFx: sharedFx,
+            clearVideoFx: sharedClearFx,
+            resetClipFinish: sharedResetFinish,
+          });
         }
       }
 
@@ -1447,10 +1582,16 @@ async function executeMcpMethod(
       if (!target) throw new Error('Specify a valid clipId for the transition');
       assertEditable(target.id);
       const type = (typeof p.type === 'string' ? p.type : 'dissolve') as TransitionTypeId;
-      const durationMs = typeof p.durationMs === 'number' ? Math.max(100, Math.min(2500, p.durationMs)) : 500;
+      const durationMs =
+        type === 'none'
+          ? 0
+          : typeof p.durationMs === 'number'
+            ? Math.max(100, Math.min(2500, Math.round(p.durationMs)))
+            : 500;
       s.selectClip(target.id, 'replace');
-      s.setSelectedClipTransition(type, durationMs);
-      s.pushToast(`MCP: Applied ${type} (${durationMs}ms)`, 'success');
+      s.setSelectedClipTransition(type, type === 'none' ? 500 : durationMs);
+      const label = type === 'none' ? 'Cleared transition' : `Transition ${type} (${durationMs}ms)`;
+      s.pushToast(`MCP: ${label}`, 'success');
       if (!shouldReturnTimeline(p, true)) {
         const updated = useEditorStore.getState().clips.find((c) => c.id === target.id);
         return {
@@ -1459,10 +1600,10 @@ async function executeMcpMethod(
             transitionIn: updated?.transitionIn ?? null,
             ...compactMeta(),
           },
-          summary: `Transition ${type} (${durationMs}ms)`,
+          summary: label,
         };
       }
-      return { data: summarizeTimeline(), summary: `Transition ${type} (${durationMs}ms)` };
+      return { data: summarizeTimeline(), summary: label };
     }
 
     case 'batch_apply_transition': {
@@ -1473,12 +1614,22 @@ async function executeMcpMethod(
           if (!cid) throw new Error('Each operation in batch_apply_transition requires clipId');
           assertEditable(cid);
           const type = (typeof rawOp.type === 'string' ? rawOp.type : 'dissolve') as TransitionTypeId;
-          const durationMs = typeof rawOp.durationMs === 'number' ? rawOp.durationMs : 500;
+          const durationMs =
+            type === 'none'
+              ? undefined
+              : typeof rawOp.durationMs === 'number'
+                ? Math.max(100, Math.min(2500, Math.round(rawOp.durationMs)))
+                : 500;
           updates.push({ clipId: cid, type, durationMs });
         }
       } else {
         const type = (typeof p.type === 'string' ? p.type : 'dissolve') as TransitionTypeId;
-        const durationMs = typeof p.durationMs === 'number' ? p.durationMs : 500;
+        const durationMs =
+          type === 'none'
+            ? undefined
+            : typeof p.durationMs === 'number'
+              ? Math.max(100, Math.min(2500, Math.round(p.durationMs)))
+              : 500;
         let targetClips: TimelineClip[] = [];
         if (Array.isArray(p.clipIds) && p.clipIds.length > 0) {
           const idSet = new Set(p.clipIds.filter((x): x is string => typeof x === 'string'));
@@ -1510,7 +1661,454 @@ async function executeMcpMethod(
           ...compactMeta(),
           ...(shouldReturnTimeline(p, false) ? { timeline: summarizeTimeline() } : {}),
         },
-        summary: `Batch transitions on ${updatedClipIds.length} clip(s)`,
+        summary: `Batch applied transitions to ${updatedClipIds.length} clip(s)`,
+      };
+    }
+
+    case 'ripple_delete_range': {
+      const startMs = typeof p.startMs === 'number' ? p.startMs : Number.NaN;
+      const endMs = typeof p.endMs === 'number' ? p.endMs : Number.NaN;
+      const trimSpanningTracks = Array.isArray(p.trimSpanningTracks)
+        ? p.trimSpanningTracks.filter((x): x is string => typeof x === 'string' && x.length > 0)
+        : undefined;
+      const excludeTrackIds = Array.isArray(p.excludeTrackIds)
+        ? p.excludeTrackIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+        : undefined;
+      const res = s.rippleDeleteRange({ startMs, endMs, trimSpanningTracks, excludeTrackIds });
+      useEditorStore.getState().pushToast(`MCP: Ripple deleted ${(res.cutMs / 1000).toFixed(2)}s range`, 'success');
+      return {
+        data: {
+          startMs: Math.max(0, Math.round(startMs)),
+          endMs: Math.round(endMs),
+          ...res,
+          ...compactMeta(),
+          ...(shouldReturnTimeline(p, false) ? { timeline: summarizeTimeline() } : {}),
+        },
+        summary: `Ripple deleted ${res.cutMs}ms (${res.removedCount} removed, ${res.shiftedCount} shifted, ${res.trimmedCount} trimmed, ${res.splicedCount} spliced)`,
+      };
+    }
+
+    case 'audit_timeline_health': {
+      const trackMap = new Map(s.tracks.map((t, idx) => [t.id, { track: t, order: idx }]));
+      const assetMap = new Map(s.assets.map((a) => [a.id, a]));
+      const activeClips = s.clips.filter((c) => {
+        if (c.disabled) return false;
+        const tInfo = trackMap.get(c.trackId);
+        if (!tInfo) return false;
+        if (tInfo.track.hidden && c.kind !== 'audio') return false;
+        return c.durationMs > 30;
+      });
+      const visualClips = activeClips.filter(
+        (c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment'
+      );
+      const adjClips = visualClips.filter((c) => c.kind === 'adjustment');
+      const mediaVisualClips = visualClips.filter((c) => c.kind === 'video' || c.kind === 'image');
+
+      // 1. Double-stacked FX / Looks / LUTs
+      const stackedMap = new Map<string, { clipIds: Set<string>; adjIds: Set<string>; reason: string }>();
+      const recordStack = (key: string, clipId: string, adjId: string | null, reason: string) => {
+        let entry = stackedMap.get(key);
+        if (!entry) {
+          entry = { clipIds: new Set(), adjIds: new Set(), reason };
+          stackedMap.set(key, entry);
+        }
+        entry.clipIds.add(clipId);
+        if (adjId) entry.adjIds.add(adjId);
+      };
+      const fxKeysToCheck: Array<keyof ClipVideoFx> = [
+        'filmGrain',
+        'dreamGlow',
+        'vhsRetro',
+        'oldFilm',
+        'lightLeak',
+        'rgbSplit',
+        'cinemaBars',
+      ];
+      for (const c of mediaVisualClips) {
+        if (c.color?.enabled && c.color.lutPath && c.color.look && c.color.look !== 'none') {
+          recordStack(
+            'competingLookAndLut',
+            c.id,
+            null,
+            `Clip applies both 3D LUT and built-in look "${c.color.look}" simultaneously`
+          );
+        }
+        const cOrder = trackMap.get(c.trackId)?.order ?? 999;
+        for (const adj of adjClips) {
+          const adjOrder = trackMap.get(adj.trackId)?.order ?? 999;
+          if (adjOrder >= cOrder) continue; // only adjustment layers ABOVE this clip affect it
+          const overlaps =
+            c.timelineStartMs < adj.timelineStartMs + adj.durationMs &&
+            c.timelineStartMs + c.durationMs > adj.timelineStartMs;
+          if (!overlaps) continue;
+          if (c.color?.enabled && adj.color?.enabled) {
+            if (c.color.lutPath && adj.color.lutPath) {
+              recordStack('lut3d', c.id, adj.id, '3D LUT stacked on both clip and Adjustment Layer');
+            }
+            if (c.color.look && c.color.look !== 'none' && (adj.color.lutPath || (adj.color.look && adj.color.look !== 'none'))) {
+              recordStack('colorLook', c.id, adj.id, 'Built-in clip look stacked under Adjustment Layer LUT/look');
+            }
+            if ((c.color.fadedFilm ?? 0) > 0.01 && (adj.color.fadedFilm ?? 0) > 0.01) {
+              recordStack('fadedFilm', c.id, adj.id, 'fadedFilm stacked on both clip and Adjustment Layer');
+            }
+            if ((c.color.vignette ?? 0) > 0.01 && (adj.color.vignette ?? 0) > 0.01) {
+              recordStack('vignette', c.id, adj.id, 'vignette stacked on both clip and Adjustment Layer');
+            }
+            if ((c.color.sharpen ?? 0) > 0.01 && (adj.color.sharpen ?? 0) > 0.01) {
+              recordStack('sharpen', c.id, adj.id, 'sharpen stacked on both clip and Adjustment Layer');
+            }
+          }
+          for (const fk of fxKeysToCheck) {
+            const cv = Number(c.videoFx?.[fk] ?? 0);
+            const av = Number(adj.videoFx?.[fk] ?? 0);
+            if (cv > 0.01 && av > 0.01) {
+              recordStack(String(fk), c.id, adj.id, `${String(fk)} stacked on both clip and Adjustment Layer`);
+            }
+          }
+        }
+      }
+      const doubleStackedFx = Array.from(stackedMap.entries()).map(([effect, v]) => ({
+        effect,
+        clipCount: v.clipIds.size,
+        sampleClipIds: Array.from(v.clipIds).slice(0, 8),
+        adjustmentClipIds: Array.from(v.adjIds),
+        reason: v.reason,
+      }));
+
+      // 2. Invalid or overlong transitions
+      const invalidOrOverlongTransitions: Array<{
+        clipId: string;
+        name: string;
+        startMs: number;
+        type: string;
+        durationMs: number;
+        clipDurationMs: number;
+        reason: string;
+      }> = [];
+      for (const c of mediaVisualClips) {
+        const tr = c.transitionIn;
+        if (!tr || tr.type === 'none') continue;
+        if (!VALID_TRANSITIONS.has(String(tr.type))) {
+          invalidOrOverlongTransitions.push({
+            clipId: c.id,
+            name: c.name,
+            startMs: c.timelineStartMs,
+            type: String(tr.type),
+            durationMs: tr.durationMs,
+            clipDurationMs: c.durationMs,
+            reason: `Invalid/legacy transition type "${String(tr.type)}"`,
+          });
+        } else if (tr.durationMs < 100) {
+          invalidOrOverlongTransitions.push({
+            clipId: c.id,
+            name: c.name,
+            startMs: c.timelineStartMs,
+            type: tr.type,
+            durationMs: tr.durationMs,
+            clipDurationMs: c.durationMs,
+            reason: `Transition duration ${tr.durationMs}ms is below minimum 100ms`,
+          });
+        } else if (tr.durationMs > Math.round(c.durationMs * 0.45)) {
+          invalidOrOverlongTransitions.push({
+            clipId: c.id,
+            name: c.name,
+            startMs: c.timelineStartMs,
+            type: tr.type,
+            durationMs: tr.durationMs,
+            clipDurationMs: c.durationMs,
+            reason: `${tr.durationMs}ms transition exceeds 45% of ${c.durationMs}ms clip duration`,
+          });
+        }
+      }
+
+      // 3. Legacy grid double-scaling (scale < 0.85 alongside boxScaleX/Y < 0.99)
+      const legacyGridDoubleScale = mediaVisualClips
+        .filter((c) => {
+          const bx = c.transform?.boxScaleX;
+          const by = c.transform?.boxScaleY;
+          const hasBox = (typeof bx === 'number' && bx < 0.99) || (typeof by === 'number' && by < 0.99);
+          return hasBox && (c.transform?.scale ?? 1) < 0.85;
+        })
+        .map((c) => ({
+          clipId: c.id,
+          name: c.name,
+          startMs: c.timelineStartMs,
+          scale: c.transform.scale,
+          boxScaleX: c.transform.boxScaleX,
+          boxScaleY: c.transform.boxScaleY,
+          reason: 'Legacy split-screen double-scale (transform.scale < 0.85 combined with boxScaleX/Y)',
+        }));
+
+      // 4. Choppy slow-mo without smoothSlowMo
+      const minEffectiveFps =
+        typeof p.minEffectiveFps === 'number' && p.minEffectiveFps > 0
+          ? p.minEffectiveFps
+          : Math.min(s.fps || 30, 24);
+      const choppySlowMoWithoutOpticalFlow: Array<{
+        clipId: string;
+        name: string;
+        startMs: number;
+        speed: number;
+        sourceFps: number;
+        effectiveFps: number;
+        reason: string;
+      }> = [];
+      for (const c of mediaVisualClips) {
+        if (c.kind !== 'video' || c.smoothSlowMo || c.speed >= 0.85) continue;
+        const asset = c.assetId ? assetMap.get(c.assetId) : undefined;
+        const sourceFps = asset?.fps && asset.fps > 1 ? asset.fps : 30;
+        const effectiveFps = Number((sourceFps * c.speed).toFixed(1));
+        if (effectiveFps < minEffectiveFps) {
+          choppySlowMoWithoutOpticalFlow.push({
+            clipId: c.id,
+            name: c.name,
+            startMs: c.timelineStartMs,
+            speed: c.speed,
+            sourceFps,
+            effectiveFps,
+            reason: `${c.speed}x on ${sourceFps}fps source yields ${effectiveFps}fps (< ${minEffectiveFps}fps) without smoothSlowMo`,
+          });
+        }
+      }
+
+      // 5. Unmuted camera video overlapping active music tracks
+      const activeMusicClips = activeClips.filter((c) => {
+        if (c.kind !== 'audio' || c.muted || c.volume <= 0.01) return false;
+        const tInfo = trackMap.get(c.trackId);
+        return Boolean(tInfo && !tInfo.track.muted && isMusicTrack(tInfo.track));
+      });
+      const unmutedVideoOverMusic: Array<{
+        clipId: string;
+        name: string;
+        trackId: string;
+        startMs: number;
+        volume: number;
+        overlappingMusicClipIds: string[];
+      }> = [];
+      if (activeMusicClips.length > 0) {
+        for (const c of mediaVisualClips) {
+          if (c.kind !== 'video' || c.muted || c.volume <= 0.01) continue;
+          const tInfo = trackMap.get(c.trackId);
+          if (tInfo?.track.muted) continue;
+          const asset = c.assetId ? assetMap.get(c.assetId) : undefined;
+          if (asset && asset.hasAudio === false) continue;
+          const overlappingMusicClipIds = activeMusicClips
+            .filter(
+              (m) =>
+                c.timelineStartMs < m.timelineStartMs + m.durationMs &&
+                c.timelineStartMs + c.durationMs > m.timelineStartMs
+            )
+            .map((m) => m.id);
+          if (overlappingMusicClipIds.length > 0) {
+            unmutedVideoOverMusic.push({
+              clipId: c.id,
+              name: c.name,
+              trackId: c.trackId,
+              startMs: c.timelineStartMs,
+              volume: c.volume,
+              overlappingMusicClipIds,
+            });
+          }
+        }
+      }
+
+      // 6. V1 Gaps and Overlaps
+      const primaryVideoTrack =
+        s.tracks.find((t) => t.id === 'track-v1') ||
+        [...s.tracks].reverse().find((t) => t.type === 'video');
+      const v1Gaps: Array<{ startMs: number; endMs: number; gapMs: number; betweenClipIds: [string, string] }> = [];
+      const v1Overlaps: Array<{ startMs: number; endMs: number; overlapMs: number; clipIds: [string, string] }> = [];
+      if (primaryVideoTrack) {
+        const v1Clips = activeClips
+          .filter((c) => c.trackId === primaryVideoTrack.id && (c.kind === 'video' || c.kind === 'image'))
+          .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+        for (let i = 1; i < v1Clips.length; i++) {
+          const prev = v1Clips[i - 1];
+          const curr = v1Clips[i];
+          const prevEnd = prev.timelineStartMs + prev.durationMs;
+          const diff = curr.timelineStartMs - prevEnd;
+          if (diff > 20) {
+            v1Gaps.push({
+              startMs: prevEnd,
+              endMs: curr.timelineStartMs,
+              gapMs: Math.round(diff),
+              betweenClipIds: [prev.id, curr.id],
+            });
+          } else if (diff < -20) {
+            v1Overlaps.push({
+              startMs: curr.timelineStartMs,
+              endMs: prevEnd,
+              overlapMs: Math.round(-diff),
+              clipIds: [prev.id, curr.id],
+            });
+          }
+        }
+      }
+
+      // 7. Review flags
+      const flaggedClips = s.clips
+        .filter((c) => Boolean(c.reviewFlag))
+        .map((c) => ({
+          clipId: c.id,
+          name: c.name,
+          trackId: c.trackId,
+          startMs: c.timelineStartMs,
+          reviewFlag: c.reviewFlag!,
+          ...(c.reviewNote ? { reviewNote: c.reviewNote } : {}),
+        }));
+      const unresolvedFlagCount = flaggedClips.filter((c) => c.reviewFlag !== 'keep').length;
+      const flaggedAssetsCount = s.assets.filter((a) => Boolean(a.reviewFlag)).length;
+
+      // 8. Native Direct3D 11 Hardware GPU render eligibility check
+      const hardwareGpuBlockers: Array<{ clipId: string; name: string; reason: string }> = [];
+      for (const c of visualClips) {
+        if ((c.curveWindow || c.speedCurve === 'custom') && c.speedCurve && c.speedCurve !== 'none') {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Custom speed ramp curve' });
+        }
+        if (c.videoFx?.denoise || c.videoFx?.deflicker) {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Temporal CPU denoise/deflicker' });
+        }
+        if ((c.videoFx?.impactShake ?? 0) > 0.02 || (c.videoFx?.whipBlur ?? 0) > 0.02) {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Impact Shake / Whip Blur FX' });
+        }
+        if (c.kind === 'adjustment') {
+          if (c.transform.opacity < 0.99 || (c.fadeInMs || 0) > 30 || (c.fadeOutMs || 0) > 30) {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Adjustment Layer opacity/fade' });
+          }
+          if (c.keyframes?.opacity && c.keyframes.opacity.length > 0) {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Adjustment Layer opacity keyframes' });
+          }
+          if (c.mask && c.mask.shape !== 'none') {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Adjustment Layer mask' });
+          }
+          if (c.transform.blendMode && c.transform.blendMode !== 'normal') {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: `Adjustment Layer blendMode "${c.transform.blendMode}"` });
+          }
+          const tr = c.transform;
+          const hasAdjCrop = (tr.cropTop || 0) + (tr.cropBottom || 0) + (tr.cropLeft || 0) + (tr.cropRight || 0) > 0.002;
+          const hasAdjSpatialKf = Boolean(
+            (c.keyframes?.scale && c.keyframes.scale.length > 0) ||
+              (c.keyframes?.x && c.keyframes.x.length > 0) ||
+              (c.keyframes?.y && c.keyframes.y.length > 0) ||
+              (c.keyframes?.rotation && c.keyframes.rotation.length > 0)
+          );
+          if (
+            Math.abs(tr.scale - 1) > 0.005 ||
+            Math.abs(tr.x) > 0.002 ||
+            Math.abs(tr.y) > 0.002 ||
+            Math.abs(tr.rotation) > 0.1 ||
+            Boolean(tr.flipH) ||
+            Boolean(tr.flipV) ||
+            hasAdjCrop ||
+            hasAdjSpatialKf
+          ) {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Adjustment Layer spatial transform' });
+          }
+          continue;
+        }
+        const asset = c.assetId ? assetMap.get(c.assetId) : undefined;
+        if (c.loop && c.kind === 'video') {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Seamless looping video clip' });
+        }
+        if (asset?.isHdr) {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'HDR tone-mapping' });
+        }
+        if (c.transform.blendMode === 'soft-light') {
+          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Soft-Light blend mode' });
+        }
+        if (c.transitionIn && c.transitionIn.type !== 'none' && c.transitionIn.durationMs > 30) {
+          const hasAdjPrev = mediaVisualClips.some(
+            (prev) =>
+              prev.id !== c.id &&
+              prev.trackId === c.trackId &&
+              Math.abs(prev.timelineStartMs + prev.durationMs - c.timelineStartMs) <= 80
+          );
+          if (!hasAdjPrev && !ALPHA_STANDALONE_TRANSITIONS.has(String(c.transitionIn.type))) {
+            hardwareGpuBlockers.push({
+              clipId: c.id,
+              name: c.name,
+              reason: `Standalone geometric transition "${c.transitionIn.type}" without adjacent predecessor`,
+            });
+          }
+        }
+        if (c.keyframes) {
+          const hasNonDefaultEasing = Object.values(c.keyframes).some(
+            (pts) => Array.isArray(pts) && pts.some((pt) => pt.easing && pt.easing !== 'easeInOut')
+          );
+          if (hasNonDefaultEasing) {
+            hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Custom keyframe easing (non-easeInOut)' });
+          }
+        }
+      }
+      for (const tc of activeClips) {
+        if (tc.kind !== 'text') continue;
+        const st = tc.textStyle;
+        if (st?.titleTemplate || isRichLyricPreset(st?.preset)) continue;
+        const hasTextAnim = Boolean(
+          tc.animation &&
+            ((tc.animation.inType && tc.animation.inType !== 'none') ||
+              (tc.animation.outType && tc.animation.outType !== 'none') ||
+              (tc.animation.comboType && tc.animation.comboType !== 'none'))
+        );
+        const hasTextKf = Boolean(
+          tc.keyframes && Object.values(tc.keyframes).some((pts) => Array.isArray(pts) && pts.length > 0)
+        );
+        if (
+          Math.abs(tc.transform.rotation || 0) > 0.1 ||
+          (tc.transform.opacity ?? 1) < 0.99 ||
+          hasTextAnim ||
+          hasTextKf ||
+          (st &&
+            (st.backdropEnabled ||
+              st.gradientText ||
+              (st.strokeWidth ?? 0) > 0.2 ||
+              st.shadowBlur !== undefined ||
+              st.shadowOpacity !== undefined ||
+              (st.lineHeight !== undefined && Math.abs(st.lineHeight - 1.28) > 0.05)))
+        ) {
+          hardwareGpuBlockers.push({ clipId: tc.id, name: tc.name, reason: 'Styled caption effect (routes to FFmpeg)' });
+        }
+      }
+
+      const issueCount =
+        doubleStackedFx.length +
+        invalidOrOverlongTransitions.length +
+        legacyGridDoubleScale.length +
+        choppySlowMoWithoutOpticalFlow.length +
+        unmutedVideoOverMusic.length +
+        v1Gaps.length +
+        v1Overlaps.length +
+        unresolvedFlagCount;
+
+      return {
+        data: {
+          healthy: issueCount === 0,
+          issueCount,
+          doubleStackedFx,
+          invalidOrOverlongTransitions,
+          legacyGridDoubleScale,
+          choppySlowMoWithoutOpticalFlow,
+          unmutedVideoOverMusic,
+          v1GapsAndOverlaps: {
+            trackId: primaryVideoTrack?.id ?? null,
+            gaps: v1Gaps,
+            overlaps: v1Overlaps,
+          },
+          flaggedClipsCount: flaggedClips.length,
+          unresolvedFlagCount,
+          flaggedAssetsCount,
+          flaggedClips,
+          hardwareGpuCheck: {
+            eligible: hardwareGpuBlockers.length === 0,
+            blockerCount: hardwareGpuBlockers.length,
+            blockers: hardwareGpuBlockers.slice(0, 20),
+          },
+          ...compactMeta(),
+        },
+        summary:
+          issueCount === 0
+            ? `Timeline healthy (0 issues, Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`})`
+            : `Audit found ${issueCount} issue(s) · Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`}`,
       };
     }
 

@@ -85,20 +85,32 @@ export function projectWord(word: TranscriptWord, before: TimelineClip, after: T
   return { ...word, clipId: after.id, startMs, endMs, sourceStartMs, sourceEndMs };
 }
 
-function sliceCue(cue: TimelineClip, next: TimelineClip, mapTime: (ms: number) => number, lo: number, hi: number) {
+function sliceCue(
+  cue: TimelineClip,
+  next: TimelineClip,
+  mapTime: (ms: number) => number,
+  lo: number,
+  hi: number,
+  allowExtend = false
+) {
   const style = cue.textStyle!;
-  const start = Math.max(lo, mapTime(cue.timelineStartMs));
-  const end = Math.min(hi, mapTime(endOf(cue)));
+  const mappedStart = mapTime(cue.timelineStartMs);
+  const mappedEnd = mapTime(endOf(cue));
+  const start = allowExtend ? lo : Math.max(lo, mappedStart);
+  const end = allowExtend ? hi : Math.min(hi, mappedEnd);
   if (end <= start) return null;
   const project = (w: CaptionWord) => ({
     ...w, startMs: Math.max(start, mapTime(w.startMs)), endMs: Math.min(end, mapTime(w.endMs)),
   });
   const words = style.words?.map(project).filter(w => w.endMs > w.startMs);
   if (style.words?.length && !words?.length) return null;
-  const reduced = words && words.length !== style.words?.length;
-  const text = reduced ? words.map(w => w.word).join(' ').replace(/\s+([,.;!?।])/gu, '$1') : style.text;
-  const timelineStartMs = reduced && words.length ? words[0].startMs : start;
-  const durationMs = (reduced && words.length ? words.at(-1)!.endMs : end) - timelineStartMs;
+  const reduced = Boolean(words && words.length !== style.words?.length);
+  const text = reduced ? words!.map(w => w.word).join(' ').replace(/\s+([,.;!?।])/gu, '$1') : style.text;
+  const timelineStartMs =
+    reduced && words?.length && (!allowExtend || start > mappedStart) ? words[0].startMs : start;
+  const finalEnd =
+    reduced && words?.length && (!allowExtend || end < mappedEnd) ? words.at(-1)!.endMs : end;
+  const durationMs = Math.max(35, finalEnd - timelineStartMs);
   const timing = cue.captionTiming?.map(w => project(shift(w, cue.timelineStartMs)))
     .filter(w => w.endMs > w.startMs).map(w => shift(w, -timelineStartMs));
   return {
@@ -204,7 +216,7 @@ export function followCaptionEdits(
     }
     if (!c.textStyle.words?.length && !c.captionTiming?.length) return [n];
     if (n.durationMs !== c.durationMs || splitText.has(n.id)) {
-      const projected = sliceCue(c, n, ms => ms, n.timelineStartMs, endOf(n));
+      const projected = sliceCue(c, n, ms => ms, n.timelineStartMs, endOf(n), !splitText.has(n.id));
       return projected ? [projected] : [];
     }
     const delta = n.timelineStartMs - c.timelineStartMs;

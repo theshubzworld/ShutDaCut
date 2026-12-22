@@ -2,6 +2,7 @@ import { AudioFollower, PreviewTransport } from '../engine/previewTiming';
 import {PlaybackMeter} from '../engine/playbackMeter';
 import {PlaybackStats} from './PlaybackStats';
 import { currentProjectRef } from '../engine/projectRef';
+import { registerMonitorPosterCanvas } from '../engine/posterCapture';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -1776,6 +1777,11 @@ export const PreviewStage: React.FC = () => {
     };
     window.addEventListener('shutdacut:mcp-capture-frame', onCapture);
     return () => window.removeEventListener('shutdacut:mcp-capture-frame', onCapture);
+  }, []);
+
+  useEffect(() => {
+    registerMonitorPosterCanvas(canvasRef.current);
+    return () => registerMonitorPosterCanvas(null);
   }, []);
 
   const handleSaveSnapshot = async () => {

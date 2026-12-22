@@ -1,7 +1,9 @@
 import { bindCopiedCaptions, editCaption, followCaptionEdits, projectWord, type Pieces } from '../engine/captionTiming';
+import { captureLiveMonitorPoster } from '../engine/posterCapture';
 import { parseSubtitleFile } from '../engine/subtitleImport';
 import { planSyncPlacement } from '../engine/syncPlacement';
 import { sliceRamp, sourceOffsetMs, timelineOffsetMs } from '../../shared/speedCurves';
+import { isMusicTrack } from '../../shared/audioMix';
 import { create } from 'zustand';
 import { getPlayheadMs, setPlayheadClock } from '../engine/playheadClock';
 import {
@@ -43,6 +45,7 @@ import {
   type MasterAudioConfig,
   type MediaAsset,
   type MusicBackdropThemeId,
+  type ReviewFlagType,
   type PasteAttributesOptions,
   type ProjectPayload,
   type SplitScreenPresetId,
@@ -62,6 +65,44 @@ import {
 export type InspectorTabId = 'inspector' | 'color' | 'audio' | 'text';
 export type MonitorZoomMode = 'fit' | '50' | '100' | '150';
 export type MonitorQualityMode = '540p' | '1080p' | '4k';
+
+export const CLIP_FINISH_RESET_COLOR: Partial<ClipColor> = {
+  look: 'none',
+  fadedFilm: 0,
+  vignette: 0,
+  sharpen: 0,
+};
+
+export function mergeAndPruneVideoFx(
+  existing: ClipVideoFx | undefined,
+  patch?: Partial<ClipVideoFx>,
+  clearKeys?: string[]
+): ClipVideoFx | undefined {
+  const next: Record<string, unknown> = { ...(existing || {}) };
+  if (Array.isArray(clearKeys)) {
+    for (const k of clearKeys) {
+      if (typeof k === 'string' && k) delete next[k];
+    }
+  }
+  if (patch && typeof patch === 'object') {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === null || v === false || (typeof v === 'number' && (!Number.isFinite(v) || Math.abs(v) <= 1e-6))) {
+        delete next[k];
+      } else {
+        next[k] = v;
+      }
+    }
+  }
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined || v === null || v === false || (typeof v === 'number' && (!Number.isFinite(v) || Math.abs(v) <= 1e-6))) {
+      delete next[k];
+    }
+  }
+  if (!next.blurBg) {
+    delete next.blurBgStrength;
+  }
+  return Object.keys(next).length > 0 ? (next as ClipVideoFx) : undefined;
+}
 export type StudioThemeId =
   | 'nixtio'
   | 'liquid'
@@ -606,6 +647,7 @@ interface EditorState {
   bgColor: string;
   currentProjectPath: string | null;
   lastSavedText: string;
+  projectPosterDataUrl: string | null;
 
   // Workspace layout state
   appView: AppViewId;
@@ -785,8 +827,28 @@ interface EditorState {
   cycleTrackColor: (trackId: string) => void;
   updateMasterAudio: (patch: Partial<MasterAudioConfig>, pushHistory?: boolean) => void;
   applyColorAndFxBatch: (
-    updates: Array<{ clipId: string; color?: Partial<ClipColor>; videoFx?: Partial<ClipVideoFx> }>
+    updates: Array<{
+      clipId: string;
+      color?: Partial<ClipColor>;
+      videoFx?: Partial<ClipVideoFx>;
+      clearVideoFx?: string[];
+      resetClipFinish?: boolean;
+    }>
   ) => string[];
+  rippleDeleteRange: (options: {
+    startMs: number;
+    endMs: number;
+    trimSpanningTracks?: string[];
+    excludeTrackIds?: string[];
+  }) => {
+    removedCount: number;
+    shiftedCount: number;
+    trimmedCount: number;
+    splicedCount: number;
+    removedMarkerCount: number;
+    shiftedMarkerCount: number;
+    cutMs: number;
+  };
   applyTransitionBatch: (
     updates: Array<{ clipId: string; type: TransitionTypeId; durationMs?: number }>
   ) => string[];
@@ -824,7 +886,7 @@ interface EditorState {
   fitClipToTimeline: (clipId: string) => void;
   resetClipAttributes: (clipId: string, scope: 'transform' | 'color' | 'all') => void;
   applyCubeLutToClip: (clipId: string, lutPath: string | null, lutName?: string) => void;
-  applyVideoFxToClip: (clipId: string, patch: Partial<ClipVideoFx>) => void;
+  applyVideoFxToClip: (clipId: string, patch: Partial<ClipVideoFx>, clearKeys?: string[]) => void;
   setClipTransition: (clipId: string, type: TransitionTypeId, durationMs?: number) => void;
   trimClipLeft: (clipId: string, newStartMs: number, pushHistory?: boolean, dragStart?: DragStart) => void;
   trimClipRight: (clipId: string, newDurationMs: number, pushHistory?: boolean, dragStart?: DragStart) => void;
@@ -837,7 +899,7 @@ interface EditorState {
   updateSelectedTransform: (patch: Partial<ClipTransform>) => void;
   updateSelectedColor: (patch: Partial<ClipColor>) => void;
   updateSelectedAudioFx: (patch: Partial<ClipAudioFx>) => void;
-  updateSelectedVideoFx: (patch: Partial<ClipVideoFx>) => void;
+  updateSelectedVideoFx: (patch: Partial<ClipVideoFx>, clearKeys?: string[]) => void;
   updateSelectedMask: (patch: Partial<ClipMask>) => void;
   updateSelectedChromaKey: (patch: Partial<ClipChromaKey>) => void;
   updateSelectedAnimation: (patch: Partial<ClipAnimation>) => void;
@@ -859,6 +921,9 @@ interface EditorState {
   revertClipToOriginalAsset: (clipId: string) => void;
   insertFreezeFrameAsset: (clipId: string, freezeAsset: MediaAsset, freezeDurationMs?: number) => void;
   toggleSelectedClipsDisabled: () => void;
+  setClipReviewFlag: (clipIds: string[], flag: ReviewFlagType | undefined, note?: string) => void;
+  setAssetReviewFlag: (assetId: string, flag: ReviewFlagType | undefined, note?: string) => void;
+  clearAllReviewFlags: () => void;
   copySelectedClips: () => void;
   cutSelectedClips: () => void;
   pasteClipsAtPlayhead: () => void;
@@ -1049,6 +1114,7 @@ function pushUndoSnapshot(state: EditorState): Pick<EditorState, 'undoStack' | '
 }
 
 export function projectPayload(s: EditorState): ProjectPayload {
+  const posterDataUrl = captureLiveMonitorPoster() || s.projectPosterDataUrl || undefined;
   return {
     name: s.projectName,
     projectId: s.projectId,
@@ -1065,6 +1131,7 @@ export function projectPayload(s: EditorState): ProjectPayload {
     inPointMs: s.inPointMs,
     outPointMs: s.outPointMs,
     masterAudio: s.masterAudio,
+    ...(posterDataUrl ? { posterDataUrl } : {}),
   };
 }
 
@@ -1111,6 +1178,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   bgColor: '#08090B',
   currentProjectPath: null,
   lastSavedText: 'Local session',
+  projectPosterDataUrl: null,
 
   appView: 'hub',
   theme: loadSavedTheme(),
@@ -1211,6 +1279,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       appView: 'editor',
       projectId: makeId('project'),
       projectName: name || 'Untitled Cut',
+      projectPosterDataUrl: null,
       aspectRatio,
       nativeWidth: dims.w,
       nativeHeight: dims.h,
@@ -2464,29 +2533,274 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   applyColorAndFxBatch: (updates) => {
     if (!updates.length) return [];
     const s = get();
-    const byId = new Map<string, { color?: Partial<ClipColor>; videoFx?: Partial<ClipVideoFx> }>();
+    const byId = new Map<
+      string,
+      {
+        color?: Partial<ClipColor>;
+        videoFx?: Partial<ClipVideoFx>;
+        clearVideoFx?: string[];
+        resetClipFinish?: boolean;
+      }
+    >();
     for (const u of updates) {
       const prev = byId.get(u.clipId) || {};
+      const nextClear =
+        prev.clearVideoFx || u.clearVideoFx
+          ? Array.from(new Set([...(prev.clearVideoFx || []), ...(u.clearVideoFx || [])]))
+          : undefined;
       byId.set(u.clipId, {
         color: u.color ? { ...(prev.color || {}), ...u.color } : prev.color,
         videoFx: u.videoFx ? { ...(prev.videoFx || {}), ...u.videoFx } : prev.videoFx,
+        clearVideoFx: nextClear,
+        resetClipFinish: Boolean(prev.resetClipFinish || u.resetClipFinish),
       });
     }
     const updatedIds: string[] = [];
     const nextClips = s.clips.map((c) => {
       const u = byId.get(c.id);
-      if (!u || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'adjustment')) return c;
+      if (!u || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'adjustment' && c.kind !== 'backdrop')) return c;
       updatedIds.push(c.id);
+      const hasColorUpdate = Boolean(u.color || u.resetClipFinish);
+      const hasFxUpdate = Boolean(u.videoFx || (u.clearVideoFx && u.clearVideoFx.length > 0));
+      const nextColor = hasColorUpdate
+        ? {
+            ...c.color,
+            ...(u.resetClipFinish ? CLIP_FINISH_RESET_COLOR : {}),
+            ...(u.color ? { enabled: true, ...u.color } : {}),
+          }
+        : c.color;
+      const nextFx = hasFxUpdate ? mergeAndPruneVideoFx(c.videoFx, u.videoFx, u.clearVideoFx) : c.videoFx;
       return {
         ...c,
-        ...(u.color ? { color: { ...c.color, enabled: true, ...u.color } } : {}),
-        ...(u.videoFx ? { videoFx: { ...(c.videoFx || {}), ...u.videoFx } } : {}),
+        ...(hasColorUpdate ? { color: nextColor } : {}),
+        ...(hasFxUpdate ? { videoFx: nextFx } : {}),
       };
     });
     if (updatedIds.length > 0) {
       set({ ...pushUndoSnapshot(s), clips: nextClips });
     }
     return updatedIds;
+  },
+
+  rippleDeleteRange: (options) => {
+    const startMs = Math.max(0, Math.round(options.startMs));
+    const endMs = Math.round(options.endMs);
+    const cutMs = endMs - startMs;
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || cutMs < 10) {
+      throw new Error('rippleDeleteRange requires endMs > startMs by at least 10ms');
+    }
+    const s = get();
+    const excludeSet = new Set(options.excludeTrackIds || []);
+    const trimSpanningSet =
+      Array.isArray(options.trimSpanningTracks) && options.trimSpanningTracks.length > 0
+        ? new Set(options.trimSpanningTracks)
+        : null;
+    const trackMap = new Map(s.tracks.map((t) => [t.id, t]));
+
+    for (const c of s.clips) {
+      if (excludeSet.has(c.trackId)) continue;
+      const cEnd = c.timelineStartMs + c.durationMs;
+      if (cEnd <= startMs) continue;
+      const tr = trackMap.get(c.trackId);
+      if (tr?.locked) {
+        throw new Error(`Track "${tr.name}" (${tr.id}) is locked. Unlock it or include it in excludeTrackIds.`);
+      }
+    }
+
+    const activeClipMap = new Map(s.clips.map((c) => [c.id, c]));
+    let removedCount = 0;
+    let shiftedCount = 0;
+    let trimmedCount = 0;
+    let splicedCount = 0;
+    const pieces: Pieces = new Map();
+    const nextClips: TimelineClip[] = [];
+
+    for (const c of s.clips) {
+      if (excludeSet.has(c.trackId)) {
+        nextClips.push(c);
+        continue;
+      }
+      // Linked captions whose source clip is also being rippled are synced automatically by setTimeline/followCaptionEdits.
+      if (c.captionSourceId) {
+        const srcClip = activeClipMap.get(c.captionSourceId);
+        if (srcClip && !excludeSet.has(srcClip.trackId)) {
+          nextClips.push(c);
+          continue;
+        }
+      }
+
+      const cStart = c.timelineStartMs;
+      const cEnd = c.timelineStartMs + c.durationMs;
+      if (cEnd <= startMs) {
+        nextClips.push(c);
+        continue;
+      }
+      if (cStart >= endMs) {
+        shiftedCount++;
+        nextClips.push({ ...c, timelineStartMs: Math.max(0, cStart - cutMs) });
+        continue;
+      }
+      if (cStart >= startMs && cEnd <= endMs) {
+        removedCount++;
+        continue;
+      }
+
+      const isMedia = c.kind === 'video' || c.kind === 'audio';
+      const tr = trackMap.get(c.trackId);
+
+      if (cStart < startMs && cEnd > endMs) {
+        const shouldTrim = trimSpanningSet
+          ? trimSpanningSet.has(c.trackId) ||
+            (tr?.role ? trimSpanningSet.has(tr.role) : false) ||
+            trimSpanningSet.has(c.kind)
+          : Boolean(tr && isMusicTrack(tr)) ||
+            c.kind === 'adjustment' ||
+            c.kind === 'image' ||
+            c.kind === 'backdrop' ||
+            c.kind === 'text';
+
+        if (shouldTrim) {
+          const nextDur = Math.max(50, c.durationMs - cutMs);
+          trimmedCount++;
+          nextClips.push({
+            ...c,
+            durationMs: nextDur,
+            ...(!isMedia && c.sourceDurationMs > nextDur ? { sourceDurationMs: nextDur } : {}),
+            ...(c.keyframes ? { keyframes: shiftAndClampKeyframes(c, 0, nextDur) } : {}),
+          });
+        } else {
+          const leftDur = Math.round(startMs - cStart);
+          const rightDur = Math.round(cEnd - endMs);
+          const rightLocalStart = endMs - cStart;
+          const rightSourceStart = isMedia
+            ? Math.min(c.sourceDurationMs, Math.round(c.sourceStartMs + sourceOffsetMs(c, rightLocalStart)))
+            : c.sourceStartMs;
+          const rightId = makeId('clip');
+          const { left: leftKf } = splitKeyframesAt(c, leftDur);
+          const { right: rightKf } = splitKeyframesAt(c, rightLocalStart);
+          const keepLeft = leftDur >= 50;
+          const keepRight = rightDur >= 50;
+          if (keepLeft && keepRight) {
+            splicedCount++;
+            const leftClip: TimelineClip = {
+              ...c,
+              durationMs: leftDur,
+              ...sliceRamp(c, 0, leftDur),
+              keyframes: leftKf,
+            };
+            const rightClip: TimelineClip = {
+              ...c,
+              id: rightId,
+              timelineStartMs: startMs,
+              durationMs: rightDur,
+              sourceStartMs: rightSourceStart,
+              transitionIn: undefined,
+              ...sliceRamp(c, rightLocalStart, c.durationMs),
+              keyframes: rightKf,
+            };
+            nextClips.push(leftClip, rightClip);
+            pieces.set(c.id, [leftClip, rightClip]);
+          } else if (keepLeft) {
+            trimmedCount++;
+            nextClips.push({ ...c, durationMs: leftDur, ...sliceRamp(c, 0, leftDur), keyframes: leftKf });
+          } else if (keepRight) {
+            trimmedCount++;
+            nextClips.push({
+              ...c,
+              timelineStartMs: startMs,
+              durationMs: rightDur,
+              sourceStartMs: rightSourceStart,
+              transitionIn: undefined,
+              ...sliceRamp(c, rightLocalStart, c.durationMs),
+              keyframes: rightKf,
+            });
+          } else {
+            removedCount++;
+          }
+        }
+        continue;
+      }
+
+      if (cStart < startMs && cEnd > startMs && cEnd <= endMs) {
+        const nextDur = Math.round(startMs - cStart);
+        if (nextDur < 50) {
+          removedCount++;
+        } else {
+          trimmedCount++;
+          nextClips.push({
+            ...c,
+            durationMs: nextDur,
+            ...sliceRamp(c, 0, nextDur),
+            ...(c.keyframes ? { keyframes: shiftAndClampKeyframes(c, 0, nextDur) } : {}),
+          });
+        }
+        continue;
+      }
+
+      // Partial right overlap: cStart >= startMs && cStart < endMs && cEnd > endMs
+      const trimLeftMs = endMs - cStart;
+      const nextDur = Math.round(cEnd - endMs);
+      if (nextDur < 50) {
+        removedCount++;
+      } else {
+        trimmedCount++;
+        const nextSrcStart = isMedia
+          ? Math.min(c.sourceDurationMs, Math.round(c.sourceStartMs + sourceOffsetMs(c, trimLeftMs)))
+          : c.sourceStartMs;
+        nextClips.push({
+          ...c,
+          timelineStartMs: startMs,
+          durationMs: nextDur,
+          sourceStartMs: nextSrcStart,
+          transitionIn: undefined,
+          ...sliceRamp(c, trimLeftMs, c.durationMs),
+          ...(c.keyframes ? { keyframes: shiftAndClampKeyframes(c, trimLeftMs, nextDur) } : {}),
+        });
+      }
+    }
+
+    let removedMarkerCount = 0;
+    let shiftedMarkerCount = 0;
+    const nextMarkers: TimelineMarker[] = [];
+    for (const m of s.markers) {
+      if (m.timeMs >= startMs && m.timeMs < endMs) {
+        removedMarkerCount++;
+      } else if (m.timeMs >= endMs) {
+        shiftedMarkerCount++;
+        nextMarkers.push({ ...m, timeMs: Math.max(0, m.timeMs - cutMs) });
+      } else {
+        nextMarkers.push(m);
+      }
+    }
+
+    const validIds = new Set(nextClips.map((c) => c.id));
+    const nextSel = s.selectedClipIds.filter((id) => validIds.has(id));
+    const nextPrimary = s.selectedClipId && validIds.has(s.selectedClipId) ? s.selectedClipId : nextSel.at(-1) ?? null;
+
+    if (
+      !setTimeline(
+        {
+          ...pushUndoSnapshot(s),
+          clips: nextClips,
+          markers: nextMarkers,
+          selectedClipIds: nextSel,
+          selectedClipId: nextPrimary,
+        },
+        pieces
+      )
+    ) {
+      throw new Error('A linked caption track is locked. Unlock it before running ripple_delete_range.');
+    }
+
+    return {
+      removedCount,
+      shiftedCount,
+      trimmedCount,
+      splicedCount,
+      removedMarkerCount,
+      shiftedMarkerCount,
+      cutMs,
+    };
   },
 
   applyTransitionBatch: (updates) => {
@@ -3106,7 +3420,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     );
   },
 
-  applyVideoFxToClip: (clipId, patch) => {
+  applyVideoFxToClip: (clipId, patch, clearKeys) => {
     const s = get();
     const clip = s.clips.find((c) => c.id === clipId);
     if (!clip || !isVideoTrackClipKind(clip.kind)) return;
@@ -3115,7 +3429,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       selectedClipId: clipId,
       selectedClipIds: [clipId],
       clips: s.clips.map((c) =>
-        c.id === clipId ? { ...c, videoFx: { ...(c.videoFx || {}), ...patch } } : c
+        c.id === clipId ? { ...c, videoFx: mergeAndPruneVideoFx(c.videoFx, patch, clearKeys) } : c
       ),
     });
     const fxKeys = Object.keys(patch).join(', ');
@@ -3130,7 +3444,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.pushToast('Transitions apply to Video & Image clips — use Fade In/Out on Adjustment Layers or Text', 'info');
       return;
     }
-    const clampedDur = Math.max(150, Math.min(2500, Math.round(durationMs)));
+    const clampedDur = Math.max(100, Math.min(2500, Math.round(durationMs)));
     set({
       ...pushUndoSnapshot(s),
       selectedClipId: clipId,
@@ -3356,7 +3670,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       const kfKeys: Array<'scale' | 'x' | 'y' | 'rotation' | 'opacity'> = ['scale', 'x', 'y', 'rotation', 'opacity'];
       return {
         clips: s.clips.map((c) => {
-          if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'text' && c.kind !== 'adjustment')) {
+          if (!targetIds.has(c.id) || (c.kind !== 'video' && c.kind !== 'image' && c.kind !== 'text' && c.kind !== 'adjustment' && c.kind !== 'backdrop')) {
             return c;
           }
           let nextKf = c.keyframes;
@@ -3405,14 +3719,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
-  updateSelectedVideoFx: (patch) =>
+  updateSelectedVideoFx: (patch, clearKeys) =>
     set((s) => {
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
       if (targetIds.size === 0) return s;
       return {
         clips: s.clips.map((c) =>
           targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment' || c.kind === 'backdrop')
-            ? { ...c, videoFx: { ...(c.videoFx || {}), ...patch } }
+            ? { ...c, videoFx: mergeAndPruneVideoFx(c.videoFx, patch, clearKeys) }
             : c
         ),
       };
@@ -4165,6 +4479,92 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       `${shouldDisable ? 'Disabled' : 'Enabled'} ${selected.length} clip${selected.length > 1 ? 's' : ''}`,
       'info'
     );
+  },
+
+  setClipReviewFlag: (clipIds, flag, note) => {
+    const s = get();
+    const ids = new Set(clipIds);
+    if (ids.size === 0) return;
+    const trimmedNote = note !== undefined ? note.trim() : undefined;
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (!ids.has(c.id)) return c;
+        if (!flag) {
+          const next = { ...c };
+          delete next.reviewFlag;
+          delete next.reviewNote;
+          return next;
+        }
+        return {
+          ...c,
+          reviewFlag: flag,
+          ...(trimmedNote !== undefined ? { reviewNote: trimmedNote || undefined } : {}),
+        };
+      }),
+    });
+    const labels: Record<ReviewFlagType, string> = {
+      remove: 'Remove',
+      replace: 'Replace',
+      ai_edit: 'AI Edit',
+      review: 'Note / Fix',
+      keep: 'Keep (Hero)',
+    };
+    s.pushToast(
+      flag
+        ? `Flagged ${ids.size} clip${ids.size > 1 ? 's' : ''}: ${labels[flag]}`
+        : `Cleared flag on ${ids.size} clip${ids.size > 1 ? 's' : ''}`,
+      'info'
+    );
+  },
+
+  setAssetReviewFlag: (assetId, flag, note) => {
+    const s = get();
+    const asset = s.assets.find((a) => a.id === assetId);
+    if (!asset) return;
+    const trimmedNote = note !== undefined ? note.trim() : undefined;
+    set({
+      ...pushUndoSnapshot(s),
+      assets: s.assets.map((a) => {
+        if (a.id !== assetId) return a;
+        if (!flag) {
+          const next = { ...a };
+          delete next.reviewFlag;
+          delete next.reviewNote;
+          return next;
+        }
+        return {
+          ...a,
+          reviewFlag: flag,
+          ...(trimmedNote !== undefined ? { reviewNote: trimmedNote || undefined } : {}),
+        };
+      }),
+    });
+    s.pushToast(flag ? `Flagged "${asset.name}" (${flag})` : `Cleared flag on "${asset.name}"`, 'info');
+  },
+
+  clearAllReviewFlags: () => {
+    const s = get();
+    const hasAny = s.clips.some((c) => c.reviewFlag || c.reviewNote) || s.assets.some((a) => a.reviewFlag || a.reviewNote);
+    if (!hasAny) return;
+    set({
+      ...pushUndoSnapshot(s),
+      clips: s.clips.map((c) => {
+        if (!c.reviewFlag && !c.reviewNote) return c;
+        const next = { ...c };
+        delete next.reviewFlag;
+        delete next.reviewNote;
+        return next;
+      }),
+      assets: s.assets.map((a) => {
+        if (!a.reviewFlag && !a.reviewNote) return a;
+        const next = { ...a };
+        delete next.reviewFlag;
+        delete next.reviewNote;
+        return next;
+      }),
+    });
+    s.pushToast('Cleared all AI review flags', 'info');
   },
 
   copySelectedClips: () => {
@@ -5635,7 +6035,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       s.pushToast('Transitions apply to Video & Image clips — use Fade In/Out on Adjustment Layers or Text', 'info');
       return;
     }
-    const clampedDur = Math.max(150, Math.min(2500, Math.round(durationMs)));
+    const clampedDur = Math.max(100, Math.min(2500, Math.round(durationMs)));
     set({
       ...pushUndoSnapshot(s),
       clips: s.clips.map((c) => {
@@ -6177,6 +6577,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set({
       projectId: makeId('project'),
       projectName: 'Untitled Cut',
+      projectPosterDataUrl: null,
       assets: [],
       tracks: INITIAL_TRACKS,
       clips: [],
@@ -6242,6 +6643,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       setPlayheadClock(0);
       set({
         projectId: parsed.projectId || makeId('project'),
+        projectPosterDataUrl: typeof parsed.posterDataUrl === 'string' && parsed.posterDataUrl ? parsed.posterDataUrl : null,
         transcriptWords: words,
         projectName: parsed.name || 'Imported Project',
         aspectRatio: loadedAspect,

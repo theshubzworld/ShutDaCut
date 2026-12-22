@@ -482,6 +482,7 @@ export async function writeTitleOverlayFrame(req: {
 
 export async function endTitleOverlayEncode(req: {
   sessionId: string;
+  loopToDurationSec?: number;
 }): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   const session = sessions.get(req.sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
@@ -534,7 +535,48 @@ export async function endTitleOverlayEncode(req: {
       session.proc.stdin.end();
     }
     const res = await session.closed;
-    return res.ok ? { ok: true, filePath: session.filePath } : { ok: false, error: res.error };
+    if (!res.ok) return { ok: false, error: res.error };
+
+    // Fast zero-reencode stream-copy loop expansion so looped Music Backdrops stay 100% on Native Hardware GPU!
+    const targetSec = req.loopToDurationSec && req.loopToDurationSec > 0.25 ? req.loopToDurationSec : 0;
+    if (targetSec > 0 && session.filePath.toLowerCase().endsWith('.mp4')) {
+      const loopedPath = session.filePath.replace(/\.mp4$/i, '-loop.mp4');
+      const ffmpeg = resolveFfmpegPath();
+      const remuxOk = await new Promise<boolean>((resolve) => {
+        const remuxProc = spawn(
+          ffmpeg,
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-stream_loop',
+            '-1',
+            '-i',
+            session.filePath,
+            '-t',
+            targetSec.toFixed(3),
+            '-c',
+            'copy',
+            '-movflags',
+            '+faststart',
+            loopedPath,
+          ],
+          { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
+        );
+        remuxProc.on('error', () => resolve(false));
+        remuxProc.on('close', (code) => {
+          resolve(code === 0 && fs.existsSync(loopedPath) && fs.statSync(loopedPath).size > 256);
+        });
+      });
+      if (remuxOk) {
+        cleanupTitleOverlays([session.filePath]);
+        return { ok: true, filePath: loopedPath };
+      }
+      cleanupTitleOverlays([loopedPath]);
+    }
+
+    return { ok: true, filePath: session.filePath };
   } catch (err) {
     return { ok: false, error: String(err) };
   }

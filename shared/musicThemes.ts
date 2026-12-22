@@ -4,6 +4,7 @@ import type {
   ClipBackdropConfig,
   MediaAsset,
   MusicBackdropThemeId,
+  MusicThemeCategory,
   TimelineClip,
 } from './types';
 
@@ -18,6 +19,7 @@ export interface MusicBackdropPalette {
 export interface MusicThemeSpec {
   id: MusicBackdropThemeId;
   name: string;
+  category: MusicThemeCategory;
   shortDesc: string;
   mood: string;
   pairedLyricPreset: CaptionPresetId;
@@ -30,6 +32,15 @@ export interface MusicThemeSpec {
   defaultAudioReactive: boolean;
   previewCss: string;
 }
+
+export const MUSIC_THEME_CATEGORIES: Array<{ id: 'all' | MusicThemeCategory; label: string }> = [
+  { id: 'all', label: 'All (16)' },
+  { id: 'visualizer', label: 'Visualizer' },
+  { id: 'romantic', label: 'Romantic' },
+  { id: 'lofi', label: 'Lo-Fi' },
+  { id: 'stage', label: 'Stage' },
+  { id: 'devotional', label: 'Devotional' },
+];
 
 export const RICH_LYRIC_PRESETS: ReadonlySet<CaptionPresetId> = new Set<CaptionPresetId>([
   'apple_live',
@@ -67,6 +78,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'apple_aurora',
     name: 'Apple Aurora',
+    category: 'romantic',
     shortDesc: 'Silky drifting color mesh behind glowing sing-along lyrics',
     mood: 'Pop · Romantic · Hindi',
     pairedLyricPreset: 'apple_live',
@@ -88,6 +100,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'spotify_vinyl',
     name: 'Spotify Vinyl',
+    category: 'lofi',
     shortDesc: 'Blurred cover canvas with spinning vinyl record & kinetic pill lyrics',
     mood: 'Songs · Singles · Reels',
     pairedLyricPreset: 'active_pill',
@@ -109,6 +122,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'golden_bokeh',
     name: 'Golden Bokeh',
+    category: 'romantic',
     shortDesc: 'Warm out-of-focus bokeh orbs & drifting film dust for poetry',
     mood: 'Sufi · Acoustic · Slow-Reverb',
     pairedLyricPreset: 'poetry_serif',
@@ -130,6 +144,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'bass_halo',
     name: 'Bass Halo',
+    category: 'visualizer',
     shortDesc: 'Audio-reactive spectrum ring & energy wave synced to every beat',
     mood: 'EDM · Punjabi · Hip-Hop',
     pairedLyricPreset: 'beat_pop',
@@ -151,6 +166,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'rainy_night',
     name: 'Rainy Night',
+    category: 'lofi',
     shortDesc: 'Soft neon city window bokeh with animated falling rain streaks',
     mood: 'Lo-Fi · Sad · Late Night',
     pairedLyricPreset: 'glass_card',
@@ -172,6 +188,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'synthwave_grid',
     name: 'Synthwave Grid',
+    category: 'stage',
     shortDesc: 'Retro perspective neon horizon grid & glowing synth sun',
     mood: 'Phonk · Retro · Synth',
     pairedLyricPreset: 'beat_pop',
@@ -193,6 +210,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'deep_nebula',
     name: 'Deep Nebula',
+    category: 'devotional',
     shortDesc: 'Parallax twinkling starfield drifting through glowing cosmic mist',
     mood: 'Ambient · Devotional · Quotes',
     pairedLyricPreset: 'apple_live',
@@ -214,6 +232,7 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
   {
     id: 'silk_waves',
     name: 'Silk Waves',
+    category: 'stage',
     shortDesc: 'Layered translucent glowing silk ribbons with word-by-word reveal',
     mood: 'Chill · Storytelling · Minimal',
     pairedLyricPreset: 'word_reveal',
@@ -231,6 +250,182 @@ export const MUSIC_THEMES: MusicThemeSpec[] = [
     defaultAudioReactive: true,
     previewCss:
       'linear-gradient(150deg, #07111F 0%, #0C253E 45%, rgba(45,212,191,0.35) 68%, #07111F 100%)',
+  },
+  {
+    id: 'cassette_deck',
+    name: 'Cassette Deck',
+    category: 'lofi',
+    shortDesc: 'Retro spinning dual-spool cassette tape with warm analog haze',
+    mood: '90s · Lo-Fi · Nostalgic',
+    pairedLyricPreset: 'glass_card',
+    pairedLyricLabel: 'Glass Card',
+    defaultPaletteId: 'retro_amber',
+    palettes: [
+      { id: 'retro_amber', name: 'Retro Amber', primary: '#160F0A', secondary: '#B45309', accent: '#F59E0B' },
+      { id: 'midnight_tape', name: 'Midnight Tape', primary: '#0B1020', secondary: '#2563EB', accent: '#38BDF8' },
+      { id: 'cherry_90s', name: '90s Cherry', primary: '#1C0A12', secondary: '#BE123C', accent: '#FDA4AF' },
+      { id: 'mint_walkman', name: 'Mint Walkman', primary: '#071715', secondary: '#0D9488', accent: '#5EEAD4' },
+    ],
+    defaultSpeed: 1.0,
+    defaultIntensity: 0.9,
+    defaultDimForLyrics: 0.24,
+    defaultAudioReactive: true,
+    previewCss:
+      'radial-gradient(circle at 34% 46%, #0B0D12 0%, #0B0D12 8%, #F59E0B 10%, transparent 13%), radial-gradient(circle at 66% 46%, #0B0D12 0%, #0B0D12 8%, #F59E0B 10%, transparent 13%), linear-gradient(155deg, #160F0A 0%, #2C1A0E 55%, #120B07 100%)',
+  },
+  {
+    id: 'soundwave_bars',
+    name: 'Soundwave Bars',
+    category: 'visualizer',
+    shortDesc: 'Symmetrical floating equalizer bars with glowing reflection floor',
+    mood: 'Punjabi · Rap · Audiogram',
+    pairedLyricPreset: 'active_pill',
+    pairedLyricLabel: 'Active Pill',
+    defaultPaletteId: 'signal_wave',
+    palettes: [
+      { id: 'signal_wave', name: 'Signal Wave', primary: '#0A0B12', secondary: '#F28C28', accent: '#38BDF8' },
+      { id: 'neon_magenta', name: 'Neon Magenta', primary: '#120718', secondary: '#DB2777', accent: '#A855F7' },
+      { id: 'emerald_pulse', name: 'Emerald Pulse', primary: '#061411', secondary: '#10B981', accent: '#A3E635' },
+      { id: 'ice_chrome', name: 'Ice Chrome', primary: '#080D16', secondary: '#3B82F6', accent: '#E2E8F0' },
+    ],
+    defaultSpeed: 1.0,
+    defaultIntensity: 1.0,
+    defaultDimForLyrics: 0.18,
+    defaultAudioReactive: true,
+    previewCss:
+      'repeating-linear-gradient(90deg, transparent 0px, transparent 5px, rgba(56,189,248,0.65) 5px, rgba(242,140,40,0.75) 8px, transparent 8px, transparent 13px), linear-gradient(180deg, #0A0B12 0%, #161829 50%, #0A0B12 100%)',
+  },
+  {
+    id: 'firefly_night',
+    name: 'Firefly Night',
+    category: 'romantic',
+    shortDesc: 'Moonlit twilight haze with drifting glowing fireflies & light shafts',
+    mood: 'Sufi · Acoustic · Unplugged',
+    pairedLyricPreset: 'poetry_serif',
+    pairedLyricLabel: 'Poetry Serif',
+    defaultPaletteId: 'twilight_gold',
+    palettes: [
+      { id: 'twilight_gold', name: 'Twilight Gold', primary: '#07111A', secondary: '#1E3A5F', accent: '#FDE047' },
+      { id: 'emerald_forest', name: 'Forest Mist', primary: '#061412', secondary: '#115E59', accent: '#BEF264' },
+      { id: 'indigo_moon', name: 'Indigo Moon', primary: '#090A1C', secondary: '#3730A3', accent: '#FDBA74' },
+      { id: 'velvet_dusk', name: 'Velvet Dusk', primary: '#140B16', secondary: '#581C87', accent: '#FDE68A' },
+    ],
+    defaultSpeed: 0.9,
+    defaultIntensity: 0.92,
+    defaultDimForLyrics: 0.22,
+    defaultAudioReactive: true,
+    previewCss:
+      'radial-gradient(circle at 26% 36%, rgba(253,224,71,0.75) 0%, transparent 10%), radial-gradient(circle at 68% 48%, rgba(253,224,71,0.65) 0%, transparent 9%), radial-gradient(circle at 46% 72%, rgba(253,224,71,0.55) 0%, transparent 11%), linear-gradient(165deg, #07111A 0%, #10253B 100%)',
+  },
+  {
+    id: 'prism_tunnel',
+    name: 'Prism Tunnel',
+    category: 'visualizer',
+    shortDesc: 'Infinite 3D neon hexagonal rings zooming forward to every bass hit',
+    mood: 'EDM · Phonk · Club',
+    pairedLyricPreset: 'beat_pop',
+    pairedLyricLabel: 'Beat Pop',
+    defaultPaletteId: 'cyber_prism',
+    palettes: [
+      { id: 'cyber_prism', name: 'Cyber Prism', primary: '#090516', secondary: '#A855F7', accent: '#22D3EE' },
+      { id: 'hyper_crimson', name: 'Hyper Crimson', primary: '#13050B', secondary: '#F43F5E', accent: '#FB923C' },
+      { id: 'toxic_laser', name: 'Laser Acid', primary: '#06120B', secondary: '#10B981', accent: '#FACC15' },
+      { id: 'gold_vault', name: 'Gold Vault', primary: '#110D06', secondary: '#D97706', accent: '#FEF08A' },
+    ],
+    defaultSpeed: 1.1,
+    defaultIntensity: 1.0,
+    defaultDimForLyrics: 0.22,
+    defaultAudioReactive: true,
+    previewCss:
+      'repeating-radial-gradient(circle at 50% 48%, transparent 0px, transparent 9px, rgba(34,211,238,0.45) 10px, rgba(168,85,247,0.55) 12px, transparent 13px), linear-gradient(160deg, #090516 0%, #190B33 100%)',
+  },
+  {
+    id: 'sakura_drift',
+    name: 'Sakura Drift',
+    category: 'romantic',
+    shortDesc: 'Dreamy pastel twilight sky with softly tumbling petals & sunlit bokeh',
+    mood: 'Romantic · Soft Pop · Anime',
+    pairedLyricPreset: 'apple_live',
+    pairedLyricLabel: 'Apple Live',
+    defaultPaletteId: 'blossom_dusk',
+    palettes: [
+      { id: 'blossom_dusk', name: 'Blossom Dusk', primary: '#1D0E1D', secondary: '#9D174D', accent: '#FBCFE8' },
+      { id: 'peach_sunset', name: 'Peach Sunset', primary: '#211014', secondary: '#C2410C', accent: '#FED7AA' },
+      { id: 'lavender_sky', name: 'Lavender Sky', primary: '#130E24', secondary: '#6D28D9', accent: '#DDD6FE' },
+      { id: 'moon_ivory', name: 'Moon Ivory', primary: '#0F1524', secondary: '#334155', accent: '#F8FAFC' },
+    ],
+    defaultSpeed: 0.9,
+    defaultIntensity: 0.92,
+    defaultDimForLyrics: 0.22,
+    defaultAudioReactive: true,
+    previewCss:
+      'radial-gradient(ellipse at 32% 35%, rgba(251,207,232,0.55) 0%, transparent 18%), radial-gradient(ellipse at 70% 58%, rgba(244,114,182,0.48) 0%, transparent 22%), linear-gradient(155deg, #1D0E1D 0%, #4A1538 55%, #180A1C 100%)',
+  },
+  {
+    id: 'stage_beams',
+    name: 'Stage Beams',
+    category: 'stage',
+    shortDesc: 'Volumetric concert spotlights sweeping through atmospheric stage haze',
+    mood: 'Concert · Ballad · Dramatic',
+    pairedLyricPreset: 'apple_live',
+    pairedLyricLabel: 'Apple Live',
+    defaultPaletteId: 'arena_gold',
+    palettes: [
+      { id: 'arena_gold', name: 'Arena Gold', primary: '#090B11', secondary: '#D97706', accent: '#FEF08A' },
+      { id: 'royal_blue', name: 'Royal Stage', primary: '#070D1B', secondary: '#2563EB', accent: '#7DD3FC' },
+      { id: 'crimson_show', name: 'Crimson Show', primary: '#14070D', secondary: '#E11D48', accent: '#FDBA74' },
+      { id: 'violet_live', name: 'Violet Live', primary: '#0D0819', secondary: '#9333EA', accent: '#F0ABFC' },
+    ],
+    defaultSpeed: 1.0,
+    defaultIntensity: 0.95,
+    defaultDimForLyrics: 0.24,
+    defaultAudioReactive: true,
+    previewCss:
+      'conic-gradient(from 165deg at 20% 0%, transparent 0deg, rgba(254,240,138,0.42) 14deg, transparent 28deg), conic-gradient(from 195deg at 80% 0%, transparent 0deg, rgba(217,119,6,0.45) 14deg, transparent 28deg), linear-gradient(180deg, #090B11 0%, #171B26 100%)',
+  },
+  {
+    id: 'pulse_ripples',
+    name: 'Pulse Ripples',
+    category: 'lofi',
+    shortDesc: 'Concentric dark water sonar ripples radiating outward on every beat',
+    mood: 'Sad · Slow-Reverb · Minimal',
+    pairedLyricPreset: 'word_reveal',
+    pairedLyricLabel: 'Word Reveal',
+    defaultPaletteId: 'midnight_ripple',
+    palettes: [
+      { id: 'midnight_ripple', name: 'Midnight Pool', primary: '#070D17', secondary: '#0284C7', accent: '#7DD3FC' },
+      { id: 'heartbreak_rose', name: 'Heartbreak Rose', primary: '#140911', secondary: '#BE185D', accent: '#FDA4AF' },
+      { id: 'obsidian_gold', name: 'Obsidian Gold', primary: '#0D0B09', secondary: '#B45309', accent: '#FDE68A' },
+      { id: 'silver_mist', name: 'Silver Mist', primary: '#0A0D12', secondary: '#475569', accent: '#E2E8F0' },
+    ],
+    defaultSpeed: 0.9,
+    defaultIntensity: 0.92,
+    defaultDimForLyrics: 0.2,
+    defaultAudioReactive: true,
+    previewCss:
+      'radial-gradient(circle at 50% 48%, rgba(125,211,252,0.22) 0%, transparent 18%, rgba(2,132,199,0.4) 24%, transparent 27%, rgba(125,211,252,0.3) 38%, transparent 41%, #070D17 75%)',
+  },
+  {
+    id: 'sacred_embers',
+    name: 'Sacred Mandala',
+    category: 'devotional',
+    shortDesc: 'Slowly rotating golden temple mandala halo with rising diya embers',
+    mood: 'Bhajan · Devotional · Festive',
+    pairedLyricPreset: 'poetry_serif',
+    pairedLyricLabel: 'Poetry Serif',
+    defaultPaletteId: 'temple_saffron',
+    palettes: [
+      { id: 'temple_saffron', name: 'Temple Saffron', primary: '#1A0B05', secondary: '#EA580C', accent: '#FDE047' },
+      { id: 'divine_lotus', name: 'Divine Lotus', primary: '#1B0914', secondary: '#BE185D', accent: '#FDBA74' },
+      { id: 'krishna_peacock', name: 'Peacock Blue', primary: '#071420', secondary: '#0E7490', accent: '#FACC15' },
+      { id: 'shiva_indigo', name: 'Rudra Indigo', primary: '#0A0A1B', secondary: '#4338CA', accent: '#F59E0B' },
+    ],
+    defaultSpeed: 0.75,
+    defaultIntensity: 0.95,
+    defaultDimForLyrics: 0.22,
+    defaultAudioReactive: true,
+    previewCss:
+      'radial-gradient(circle at 50% 44%, rgba(253,224,71,0.55) 0%, rgba(234,88,12,0.38) 26%, transparent 52%), linear-gradient(180deg, #1A0B05 0%, #2E1206 100%)',
   },
 ];
 

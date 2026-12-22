@@ -2,6 +2,68 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.37 — Flagship Project Hub Redesign & Auto-Saved Graded Hero Posters
+
+- **Spacious 4–5 Column Project Hub (`ProjectHub.tsx`):** Upgraded card sizing (`300px` min-width, up to `264px` height, `16px` gap) to eliminate cramped 8-column title truncation and empty bottom-half void; moved `Files & Exports` to a crisp metadata-row pill so project names get full width; combined aspect + fps into a single frosted glass badge; and applied upper-bias face-aware thumbnail framing (`object-[50%_20%]`) so portrait/close-up thumbnails never chop faces.
+- **Unified Visual Hierarchy (`ProjectHub.tsx`):** Tightened the *Start a New Cut* aspect-ratio selector into compact horizontal format pills, unified `+ Create Project` with the active theme's primary accent, aligned *Browse Recovery* with the studio panel surface, and toned down the footer *Support ShutDaCut* button into a refined glass pill.
+- **Auto-Saved Live Graded Hero Posters (`posterCapture.ts`, `PreviewStage.tsx`, `editorStore.ts`):** Every project save now automatically captures a compact `480×270` JPEG poster frame directly from the live graded Cinema Monitor (`posterDataUrl`, rejecting blank/black frames) so Project Hub cards display your actual graded edit rather than raw `0.0s` source frames.
+
+## 0.8.36 — Manual Timeline Stretching for Transcribed Lyrics & Captions
+
+- **Unlocked Left/Right Edge Stretching on Word-Timed Lyrics (`captionTiming.ts`):** Dragging the left or right edge of a transcribed/word-timed lyric or caption clip on the timeline now freely extends how early it appears or how long it stays on screen (ideal for held vocal notes and reverb tails), while preserving exact word-level highlight timestamps, SRT export timings, inward word-trimming, blade splits, and full Undo/Redo.
+
+## 0.8.35 — Post-Audit Edge-Case Hardening
+
+- **Audit Fixes (`exporter.ts`, `editorStore.ts`, `batchEdits.ts`, `mcpHandler.ts`):** Guarded `layerClips` collection in `writeNativeGpuManifest` against asset-less clips so mid-stack Adjustment Layer `afterClipCount` Z-order stays strictly locked to `clipIdx`; preserved speed-ramp curve slicing (`sliceRamp`) on `<50ms` edge-stub branches in `rippleDeleteRange`; blocked accidental `assetId` swap on `backdrop` clips; and aligned `audit_timeline_health.hardwareGpuCheck` 1:1 with `getNativeGpuFallbackReason` (covering Adjustment Layer opacity keyframes, spatial transforms, and styled non-template captions).
+
+## 0.8.34 — Zero-Fallback Native Hardware GPU (Mid-Stack LUTs, GPU Smooth Slow-Mo & Standalone Fades) + 52-Tool MCP Mastering Suite
+
+- **Eliminated 3 Major Hardware GPU → Vulkan/FFmpeg Fallbacks (`shutdacut_gpu_render.cpp`, `electron/exporter.ts`):**
+  - **Mid-Stack Z-Order Adjustment Layers:** `shutdacut-gpu-render.exe` now applies each Adjustment Layer at its exact track Z-order boundary (`afterClipCount`), allowing logos, watermarks, PiP, and B-roll stacked *above* a Master LUT to stay 100% on Native Direct3D 11 Hardware GPU instead of falling back to Vulkan/FFmpeg.
+  - **GPU Temporal Frame-Blended `smoothSlowMo`:** Added VRAM-resident previous-frame blending (`prevGpuNv12` + HLSL `slowMoParams`) directly inside `shutdacut-gpu-render.exe` so `smoothSlowMo: true` slow-motion clips render smoothly at full Hardware GPU speed instead of forcing slow FFmpeg CPU `minterpolate` fallback.
+  - **Standalone `fade` / `dissolve` / `film_dissolve` / `dip_black`:** Standalone opening/overlay fades with no adjacent predecessor now fold directly into Hardware GPU `fadeInMs` with 1:1 alpha parity.
+- **52-Tool MCP Mastering Suite (`mcp/server.ts`, `mcpHandler.ts`, `editorStore.ts`):**
+  - **`ripple_delete_range` (P0):** Premiere-style Sync-Lock Multi-Track Ripple Delete in 1 atomic Undo step — deletes interior clips/markers, shifts downstream clips & markers across synced tracks, trims spanning music/adjustment/overlay layers without breaking crossfades, and splices spanning video/dialogue clips.
+  - **`audit_timeline_health` (P1):** One-call Mastering QC & Hardware GPU Readiness tool flagging double-stacked LUTs/looks/FX, invalid/overlong transitions, legacy `4_grid` double-scaling, choppy slow-mo missing `smoothSlowMo`, unmuted camera audio over music, V1 gaps/overlaps, unresolved review flags, and any remaining Hardware GPU blockers.
+  - **Clean `videoFx` Key Pruning + `clearVideoFx` + `resetClipFinish` (P1):** Setting any `videoFx` value to `0`/`false`/`null` or passing `clearVideoFx[]` now deletes keys cleanly from `.sdcproj`; `resetClipFinish: true` strips clip-level `look`/`fadedFilm`/`vignette`/`sharpen` in one batch call.
+  - **`apply_transition` `type: "none"` Ergonomics (P2):** `durationMs` is now optional and ignored when clearing a transition with `type: "none"`.
+  - **Live MCP `notifications/tools/list_changed` (P2):** `mcp/server.ts` tracks ShutDaCut's bridge version and pushes `sendToolListChanged()` automatically after app upgrades.
+
+## 0.8.33 — Cross-Drive Safe Project Archiving (`EXDEV` Fix)
+
+- **Cross-Drive Archive Support (`electron/workspace.ts`):** Added a safe `EXDEV` fallback (`cpSync` + `rmSync`) in `archiveProjectFile` so archiving or restoring projects stored on a different drive (e.g., `E:\` → `C:\Users\...\Projects\_Archive\`) succeeds cleanly instead of throwing `EXDEV: cross-device link not permitted`.
+
+## 0.8.32 — Viewport-Clamped Context Menus & Smart Active-Clip Previews
+
+- **Zero-Crop Right-Click Context Menus (`TimelineDock.tsx`, `MediaPool.tsx`):** Context menus now measure their actual rendered DOM `getBoundingClientRect()` on mount and clamp strictly within the viewport (`8px` safe margin on all 4 edges), preventing bottom-edge clipping on tall clip menus.
+- **Smart Project Hub & LUT Library Previews (`electron/workspace.ts`, `EffectsLibrary.tsx`):** Fixed random/black preview cards caused by blindly picking `assets[0]` (e.g. a transparent logo PNG or unused Media Pool clip). Project Hub now prioritizes `posterDataUrl` → first real `track-v1` timeline clip → video assets before overlays; the LUT library now previews directly on the **currently selected visual clip** (or first `track-v1` clip).
+
+## 0.8.31 — Project Hub Archive / Unarchive & Active/Archived Tabs
+
+- **1-Click Project Archiving (`electron/workspace.ts`, `main.ts`, `preload.ts`, `ProjectHub.tsx`):** Added an **Archive / Restore** quick-action button on every project card in **Your Projects** that cleanly moves structured project folders or flat `.sdcproj` files between `Projects/` and `Projects/_Archive/` (preserving recent-project links and active editor paths), paired with an **Active (N) | Archived (M)** switcher right next to the Your Projects header.
+
+## 0.8.30 — Portal Right-Click Context Menus & AI Review Flags (Timeline + Media Pool + MCP)
+
+- **Fixed Clipped Right-Click Clip Menus (`TimelineDock.tsx`, `MediaPool.tsx`):** Rendered both the Timeline clip context menu and a new Media Pool asset context menu through `ReactDOM.createPortal(..., document.body)` at `z-[9999]`, preventing glass/blur themes (`nixtio`, etc.) from clipping `position: fixed` menus inside `overflow-hidden` panels.
+- **Color-Coded AI Review Flags & Notes (`types.ts`, `editorStore.ts`, `TimelineDock.tsx`, `MediaPool.tsx`):** Right-click any Timeline clip (video, audio/music, title, overlay, adjustment) or Media Pool asset to flag it for AI review (`Remove`, `Replace`, `AI Edit`, `Note`, `Keep`) with an optional 1-line note — saved inside `.sdcproj`, displayed as crisp colored stripes & badges on the timeline, with a `Flags (N)` toolbar jump/clear button.
+- **MCP Flagged-Clip Inspection (`mcp/server.ts`, `mcpHandler.ts`, `batchEdits.ts`):** Added `flaggedOnly` and `flagType` filters to `get_timeline_state` plus `reviewFlag` / `reviewNote` editing & clearing in `edit_clip` and `batch_edit_timeline` for effortless human-to-AI review loops.
+
+## 0.8.29 — Full 50-Tool MCP Schema Compatibility, In-Place Asset Swap & Time-Range Inspection
+
+- **Restored All 50 MCP Tools on Strict Draft-07 Clients (`mcp/server.ts`):** Replaced Zod `z.tuple(...)` (which emitted Draft 2020-12 `prefixItems` and caused strict MCP clients to silently drop 6 core tools: `edit_clip`, `batch_edit_timeline`, `preview_timeline_edits`, `add_clip_to_timeline`, `batch_add_clips`, and `create_custom_lut`) with standard `z.array(z.number()).min(N).max(N)` schemas — verified 50/50 tools registered with zero Draft-2020 schema keys.
+- **In-Place Clip Asset Replacement (`mcp/server.ts`, `mcpHandler.ts`, `batchEdits.ts`):** Added `assetId` support to `edit_clip`, `batch_edit_timeline`, and `preview_timeline_edits` to swap a clip's media asset in place while preserving timeline slot, color grade, transitions, speed, and transforms (with media-kind validation, `sourceDurationMs` sync, and safe `sourceStartMs` clamping).
+- **Time-Range Filtering for `get_timeline_state` (`mcp/server.ts`, `mcpHandler.ts`):** Added optional `startMs` / `endMs` overlap filters so agents can inspect targeted sections of large multi-hundred-clip timelines without payload bloat.
+
+## 0.8.28 — 16 Procedural Animated Music Themes (+8 New Studio Animations & Mood Filter Pills)
+
+- **8 New Procedural Animated Music Backdrops (`8 → 16` in `musicThemes.ts`, `musicBackdropRenderer.ts`, `EffectsLibrary.tsx`, `InspectorPanel.tsx`):** Added **Cassette Deck** (retro spinning dual-spool cassette tape with VU meter & optional cover-art backdrop), **Soundwave Bars** (symmetrical floating audio-reactive equalizer with reflection floor), **Firefly Night** (moonlit twilight shafts with drifting glowing fireflies), **Prism Tunnel** (infinite 3D neon hexagonal rings pulsing on bass hits), **Sakura Drift** (tumbling pastel petals & sunlit dusk haze), **Stage Beams** (volumetric sweeping concert spotlights & stage haze), **Pulse Ripples** (minimalist concentric sonar/heartbeat water ripples), and **Sacred Mandala** (rotating golden lotus mandala halo with rising diya embers) — each with 4 palettes, live hover preview, audio reactivity, and 100% Hardware GPU export.
+- **Mood Category Filter Pills (`Effects → Themes`):** Added instant filter tabs (`All (16) | Visualizer | Romantic | Lo-Fi | Stage | Devotional`) plus a scrollable quick-pick strip in **Captions & Lyrics**.
+
+## 0.8.27 — Hardware GPU First (Eliminated Unnecessary Vulkan Fallbacks & 15× Faster Music Theme Prep)
+
+- **Restored Hardware GPU Fast Path (`exporter.ts`):** Unblocked all 7 features already natively rendered by `shutdacut-gpu-render.exe` in HLSL/Direct2D — **`fadedFilm`** (now with matching lifted shadows in `mapColorToNative`), **`borderRadius`**, **`chromaKey`/`lumaKey`**, **`linear` masks**, **`dip_black`/`dip_white` transitions**, and **caption `fadeIn/fadeOut` & `bgColor` pills** (including default `minimal` and `karaoke` presets). Added explicit fallback-reason telemetry so if a rare FFmpeg-only filter ever triggers a fallback, the exact cause is logged immediately.
+- **10×–25× Faster Music Theme & Lyric Export + 100% Hardware GPU (`titleExporter.ts`, `titleOverlayEncoder.ts`, `editorStore.ts`):** Baked ambient Music Backdrops at crisp GPU-upscaled resolution (`720px` ambient / `1080px` vector, `24fps` audio-reactive) with live `%` telemetry ticks; expanded non-reactive 8-second loops via instant zero-reencode `-stream_loop -1 -c copy` remuxing (`< 0.1s`, `loop: false`) so looped Music Themes stay 100% on Native Hardware GPU; added word-boundary hold coalescing for all 6 rich Music Lyric styles (~25× fewer IPC frames); and enabled Inspector opacity/transform edits on `backdrop` clips.
+
 ## 0.8.26 — 1-Click Animated Music Themes (8 Procedural Backdrops + 6 Music Lyric Styles)
 
 - **1-Click Animated Music Backdrops (`musicThemes.ts`, `musicBackdropRenderer.ts`, `EffectsLibrary.tsx`, `ScriptPanel.tsx`, `InspectorPanel.tsx`):** Added a new **Themes** tab in Effects Library (plus a quick 1-click strip inside **Captions & Lyrics**) with **8 procedural animated backgrounds** — *Apple Aurora*, *Spotify Vinyl* (blurred album art + spinning record), *Golden Bokeh*, *Bass Halo* (64-bar audio-reactive spectrum ring), *Rainy Night*, *Synthwave Grid*, *Deep Nebula*, and *Silk Waves*. Hovering live-previews both the backdrop and paired lyric style on the Cinema Monitor; 1 click fits the backdrop to the full song on `V1` (or swaps themes in-place) with customizable color palettes, 3-color pickers, motion speed, intensity, **Audio Reactive (Bass Pulse)**, **Dim for Lyrics**, and cover-art selection.

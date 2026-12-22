@@ -60,6 +60,27 @@ function loadBridgeInfo(): BridgeInfo {
   );
 }
 
+let lastSeenBridgeVersion: string | null = null;
+let mcpConnected = false;
+
+function observeBridgeVersion(bridgeVersion?: string): void {
+  if (!bridgeVersion) return;
+  if (lastSeenBridgeVersion !== null && lastSeenBridgeVersion !== bridgeVersion) {
+    lastSeenBridgeVersion = bridgeVersion;
+    if (mcpConnected) {
+      try {
+        server.sendToolListChanged();
+      } catch {
+        // Ignore if client does not support list_changed notifications
+      }
+    }
+    return;
+  }
+  if (lastSeenBridgeVersion === null) {
+    lastSeenBridgeVersion = bridgeVersion;
+  }
+}
+
 function callBridge(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
   const info = loadBridgeInfo();
   const payload = JSON.stringify({ method, params });
@@ -94,6 +115,7 @@ function callBridge(method: string, params: Record<string, unknown> = {}): Promi
               reject(new Error(parsed.error || `ShutDaCut returned HTTP ${res.statusCode}`));
               return;
             }
+            observeBridgeVersion(info.version);
             resolve(parsed.data);
           } catch {
             reject(new Error(`Invalid response from ShutDaCut (HTTP ${res.statusCode}): ${text.slice(0, 200)}`));
@@ -172,10 +194,12 @@ const transitionTypeSchema = z.enum([
   'circleopen',
 ]);
 
+const reviewFlagSchema = z.enum(['remove', 'replace', 'ai_edit', 'review', 'keep']);
+
 const speedCurveSchema = z.enum(['none', 'montage', 'hero', 'bullet', 'jump_cut', 'flash_in', 'flash_out', 'custom']);
 
 const speedCurvePointsSchema = z
-  .array(z.tuple([z.number().min(0).max(1), z.number().min(0.1).max(8)]))
+  .array(z.array(z.number()).min(2).max(2))
   .min(2)
   .describe('Custom speed ramp control points: array of [normalizedProgress 0..1, relativeSpeedMultiplier 0.1..8]');
 
@@ -390,6 +414,10 @@ server.tool(
     includeMarkers: z.boolean().optional().describe('Include markers[] array (default true)'),
     trackId: z.string().optional().describe('Optional filter: only return clips on this track ID'),
     clipIds: z.array(z.string()).optional().describe('Optional filter: only return clips matching these IDs'),
+    startMs: z.number().min(0).optional().describe('Optional time-range filter start (ms): include clips overlapping [startMs, endMs]'),
+    endMs: z.number().min(0).optional().describe('Optional time-range filter end (ms): include clips overlapping [startMs, endMs]'),
+    flaggedOnly: z.boolean().optional().describe('Only return clips (and assets, if includeAssets is true) that have an AI reviewFlag set'),
+    flagType: reviewFlagSchema.optional().describe('Optional filter: only return clips/assets with this specific reviewFlag ("remove" | "replace" | "ai_edit" | "review" | "keep")'),
   },
   async (args) => {
     try {
@@ -568,6 +596,8 @@ server.tool(
           volume: z.number().min(0).max(2).optional(),
           muted: z.boolean().optional(),
           disabled: z.boolean().optional(),
+      reviewFlag: reviewFlagSchema.nullable().optional(),
+      reviewNote: z.string().nullable().optional(),
           fadeInMs: z.number().min(0).optional(),
           fadeOutMs: z.number().min(0).optional(),
           name: z.string().optional(),
@@ -604,6 +634,7 @@ server.tool(
   'Modify a clip’s position, track, trim duration, speed/speedCurve, volume, fades, audioFx, animation, keyframes, mask, chromaKey, text/title typography, disabled/muted flags, or full transform (including crop, borderRadius, flipH/V, blendMode). Full Undo supported.',
   {
     clipId: z.string().min(1).describe('Clip ID from get_timeline_state'),
+    assetId: z.string().min(1).optional().describe('Swap the clip’s media source asset in place while preserving timeline position, duration, color grade, transitions, and transform'),
     name: z.string().optional(),
     startMs: z.number().min(0).optional().describe('Move clip to this timeline start time (ms)'),
     trackId: z.string().optional().describe('Move clip to this track ID'),
@@ -622,6 +653,8 @@ server.tool(
     fadeInMs: z.number().min(0).optional().describe('Fade-in duration (ms)'),
     fadeOutMs: z.number().min(0).optional().describe('Fade-out duration (ms)'),
     disabled: z.boolean().optional().describe('Mute/hide clip without deleting'),
+    reviewFlag: reviewFlagSchema.nullable().optional().describe('Set or clear (null) the clip’s AI review flag'),
+    reviewNote: z.string().nullable().optional().describe('Set or clear (null) the clip’s AI review note'),
     text: z.string().optional().describe('Updated primary text (for text/title clips)'),
     subtitle: z.string().optional().describe('Updated subtitle line (for motion title clips)'),
     wrapHeadline: z.boolean().optional().describe('Enable or disable headline wrapping on supported motion titles'),
@@ -865,6 +898,14 @@ server.tool(
     durationMs: z.number().min(500).optional().describe('Adjustment Layer duration (ms)'),
     color: colorSchema.optional(),
     videoFx: videoFxSchema.optional(),
+    clearVideoFx: z
+      .array(z.string().min(1))
+      .optional()
+      .describe('Explicit Video FX keys to remove cleanly from clip.videoFx (e.g. ["vhsRetro", "oldFilm"])'),
+    resetClipFinish: z
+      .boolean()
+      .optional()
+      .describe('Reset clip-level look, fadedFilm, vignette, and sharpen before applying color (useful when promoting finish to an Adjustment Layer)'),
     ...summaryResponseParams,
   },
   async (args) => {
@@ -878,18 +919,28 @@ server.tool(
 
 server.tool(
   'batch_apply_color_and_fx',
-  'Grade or apply Video FX / 3D LUTs across many clips in a single atomic Undo step — either uniformly via clipIds[] / trackId or individually via operations[]. Compact response by default.',
+  'Grade or apply Video FX / 3D LUTs across many clips in a single atomic Undo step — either uniformly via clipIds[] / trackId or individually via operations[]. Automatically prunes 0/false videoFx keys and supports clearVideoFx[] and resetClipFinish. Compact response by default.',
   {
     clipIds: z.array(z.string().min(1)).optional().describe('Apply shared color/videoFx to these clip IDs'),
     trackId: z.string().optional().describe('Apply shared color/videoFx to all visual/adjustment clips on this track'),
     color: colorSchema.optional(),
     videoFx: videoFxSchema.optional(),
+    clearVideoFx: z
+      .array(z.string().min(1))
+      .optional()
+      .describe('Video FX keys to cleanly prune from every targeted clip'),
+    resetClipFinish: z
+      .boolean()
+      .optional()
+      .describe('Reset clip-level look, fadedFilm, vignette, and sharpen on every targeted clip before applying color'),
     operations: z
       .array(
         z.object({
           clipId: z.string().min(1),
           color: colorSchema.optional(),
           videoFx: videoFxSchema.optional(),
+          clearVideoFx: z.array(z.string().min(1)).optional(),
+          resetClipFinish: z.boolean().optional(),
         })
       )
       .optional()
@@ -934,9 +985,9 @@ server.tool(
       exposure: z.number().min(-0.3).max(0.3).optional(),
       saturation: z.number().min(0).max(1.8).optional().describe('Global saturation multiplier (1.0 = neutral)'),
       vibrance: z.number().min(-0.4).max(0.6).optional(),
-      shadows: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Shadows RGB split-tone [-0.25..0.25]'),
-      midtones: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Midtones RGB split-tone [-0.25..0.25]'),
-      highlights: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Highlights RGB split-tone [-0.25..0.25]'),
+      shadows: z.array(z.number()).min(3).max(3).optional().describe('Shadows RGB split-tone [r, g, b] in [-0.25..0.25]'),
+      midtones: z.array(z.number()).min(3).max(3).optional().describe('Midtones RGB split-tone [r, g, b] in [-0.25..0.25]'),
+      highlights: z.array(z.number()).min(3).max(3).optional().describe('Highlights RGB split-tone [r, g, b] in [-0.25..0.25]'),
       hueShift: z
         .object({
           red: z.number().min(-45).max(45).optional(),
@@ -962,9 +1013,9 @@ server.tool(
       skinProtect: z.number().min(0).max(1).optional().describe('Protect skin tones (~15-38 deg) from casts/shifts (0..1)'),
       mono: z
         .object({
-          weights: z.tuple([z.number(), z.number(), z.number()]),
-          shadowTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
-          highlightTint: z.tuple([z.number(), z.number(), z.number()]).optional(),
+          weights: z.array(z.number()).min(3).max(3).describe('RGB luminance weights [r, g, b]'),
+          shadowTint: z.array(z.number()).min(3).max(3).optional().describe('Shadow tint RGB [r, g, b]'),
+          highlightTint: z.array(z.number()).min(3).max(3).optional().describe('Highlight tint RGB [r, g, b]'),
         })
         .optional(),
     }),
@@ -986,11 +1037,16 @@ server.tool(
 
 server.tool(
   'apply_transition',
-  'Add a true A→B cut-seam transition (Cross Dissolve, Film Dissolve, Dip to Black, Wipe, Slide, Zoom, Iris) to the start of a clip.',
+  'Add a true A→B cut-seam transition (Cross Dissolve, Film Dissolve, Dip to Black, Wipe, Slide, Zoom, Iris) to the start of a clip, or pass type:"none" to clear it.',
   {
     clipId: z.string().min(1).describe('Clip ID receiving the incoming transition'),
     type: transitionTypeSchema.default('dissolve'),
-    durationMs: z.number().min(100).max(2500).default(500),
+    durationMs: z
+      .number()
+      .min(0)
+      .max(2500)
+      .optional()
+      .describe('Transition duration in ms (100..2500, default 500; optional and ignored when type is "none")'),
     ...summaryResponseParams,
   },
   async (args) => {
@@ -1004,21 +1060,21 @@ server.tool(
 
 server.tool(
   'batch_apply_transition',
-  'Apply cut-seam transitions across many clips in a single atomic Undo step — via per-clip operations[] or uniformly across clipIds[] / trackId (with skipFirst:true by default on trackId). Compact response by default.',
+  'Apply or clear cut-seam transitions across many clips in a single atomic Undo step — via per-clip operations[] or uniformly across clipIds[] / trackId (with skipFirst:true by default on trackId). Compact response by default.',
   {
     operations: z
       .array(
         z.object({
           clipId: z.string().min(1),
           type: transitionTypeSchema,
-          durationMs: z.number().min(100).max(2500).default(500),
+          durationMs: z.number().min(0).max(2500).optional(),
         })
       )
       .optional(),
     clipIds: z.array(z.string().min(1)).optional(),
     trackId: z.string().optional(),
     type: transitionTypeSchema.optional(),
-    durationMs: z.number().min(100).max(2500).optional(),
+    durationMs: z.number().min(0).max(2500).optional(),
     skipFirst: z.boolean().default(true).describe('When using trackId, skip the first clip on the track so the opening clip has no seam transition'),
     ...summaryResponseParams,
   },
@@ -1489,6 +1545,7 @@ const batchOperations = z
   .array(
     z.object({
       clipId: z.string().min(1),
+      assetId: z.string().min(1).optional(),
       trackId: z.string().optional(),
       name: z.string().optional(),
       startMs: z.number().min(0).optional(),
@@ -1503,6 +1560,8 @@ const batchOperations = z
       volume: z.number().min(0).max(2).optional(),
       muted: z.boolean().optional(),
       disabled: z.boolean().optional(),
+      reviewFlag: reviewFlagSchema.nullable().optional(),
+      reviewNote: z.string().nullable().optional(),
       voiceEnhance: z.boolean().optional(),
       fadeInMs: z.number().min(0).optional(),
       fadeOutMs: z.number().min(0).optional(),
@@ -1545,6 +1604,51 @@ server.tool(
 );
 
 server.tool(
+  'ripple_delete_range',
+  'Premiere-style Sync-Lock Multi-Track Ripple Delete in a single atomic Undo step: deletes clips inside [startMs, endMs], shifts later clips & markers left by -(endMs - startMs) across all synced tracks, trims spanning music/adjustment/overlay layers cleanly without breaking crossfades, and splices spanning video/dialogue clips.',
+  {
+    startMs: z.number().min(0).describe('Range start time in ms'),
+    endMs: z.number().min(10).describe('Range end time in ms (must be > startMs)'),
+    trimSpanningTracks: z
+      .array(z.string().min(1))
+      .optional()
+      .describe('Optional track IDs, roles ("music", "overlay"), or clip kinds ("adjustment", "image") whose spanning clips should trim by -cutMs instead of splicing. Defaults to music tracks + adjustment/image/backdrop/text layers.'),
+    excludeTrackIds: z
+      .array(z.string().min(1))
+      .optional()
+      .describe('Optional track IDs to leave completely untouched (excluded from sync-lock ripple)'),
+    ...summaryResponseParams,
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('ripple_delete_range', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'audit_timeline_health',
+  'One-call Mastering QC & Hardware GPU Readiness audit of the active timeline: detects double-stacked LUTs/looks/FX between clips and Adjustment Layers, invalid or overlong transitions, legacy split-screen double-scaling, choppy slow-mo missing smoothSlowMo, unmuted camera audio clashing with music, V1 gaps/overlaps, unresolved review flags, and any Native Direct3D 11 Hardware GPU render blockers.',
+  {
+    minEffectiveFps: z
+      .number()
+      .min(10)
+      .max(60)
+      .optional()
+      .describe('Minimum effective frame rate (sourceFps * speed) below which slow-mo without smoothSlowMo is flagged (defaults to min(projectFps, 24))'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('audit_timeline_health', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
   'undo',
   'Undo the most recent timeline edit in ShutDaCut.',
   { ...summaryResponseParams },
@@ -1573,6 +1677,20 @@ server.tool(
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
+  mcpConnected = true;
+  try {
+    observeBridgeVersion(loadBridgeInfo().version);
+  } catch {
+    // ShutDaCut may not be running yet
+  }
+  const bridgePoll = setInterval(() => {
+    try {
+      observeBridgeVersion(loadBridgeInfo().version);
+    } catch {
+      // Ignore while ShutDaCut is closed or restarting
+    }
+  }, 15_000);
+  bridgePoll.unref();
 }
 
 main().catch((err) => {

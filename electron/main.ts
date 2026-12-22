@@ -51,6 +51,7 @@ import {
 import {
   clearProjectAutosave,
   saveProjectAtomic,
+  archiveProjectFile,
   deleteProjectFile,
   duplicateProjectFile,
   getWorkspaceInfo,
@@ -700,7 +701,7 @@ function registerIpc(): void {
     (_ev, req: { sessionId: string; rgba: Uint8Array; repeat?: number; x?: number; y?: number; w?: number; h?: number }) =>
       writeTitleOverlayFrame(req)
   );
-  ipcMain.handle('sdc:title-overlay-end', (_ev, req: { sessionId: string }) =>
+  ipcMain.handle('sdc:title-overlay-end', (_ev, req: { sessionId: string; loopToDurationSec?: number }) =>
     endTitleOverlayEncode(req)
   );
   ipcMain.handle('sdc:title-overlay-cleanup', (_ev, filePaths: string[]) => {
@@ -850,6 +851,9 @@ function registerIpc(): void {
   });
 
   ipcMain.handle('sdc:list-projects', () => listWorkspaceProjects());
+  ipcMain.handle('sdc:archive-project', (_ev, filePath: string, archived: boolean) =>
+    archiveProjectFile(filePath, Boolean(archived))
+  );
   ipcMain.handle('sdc:recover-copy', (_ev, file:string) => {
     if (!readProjectAutosave(file)) throw new Error('This backup is missing or unreadable.');
     const copy = duplicateProjectFile(file,true);
