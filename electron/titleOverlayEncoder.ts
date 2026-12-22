@@ -242,7 +242,7 @@ export function beginTitleOverlayEncode(req: {
   width: number;
   height: number;
   fps: number;
-  format?: 'sdctitle' | 'mkv';
+  format?: 'sdctitle' | 'mkv' | 'mp4';
 }): { ok: boolean; sessionId?: string; filePath?: string; error?: string } {
   try {
     const w = Math.max(2, req.width - (req.width % 2));
@@ -275,33 +275,63 @@ export function beginTitleOverlayEncode(req: {
     }
 
     const ffmpeg = resolveFfmpegPath();
-    const filePath = path.join(os.tmpdir(), `shutdacut-title-${sessionId}.mkv`);
-
-    const proc = spawn(
-      ffmpeg,
-      [
-        '-y',
-        '-hide_banner',
-        '-loglevel',
-        'error',
-        '-f',
-        'rawvideo',
-        '-pix_fmt',
-        'rgba',
-        '-s',
-        `${w}x${h}`,
-        '-r',
-        String(fps),
-        '-i',
-        'pipe:0',
-        '-c:v',
-        'utvideo',
-        '-pix_fmt',
-        'rgba',
-        filePath,
-      ],
-      { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true }
+    const isMp4 = req.format === 'mp4';
+    const filePath = path.join(
+      os.tmpdir(),
+      isMp4 ? `shutdacut-backdrop-${sessionId}.mp4` : `shutdacut-title-${sessionId}.mkv`
     );
+
+    const ffmpegArgs = isMp4
+      ? [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgba',
+          '-s',
+          `${w}x${h}`,
+          '-r',
+          String(fps),
+          '-i',
+          'pipe:0',
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-crf',
+          '15',
+          '-pix_fmt',
+          'yuv420p',
+          '-movflags',
+          '+faststart',
+          filePath,
+        ]
+      : [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgba',
+          '-s',
+          `${w}x${h}`,
+          '-r',
+          String(fps),
+          '-i',
+          'pipe:0',
+          '-c:v',
+          'utvideo',
+          '-pix_fmt',
+          'rgba',
+          filePath,
+        ];
+
+    const proc = spawn(ffmpeg, ffmpegArgs, { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
 
     const session: MkvTitleEncodeSession = {
       kind: 'mkv',

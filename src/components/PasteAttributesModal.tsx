@@ -19,6 +19,7 @@ export const PasteAttributesModal: React.FC = () => {
     pasteAttributesModalOpen,
     setPasteAttributesModalOpen,
     copiedAttributes,
+    clips,
     selectedClipIds,
     selectedClipId,
     pasteClipAttributes,
@@ -37,7 +38,27 @@ export const PasteAttributesModal: React.FC = () => {
 
   if (!pasteAttributesModalOpen || !copiedAttributes) return null;
 
-  const targetCount = selectedClipIds.length > 0 ? selectedClipIds.length : selectedClipId ? 1 : 0;
+  const targetIds = selectedClipIds.length > 0 ? selectedClipIds : selectedClipId ? [selectedClipId] : [];
+  const targetClips = clips.filter((c) => targetIds.includes(c.id));
+  const targetCount = targetIds.length;
+  const isApplicable = (key: keyof PasteAttributesOptions): boolean => {
+    if (targetClips.length === 0) return true;
+    switch (key) {
+      case 'color':
+      case 'videoFx':
+      case 'mask':
+        return targetClips.some((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment');
+      case 'transform':
+        return targetClips.some((c) => c.kind !== 'audio');
+      case 'chromaKey':
+      case 'animation':
+        return targetClips.some((c) => c.kind === 'video' || c.kind === 'image');
+      case 'audioFx':
+        return targetClips.some((c) => c.kind === 'video' || c.kind === 'audio');
+      case 'textStyle':
+        return targetClips.some((c) => c.kind === 'text');
+    }
+  };
 
   return (
     <div
@@ -71,13 +92,15 @@ export const PasteAttributesModal: React.FC = () => {
 
         <div className="p-3 space-y-1.5">
           {ITEMS.map((item) => {
-            const checked = opts[item.key];
+            const applicable = isApplicable(item.key);
+            const checked = applicable && opts[item.key];
             return (
               <button
                 key={item.key}
                 type="button"
+                disabled={!applicable}
                 onClick={() => setOpts((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
-                className={`w-full px-2.5 py-1.5 rounded border text-left flex items-center gap-2.5 transition-colors ${
+                className={`w-full px-2.5 py-1.5 rounded border text-left flex items-center gap-2.5 transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                   checked
                     ? 'bg-signal-500/12 border-signal-500/50 text-[#F1F3F5]'
                     : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:text-[#F1F3F5]'
@@ -90,8 +113,11 @@ export const PasteAttributesModal: React.FC = () => {
                 >
                   {checked && <Check className="w-3 h-3 stroke-[3]" />}
                 </div>
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold leading-tight">{item.label}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold leading-tight flex items-center justify-between gap-2">
+                    <span>{item.label}</span>
+                    {!applicable && <span className="text-[8.5px] font-mono text-[#636976]">N/A</span>}
+                  </div>
                   <div className="text-[9.5px] text-[#636976] truncate">{item.desc}</div>
                 </div>
               </button>

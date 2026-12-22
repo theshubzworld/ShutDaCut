@@ -637,9 +637,9 @@ export async function detectSilenceWithFfmpeg(
       let curStartMs: number | null = null;
       const lines = stderr.split(/\r?\n/);
       for (const line of lines) {
-        const startMatch = line.match(/silence_start:\s*([\d.]+)/);
+        const startMatch = line.match(/silence_start:\s*(-?[\d.]+)/);
         if (startMatch) {
-          curStartMs = Math.round(Number(startMatch[1]) * 1000);
+          curStartMs = Math.max(0, Math.round(Number(startMatch[1]) * 1000));
           continue;
         }
         const endMatch = line.match(/silence_end:\s*([\d.]+)/);

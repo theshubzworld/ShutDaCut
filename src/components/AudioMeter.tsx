@@ -26,6 +26,7 @@ export const AudioMeter: React.FC = () => {
   const peakRRef = useRef<HTMLDivElement | null>(null);
   const lufsRef = useRef<HTMLDivElement | null>(null);
   const clipLedRef = useRef<HTMLButtonElement | null>(null);
+  const fallbackClippedRef = useRef(false);
 
   const masterAudio = useEditorStore((s) => s.masterAudio);
   const setInspectorTab = useEditorStore((s) => s.setInspectorTab);
@@ -39,7 +40,6 @@ export const AudioMeter: React.FC = () => {
     let smoothL = 0;
     let smoothR = 0;
     let smoothLufs = -60;
-    let fallbackClipped = false;
 
     const tick = () => {
       const s = useEditorStore.getState();
@@ -50,7 +50,7 @@ export const AudioMeter: React.FC = () => {
       let targetL = 0;
       let targetR = 0;
       let curLufs = -60;
-      let isClipping = live.clipped || fallbackClipped;
+      let isClipping = live.clipped || fallbackClippedRef.current;
 
       if (s.isPlaying) {
         if (useRealAnalyser) {
@@ -98,7 +98,7 @@ export const AudioMeter: React.FC = () => {
           }
 
           if (rawSumL >= 0.99 || rawSumR >= 0.99) {
-            fallbackClipped = true;
+            fallbackClippedRef.current = true;
             isClipping = true;
           }
           targetL = linearToMeterFraction(Math.min(1.2, rawSumL));
@@ -107,7 +107,7 @@ export const AudioMeter: React.FC = () => {
           curLufs = rmsApprox > 0.001 ? -0.691 + 20 * Math.log10(rmsApprox) : -60;
         }
       } else {
-        fallbackClipped = false;
+        fallbackClippedRef.current = false;
       }
 
       smoothL = targetL > smoothL ? smoothL * 0.4 + targetL * 0.6 : smoothL * 0.84;
@@ -156,7 +156,10 @@ export const AudioMeter: React.FC = () => {
       <button
         ref={clipLedRef}
         type="button"
-        onClick={() => resetAudioClipIndicator()}
+        onClick={() => {
+          fallbackClippedRef.current = false;
+          resetAudioClipIndicator();
+        }}
         className="w-full h-4 rounded-[2px] text-[8px] font-mono font-bold tracking-wider border border-[var(--hairline)] mb-1 transition-colors"
         style={{ backgroundColor: 'rgba(239,68,68,0.12)', color: '#636976' }}
         title="Red Clipping Warning LED (triggers >= -0.1 dBFS · Click to reset)"
@@ -221,7 +224,7 @@ export const AudioMeter: React.FC = () => {
         }`}
         title="Open Master Audio Mastering Strip (-14 LUFS, Limiter, 3-Band Master EQ)"
       >
-        {masterAudio.normalizeLufs ? `${masterAudio.targetLufs}dB` : 'MST'}
+        {masterAudio.enabled && masterAudio.normalizeLufs ? `${masterAudio.targetLufs}dB` : 'MST'}
       </button>
     </div>
   );

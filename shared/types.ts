@@ -89,7 +89,42 @@ export interface KeyframePoint {
 }
 
 export type ClipKeyframes = Partial<Record<KeyframeProperty, KeyframePoint[]>>;
-export type CaptionPresetId = 'hormozi' | 'karaoke' | 'minimal' | 'neon' | 'cinema';
+export type CaptionPresetId =
+  | 'hormozi'
+  | 'karaoke'
+  | 'minimal'
+  | 'neon'
+  | 'cinema'
+  | 'apple_live'
+  | 'active_pill'
+  | 'poetry_serif'
+  | 'glass_card'
+  | 'word_reveal'
+  | 'beat_pop';
+
+export type MusicBackdropThemeId =
+  | 'apple_aurora'
+  | 'spotify_vinyl'
+  | 'golden_bokeh'
+  | 'bass_halo'
+  | 'rainy_night'
+  | 'synthwave_grid'
+  | 'deep_nebula'
+  | 'silk_waves';
+
+export interface ClipBackdropConfig {
+  themeId: MusicBackdropThemeId;
+  paletteId: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  speed: number; // 0.25..2.0 (default 1)
+  intensity: number; // 0.2..1.5 (default 0.85)
+  dimForLyrics: number; // 0..0.72 (default 0.24)
+  audioReactive: boolean;
+  coverAssetId?: string | null; // Optional cover art image for Spotify Vinyl / Aurora tint
+  vinylSpin?: boolean;
+}
 export type TitleCategory = 'cinema' | 'hooks' | 'lower_third' | 'ui_hud' | 'social' | 'credits';
 export type TitleTemplateId = string;
 export type ColorLookId =
@@ -102,7 +137,7 @@ export type ColorLookId =
   | 'film_fade'
   | 'bw';
 export type GradientOverlayId = 'none' | 'sunset' | 'teal_cinema' | 'noir_bottom' | 'amber_glow';
-export type BlendModeId = 'normal' | 'screen' | 'add' | 'multiply' | 'overlay' | 'lighten';
+export type BlendModeId = 'normal' | 'screen' | 'add' | 'multiply' | 'overlay' | 'soft-light' | 'lighten';
 export type TransitionTypeId =
   | 'none'
   | 'dissolve'
@@ -470,17 +505,21 @@ export interface ClipTextStyle {
 export interface TimelineClip {
   captionSourceId?: string;
   captionOriginalText?: string;
+  // Relative word timings retained while editing or translating a caption.
+  captionTiming?: CaptionWord[];
   curveWindow?: [number, number];
   id: string;
   trackId: string;
   assetId: string | null;
-  kind: 'video' | 'audio' | 'image' | 'text' | 'adjustment';
+  kind: 'video' | 'audio' | 'image' | 'text' | 'adjustment' | 'backdrop';
   name: string;
+  backdrop?: ClipBackdropConfig;
   timelineStartMs: number;
   durationMs: number;
   sourceStartMs: number;
   sourceDurationMs: number;
   speed: number;
+  loop?: boolean; // Seamless loop for animated stickers (.webm/.gif) & video overlays
   pitchLock?: boolean; // Default true: keeps vocal/music pitch locked when speed != 1
   speedCurve?: SpeedCurveId;
   speedCurvePoints?: Array<[number, number]>;
@@ -508,6 +547,7 @@ export interface TimelineClip {
 }
 
 export interface TimelineMarker {
+  beatSourceId?: string;
   id: string;
   timeMs: number;
   label: string;
@@ -515,8 +555,13 @@ export interface TimelineMarker {
 }
 
 export interface TranscriptWord {
+  lyric?: boolean;
+  lineStart?: boolean;
   id: string;
   clipId: string;
+  // Original media coordinates, independent of clip placement and speed.
+  sourceStartMs?: number;
+  sourceEndMs?: number;
   word: string;
   startMs: number;
   endMs: number;
@@ -525,6 +570,8 @@ export interface TranscriptWord {
 }
 
 export interface GroqTranscribeRequest {
+  /** Recheck a suspect lyric passage within the selected range. */
+  reviewLyrics?: boolean;
   provider?: 'local' | 'groq';
   sourceStartMs?: number;
   sourceDurationMs?: number;
@@ -537,12 +584,14 @@ export interface GroqTranscribeRequest {
 }
 
 export interface GroqTranscribeWord {
+  lineStart?: boolean;
   word: string;
   startMs: number;
   endMs: number;
 }
 
 export interface GroqTranscribeResult {
+  notice?: string;
   ok: boolean;
   words: GroqTranscribeWord[];
   fullText?: string;
@@ -610,10 +659,14 @@ export interface RenderJob extends RenderRequest {
   steps: RenderStep[];
 }
 
+export type ExportAudioFormat = 'mp3' | 'wav' | 'wav24' | 'flac' | 'opus' | 'm4a';
+
 export interface ExportConfig {
   job?: RenderRequest;
   uniqueOutput?: boolean;
   outputPath: string;
+  audioOnly?: boolean;
+  audioFormat?: ExportAudioFormat;
   width: number;
   height: number;
   fps: number;
@@ -632,7 +685,11 @@ export interface ExportConfig {
   useInOutRange?: boolean;
   aiEnhance?: ExportAiEnhanceId;
   performanceMode?: 'smooth' | 'turbo'; // 'smooth' = VRAM-safe (no PC lag), 'turbo' = higher concurrency on >=12GB GPUs
-  titleOverlayPaths?: Record<string, string>; // clipId -> lossless RGBA overlay .mov rendered from Canvas2D
+  titleOverlayPaths?: Record<string, string>; // clipId -> lossless RGBA overlay .mov/.mkv/.sdctitle rendered from Canvas2D
+  backdropMediaPaths?: Record<
+    string,
+    { filePath: string; width: number; height: number; fps: number; durationMs: number; loop: boolean }
+  >;
 }
 
 export interface UpscaleCapabilities {
@@ -743,7 +800,10 @@ export interface SystemCapabilities {
 export interface AudioSyncClipSpec {
   filePath: string;
   sourceStartMs: number;
+  /** Active source duration before speed adjustment. */
   durationMs: number;
+  speed?: number;
+  pitchLock?: boolean;
 }
 
 export interface AudioSyncRequest {
@@ -800,6 +860,15 @@ export const DEFAULT_COLOR: ClipColor = {
   fadedFilm: 0,
   sharpen: 0,
   vignette: 0,
+  liftR: 0,
+  liftG: 0,
+  liftB: 0,
+  gammaR: 0,
+  gammaG: 0,
+  gammaB: 0,
+  gainR: 0,
+  gainG: 0,
+  gainB: 0,
   look: 'none',
   intensity: 1,
   gradientOverlay: 'none',
@@ -982,6 +1051,7 @@ export interface ShutDaCutBridge {
   getGroqKey: () => Promise<string>;
   saveGroqKey: (key: string) => Promise<void>;
   exportSrtFile: (srtContent: string, defaultName: string, ref?: ProjectRef) => Promise<string | null>;
+  importSubtitlesFile: () => Promise<{ name: string; content: string } | null>;
   saveSnapshotPng: (dataUrl: string, defaultName: string, ref?: ProjectRef) => Promise<string | null>;
   extractFreezeFrame: (filePath: string, timeSec: number, ref?: ProjectRef) => Promise<MediaAsset>;
   getUpscaleCapabilities: () => Promise<UpscaleCapabilities>;
@@ -994,7 +1064,7 @@ export interface ShutDaCutBridge {
   locateNgxEngineFolder: () => Promise<NgxInstallResult>;
   onNgxInstallProgress: (cb: (event: NgxInstallProgressEvent) => void) => () => void;
   generateSampleMedia: () => Promise<MediaAsset[]>;
-  pickExportPath: (defaultFileName: string, ref?: ProjectRef) => Promise<string | null>;
+  pickExportPath: (defaultFileName: string, ref?: ProjectRef, audioFormat?: ExportAudioFormat) => Promise<string | null>;
   pickExportFolder?: (ref?: ProjectRef) => Promise<string | null>;
   probeExportSize?: (project: ProjectPayload, config: ExportConfig) => Promise<ExportSizeProbeResult>;
   getRenderHistory: (projectId: string, projectPath: string | null, jobId?: string) => Promise<RenderJob[]>;
@@ -1014,7 +1084,7 @@ export interface ShutDaCutBridge {
     width: number;
     height: number;
     fps: number;
-    format?: 'sdctitle' | 'mkv';
+    format?: 'sdctitle' | 'mkv' | 'mp4';
   }) => Promise<{ ok: boolean; sessionId?: string; filePath?: string; error?: string }>;
   writeTitleOverlayFrame?: (req: {
     sessionId: string;

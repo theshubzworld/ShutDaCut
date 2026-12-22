@@ -208,13 +208,28 @@ export function writeProjectAutosave(json: string, projectPath?: string | null):
 
 export function readProjectAutosave(chosen?: string): { filePath: string; json: string; updatedAt: number } | null {
   const { projectsDir } = getWorkspaceInfo();
+  const normChosen = chosen ? path.resolve(chosen).toLowerCase() : null;
   for (const row of recoveryFiles(projectsDir)) {
-    if (chosen && row.filePath !== chosen) continue;
+    if (normChosen && path.resolve(row.filePath).toLowerCase() !== normChosen) continue;
     try {
       const json = fs.readFileSync(row.filePath, 'utf8');
       const parsed = JSON.parse(json);
       if (Array.isArray(parsed?.clips) && Array.isArray(parsed?.tracks)) return { ...row, json };
     } catch { /* try the preceding snapshot */ }
+  }
+  // If user explicitly browsed to a valid backup .sdcproj outside the indexed dirs, read it safely directly
+  if (chosen && /\.sdcproj$/i.test(chosen)) {
+    try {
+      const resolved = path.resolve(chosen);
+      const stat = fs.statSync(resolved);
+      if (stat.isFile() && stat.size > 12) {
+        const json = fs.readFileSync(resolved, 'utf8');
+        const parsed = JSON.parse(json);
+        if (Array.isArray(parsed?.clips) && Array.isArray(parsed?.tracks)) {
+          return { filePath: resolved, json, updatedAt: stat.mtimeMs };
+        }
+      }
+    } catch { /* unreadable */ }
   }
   return null;
 }

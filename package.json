@@ -1,7 +1,7 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.8.15",
+  "version": "0.8.26",
   "description": "Free, local-first AI video editor for Windows — built-in 50-tool MCP Server with Vision Frame Inspection, 8 Full-Transformation Design Systems with Live Hover Preview, 60fps multi-track timeline, Groq Whisper lyrics, and NVIDIA NVENC + NGX 4K upscaling.",
   "license": "SEE LICENSE IN LICENSE",
   "author": {
@@ -21,7 +21,7 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5178 && npm run build:electron && electron . --dev\"",
-    "build:electron": "esbuild electron/main.ts --bundle --platform=node --format=cjs --outfile=dist-electron/main.cjs --external:electron --external:ffmpeg-static --external:ffprobe-static && esbuild electron/preload.ts --bundle --platform=node --format=cjs --outfile=dist-electron/preload.cjs --external:electron && esbuild mcp/server.ts --bundle --platform=node --format=cjs --outfile=dist-electron/shutdacut-mcp.cjs",
+    "build:electron": "esbuild electron/audioSyncWorker.ts --bundle --platform=node --format=cjs --outfile=dist-electron/audioSyncWorker.cjs && esbuild electron/main.ts --bundle --platform=node --format=cjs --outfile=dist-electron/main.cjs --external:electron --external:ffmpeg-static --external:ffprobe-static && esbuild electron/preload.ts --bundle --platform=node --format=cjs --outfile=dist-electron/preload.cjs --external:electron && esbuild mcp/server.ts --bundle --platform=node --format=cjs --outfile=dist-electron/shutdacut-mcp.cjs",
     "mcp": "node dist-electron/shutdacut-mcp.cjs",
     "build": "tsc --noEmit && vite build && npm run build:electron",
     "test": "node --test scripts/export-ai.test.mjs scripts/editor-regression.test.mjs",

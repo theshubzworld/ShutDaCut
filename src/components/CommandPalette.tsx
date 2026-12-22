@@ -101,14 +101,18 @@ export const CommandPalette: React.FC = () => {
             s.pushToast('No silent stretches detected at -35 dB', 'info');
           } else {
             const removed = s.applySilenceCutsToClip(target.id, res.ranges);
-            s.pushToast(`Removed ${(removed / 1000).toFixed(2)}s across ${res.ranges.length} pauses`, 'success');
+            if (removed <= 0) {
+              s.pushToast('No silent stretches fell inside the trimmed clip range', 'info');
+            } else {
+              s.pushToast(`Removed ${(removed / 1000).toFixed(2)}s across ${res.ranges.length} pauses`, 'success');
+            }
           }
         },
       },
       {
         id: 'transcribe',
-        label: 'Open Groq Subtitles & Lyrics Panel',
-        hint: 'Word-synced captions + filler removal',
+        label: 'Open Captions & Lyrics Panel',
+        hint: 'AI Subtitles, Hindi/Hinglish Song Lyrics, Translate & SRT/LRC',
         keywords: 'script transcript words text edit filler groq lyrics subtitles',
         icon: FileText,
         run: () => {
@@ -125,10 +129,10 @@ export const CommandPalette: React.FC = () => {
           const s = useEditorStore.getState();
           if (s.transcriptWords.length === 0) {
             s.setWorkspaceMode('script');
-            s.pushToast('Click Generate Subtitles in the Script panel first', 'info');
+            s.pushToast('Click Generate Lyrics or Subtitles in Captions & Lyrics first', 'info');
             return;
           }
-          s.generateCaptionsFromTranscript('minimal');
+          s.generateCaptionsFromTranscript();
         },
       },
       {
@@ -449,7 +453,9 @@ export const CommandPalette: React.FC = () => {
 
   const execute = (action: CommandAction) => {
     setCommandPaletteOpen(false);
-    action.run();
+    Promise.resolve(action.run()).catch((err) => {
+      useEditorStore.getState().pushToast(`Action failed: ${String(err)}`, 'error');
+    });
   };
 
   return (

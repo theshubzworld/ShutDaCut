@@ -1,3 +1,5 @@
+import { transcriptionTargets, transcribeSelection } from './transcription';
+import { sourceOffsetMs, timelineOffsetMs } from '../../shared/speedCurves';
 import { currentProjectRef } from '../engine/projectRef';
 import {
   ASPECT_RATIO_DIMENSIONS,
@@ -1015,31 +1017,32 @@ async function executeMcpMethod(
         }),
       ]);
 
-      const beatTimesMs = (beats.ok ? beats.beatTimesMs : []).map((t) => Math.round(clip.timelineStartMs + t / clip.speed));
+      if (!beats.ok) throw new Error(beats.error || 'Beat analysis failed');
+      const at = (ms: number) => Math.round(clip.timelineStartMs + timelineOffsetMs(clip, ms));
+      const span = clip.durationMs * clip.speed;
+      const beatTimesMs = beats.beatTimesMs.filter(t => t >= 0 && t < span).map(at);
       const downbeatTimesMs = beatTimesMs.filter((_, idx) => idx % 4 === 0);
+      const bpm = Math.round(beats.bpm * clip.speed);
+      const silenceRanges = silence.ranges.map(r => ({
+        startMs: at(Math.max(0, r.startMs - clip.sourceStartMs)),
+        endMs: at(Math.min(span, r.endMs - clip.sourceStartMs)),
+      })).filter(r => r.endMs > r.startMs);
+      const totalSilentMs = silenceRanges.reduce((sum, r) => sum + r.endMs - r.startMs, 0);
       const peaks = asset.waveformPeaks || [];
-      const bucketCount = Math.min(32, Math.max(1, peaks.length));
+      const bucketCount = Math.min(32, peaks.length);
       const loudnessCurve: Array<{ timeMs: number; level: number }> = [];
       for (let i = 0; i < bucketCount; i++) {
-        const idx = Math.floor((i / bucketCount) * peaks.length);
-        loudnessCurve.push({
-          timeMs: Math.round(clip.timelineStartMs + (i / bucketCount) * clip.durationMs),
-          level: Number((peaks[idx] || 0).toFixed(3)),
-        });
+        const local = (i / bucketCount) * clip.durationMs;
+        const source = clip.sourceStartMs + sourceOffsetMs(clip, local);
+        const idx = Math.min(peaks.length - 1, Math.floor(source * peaks.length / Math.max(1, asset.durationMs)));
+        loudnessCurve.push({ timeMs: Math.round(clip.timelineStartMs + local), level: Number(peaks[idx].toFixed(3)) });
       }
-
       return {
         data: {
-          clipId: clip.id,
-          bpm: beats.ok ? beats.bpm : 0,
-          beatCount: beatTimesMs.length,
-          beatTimesMs,
-          downbeatTimesMs,
-          silenceRanges: silence.ranges || [],
-          totalSilentMs: silence.totalSilentMs || 0,
-          loudnessCurve,
+          clipId: clip.id, bpm, beatCount: beatTimesMs.length, beatTimesMs,
+          downbeatTimesMs, silenceRanges, totalSilentMs, loudnessCurve,
         },
-        summary: `Analyzed audio: ${beats.ok ? beats.bpm : 0} BPM, ${beatTimesMs.length} beats, ${silence.ranges?.length || 0} pauses`,
+        summary: `Analyzed audio: ${bpm} BPM, ${beatTimesMs.length} beats, ${silenceRanges.length} pauses`,
       };
     }
 
@@ -1167,20 +1170,15 @@ async function executeMcpMethod(
     case 'transcribe_and_caption': {
       if (!window.shutdacut) throw new Error('Electron bridge unavailable');
       const clipId = typeof p.clipId === 'string' ? p.clipId : undefined;
-      const target =
-        (clipId ? s.clips.find((c) => c.id === clipId) : null) ||
-        s.clips.find((c) => c.kind === 'video' || c.kind === 'audio');
-      if (!target || !target.assetId) throw new Error('No video/audio clip on timeline to transcribe');
-      const asset = s.assets.find((a) => a.id === target.assetId);
-      if (!asset || !asset.hasAudio) throw new Error('Clip has no audio stream');
-
-      if (clipId && target.id !== clipId) throw new Error('Clip not found');
+      const targets = transcriptionTargets(s.clips, s.assets, clipId ? [clipId] : s.selectedClipIds);
+      if (!targets.length) throw new Error('Select clips with audio or provide a valid clipId.');
       const provider = p.provider === 'groq' ? 'groq' : 'local';
       const apiKey = provider === 'groq' ? (await window.shutdacut.getGroqKey()).trim() : undefined;
       if (provider === 'groq' && !apiKey) throw new Error('Set a Groq key or choose local transcription.');
 
       const mode = p.mode === 'lyrics' ? 'lyrics' : 'speech';
-      const model = (p.model === 'whisper-large-v3' ? 'whisper-large-v3' : 'whisper-large-v3-turbo') as GroqWhisperModel;
+      const model: GroqWhisperModel = p.model === 'whisper-large-v3' || p.model === 'whisper-large-v3-turbo'
+        ? p.model : mode === 'lyrics' ? 'whisper-large-v3' : 'whisper-large-v3-turbo';
       const language = typeof p.language === 'string' ? p.language : 'auto';
       const preset = (['hormozi', 'karaoke', 'minimal', 'neon', 'cinema'].includes(String(p.preset))
         ? String(p.preset)
@@ -1189,31 +1187,10 @@ async function executeMcpMethod(
           : 'karaoke') as CaptionPresetId;
       const wordsPerLine = typeof p.wordsPerLine === 'number' ? Math.max(1, Math.min(8, p.wordsPerLine)) : 4;
 
-      const res = await window.shutdacut.transcribeGroq({
-        filePath: asset.filePath,
-        sourceStartMs: target.sourceStartMs,
-        sourceDurationMs: target.durationMs * target.speed,
-        provider, apiKey,
-        model,
-        mode,
-        language,
-      });
-      if (!res.ok) throw new Error(res.error || 'Groq transcription failed');
-      if (!useEditorStore.getState().clips.includes(target)) throw new Error('Clip changed during transcription.');
-      useEditorStore.getState().setTranscriptWordsFromGroq(target.id, res.words.map(w => ({
-        ...w, startMs: w.startMs + target.sourceStartMs, endMs: w.endMs + target.sourceStartMs,
-      })), preset, wordsPerLine);
-      const captionCount = useEditorStore.getState().clips.filter(c => c.captionSourceId === target.id).length;
-      useEditorStore.getState().pushToast(`MCP: Added ${captionCount} synced ${preset} captions`, 'success');
-      return {
-        data: {
-          wordCount: res.words.length,
-          captionCount,
-          language: res.language,
-          fullText: res.fullText,
-        },
-        summary: `${res.words.length} words → ${captionCount} ${preset} captions`,
-      };
+      const data = await transcribeSelection(targets, { provider, apiKey, model, mode, language, reviewLyrics: p.reviewLyrics !== false }, preset, wordsPerLine);
+      if (!data.processed) throw new Error(data.issues.join(' | '));
+      const summary = data.processed + '/' + targets.length + ' clips, ' + data.captionCount + ' captions';
+      return { data, summary: [summary, ...data.issues, ...data.notices].join(' | ') };
     }
 
     case 'detect_beats': {
@@ -1600,12 +1577,11 @@ async function executeMcpMethod(
         }
         return c;
       });
+      const activeOverlap = detectAudioCrossfades(planned, s.tracks)
+        .find(o => o.outClipId === outClipId && o.inClipId === inClipId);
+      if (!activeOverlap) throw new Error('Cannot create an audible crossfade. Check clip lengths, mute and solo settings.');
       s.applyPlannedClips(planned);
-
-      const live = useEditorStore.getState();
-      const overlaps = detectAudioCrossfades(live.clips, live.tracks);
-      const activeOverlap = overlaps.find((o) => o.outClipId === outClipId && o.inClipId === inClipId) || null;
-      live.pushToast(`MCP: Equal-power audio crossfade (${activeOverlap?.durationMs ?? xfadeMs}ms)`, 'success');
+      s.pushToast(`MCP: Equal-power audio crossfade (${activeOverlap.durationMs}ms)`, 'success');
       return {
         data: {
           outClipId,
@@ -1614,7 +1590,7 @@ async function executeMcpMethod(
           ...compactMeta(),
           ...(shouldReturnTimeline(p, false) ? { timeline: summarizeTimeline() } : {}),
         },
-        summary: `Equal-power audio crossfade (${activeOverlap?.durationMs ?? xfadeMs}ms)`,
+        summary: `Equal-power audio crossfade (${activeOverlap.durationMs}ms)`,
       };
     }
 

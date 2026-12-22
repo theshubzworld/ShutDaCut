@@ -37,6 +37,7 @@ const api: ShutDaCutBridge = {
   saveGroqKey: (key) => ipcRenderer.invoke('sdc:save-groq-key', key),
   exportSrtFile: (srtContent, defaultName, ref) =>
     ipcRenderer.invoke('sdc:export-srt', srtContent, defaultName, ref),
+  importSubtitlesFile: () => ipcRenderer.invoke('sdc:import-subtitles'),
   saveSnapshotPng: (dataUrl, defaultName, ref) =>
     ipcRenderer.invoke('sdc:save-snapshot-png', dataUrl, defaultName, ref),
   extractFreezeFrame: (filePath, timeSec, ref) =>
@@ -59,7 +60,8 @@ const api: ShutDaCutBridge = {
     return () => ipcRenderer.removeListener('sdc:ngx-install-progress', handler);
   },
   generateSampleMedia: () => ipcRenderer.invoke('sdc:generate-samples'),
-  pickExportPath: (defaultFileName: string, ref) => ipcRenderer.invoke('sdc:pick-export-path', defaultFileName, ref),
+  pickExportPath: (defaultFileName: string, ref, audioFormat) =>
+    ipcRenderer.invoke('sdc:pick-export-path', defaultFileName, ref, audioFormat),
   pickExportFolder: (ref) => ipcRenderer.invoke('sdc:pick-export-folder', ref),
   probeExportSize: (project: ProjectPayload, config: ExportConfig) =>
     ipcRenderer.invoke('sdc:probe-export-size', project, config),

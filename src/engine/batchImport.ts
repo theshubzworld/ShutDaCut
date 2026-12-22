@@ -62,6 +62,7 @@ export async function importMediaPathsBatched(
     return { imported: [], failed: 0, skippedDuplicates, cancelled: false, lightweight };
   }
 
+  const startProjectId = useEditorStore.getState().projectId;
   const concurrency = Math.max(1, Math.min(options?.concurrency ?? 3, total));
   const imported: MediaAsset[] = [];
   let pendingCommit: MediaAsset[] = [];
@@ -70,8 +71,16 @@ export async function importMediaPathsBatched(
   let failed = 0;
   let cancelled = false;
 
+  const isStaleOrAborted = () =>
+    Boolean(options?.signal?.aborted) || useEditorStore.getState().projectId !== startProjectId;
+
   const flushPending = () => {
     if (pendingCommit.length === 0) return;
+    if (isStaleOrAborted()) {
+      pendingCommit = [];
+      cancelled = true;
+      return;
+    }
     const batch = pendingCommit;
     pendingCommit = [];
     useEditorStore.getState().addAssets(batch);
@@ -82,7 +91,7 @@ export async function importMediaPathsBatched(
 
   const worker = async () => {
     while (cursor < total) {
-      if (options?.signal?.aborted) {
+      if (isStaleOrAborted()) {
         cancelled = true;
         return;
       }
@@ -91,6 +100,10 @@ export async function importMediaPathsBatched(
       try {
         const autoProxy4k = useEditorStore.getState().autoProxy4k;
         const asset = await window.shutdacut!.probeMediaFile(filePath, { lightweight, autoProxy4k });
+        if (isStaleOrAborted()) {
+          cancelled = true;
+          return;
+        }
         imported.push(asset);
         pendingCommit.push(asset);
         if (pendingCommit.length >= 4) {
@@ -100,7 +113,9 @@ export async function importMediaPathsBatched(
         failed += 1;
       } finally {
         done += 1;
-        options?.onProgress?.({ done, total, failed, lightweight });
+        if (!isStaleOrAborted()) {
+          options?.onProgress?.({ done, total, failed, lightweight });
+        }
       }
     }
   };

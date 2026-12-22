@@ -24,6 +24,7 @@ import {
   makeBuiltinLutPath,
   type BuiltinLutCategory,
 } from '../../shared/builtinLuts';
+import { MUSIC_THEMES } from '../../shared/musicThemes';
 import { TRANSITION_CATALOG } from '../../shared/transitions';
 import type {
   ClipVideoFx,
@@ -217,14 +218,16 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
     applySplitScreenLayout,
     addEffectAssetToTimeline,
     addAdjustmentLayer,
+    applyMusicTheme,
     updateSelectedVideoFx,
     commitHistorySnapshot,
     pushToast,
   } = useEditorStore();
 
-  const [section, setSection] = useState<'luts' | 'fx' | 'transitions' | 'split'>('luts');
-  const activeSection: 'luts' | 'fx' | 'transitions' | 'split' | 'pack' =
+  const [section, setSection] = useState<'themes' | 'luts' | 'fx' | 'transitions' | 'split'>('themes');
+  const activeSection: 'themes' | 'luts' | 'fx' | 'transitions' | 'split' | 'pack' =
     mode === 'assets' ? 'pack' : section;
+  const [themeStyleLyrics, setThemeStyleLyrics] = useState(true);
   const [builtinLutCat, setBuiltinLutCat] = useState<'all' | BuiltinLutCategory>('all');
   const [builtinLutSearch, setBuiltinLutSearch] = useState('');
   const [packScan, setPackScan] = useState<LocalEffectsScanResult | null>(null);
@@ -457,12 +460,14 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
     setBusyId(item.id);
     try {
       const asset = await window.shutdacut.probeMediaFile(item.filePath);
+      const isShortAnimated = asset.kind === 'video' && (asset.durationMs || 0) <= 6500;
       if (item.category === 'overlay') {
         addEffectAssetToTimeline(asset, {
           trackId: 'track-v2',
           blendMode: item.blendMode || 'screen',
           scale: 1,
           fit: 'cover',
+          loop: isShortAnimated,
         });
       } else if (item.category === 'sticker') {
         addEffectAssetToTimeline(asset, {
@@ -470,6 +475,7 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
           blendMode: 'normal',
           scale: 0.55,
           fit: 'contain',
+          loop: isShortAnimated,
         });
       } else {
         addEffectAssetToTimeline(asset, {
@@ -485,12 +491,13 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden min-h-0">
-      {/* Sub-tabs (Effects mode only): LUTs | FX | Trans | Split */}
+      {/* Sub-tabs (Effects mode only): Themes | LUTs | FX | Trans | Split */}
       {mode === 'effects' && (
-        <div className="px-2.5 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
-          <div className="grid grid-cols-4 gap-1">
+        <div className="px-2 pt-2 pb-1.5 border-b border-[var(--hairline)] shrink-0">
+          <div className="grid grid-cols-5 gap-1">
             {(
               [
+                { id: 'themes', label: 'Themes', icon: Music },
                 { id: 'luts', label: 'LUTs', icon: Palette },
                 { id: 'fx', label: 'FX', icon: Zap },
                 { id: 'transitions', label: 'Trans', icon: Wand2 },
@@ -505,17 +512,103 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   stopAudition();
                   setSection(id);
                 }}
-                className={`h-6 px-1 rounded text-[10px] font-medium flex items-center justify-center gap-1 border transition-colors min-w-0 ${
+                className={`h-6 px-0.5 rounded text-[9.5px] font-medium flex items-center justify-center gap-0.5 border transition-colors min-w-0 ${
                   section === id
                     ? 'bg-signal-500 text-[#0C0D0F] border-signal-400 font-bold'
                     : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
                 }`}
               >
-                <Icon className="w-3 h-3 shrink-0" />
+                <Icon className="w-2.5 h-2.5 shrink-0" />
                 <span className="truncate">{label}</span>
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* 1-CLICK ANIMATED MUSIC THEMES (Animated Backgrounds + Matching Lyric Styles · Hover to Preview) */}
+      {activeSection === 'themes' && (
+        <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--hairline)]">
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-bold text-[#F1F3F5]">1-Click Music Themes</div>
+              <div className="text-[9px] text-[#636976]">Hover to preview · Click to fit full song</div>
+            </div>
+            <label
+              className="flex items-center gap-1 text-[9.5px] text-[#D5D9E2] cursor-pointer shrink-0 select-none"
+              title="Automatically apply the theme's paired music lyric style to all captions"
+            >
+              <input
+                type="checkbox"
+                checked={themeStyleLyrics}
+                onChange={(e) => setThemeStyleLyrics(e.target.checked)}
+                className="accent-signal-500"
+              />
+              <span>Style Lyrics</span>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {MUSIC_THEMES.map((theme) => {
+              const activeBackdrop = clips.find((c) => c.kind === 'backdrop' && c.backdrop?.themeId === theme.id);
+              const isActive = Boolean(activeBackdrop);
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    clearHoverPreview();
+                    e.dataTransfer.setData(
+                      'application/x-shutdacut-effect',
+                      JSON.stringify({ kind: 'musicTheme', themeId: theme.id, styleLyrics: themeStyleLyrics })
+                    );
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onMouseEnter={() =>
+                    scheduleHoverPreview(
+                      {
+                        kind: 'musicTheme',
+                        label: `${theme.name} (${theme.pairedLyricLabel})`,
+                        themeId: theme.id,
+                        styleLyrics: themeStyleLyrics,
+                      },
+                      45
+                    )
+                  }
+                  onMouseLeave={clearHoverPreview}
+                  onClick={() => {
+                    clearHoverPreview();
+                    applyMusicTheme(theme.id, { styleLyrics: themeStyleLyrics });
+                  }}
+                  title={`${theme.shortDesc} — Click to add/swap across full song, or drag onto timeline`}
+                  className={`group rounded bg-carbon-900 hover:bg-carbon-800 border overflow-hidden text-left transition-colors cursor-grab active:cursor-grabbing ${
+                    isActive
+                      ? 'border-signal-500 ring-1 ring-signal-500/40'
+                      : 'border-[var(--hairline)] hover:border-signal-500/60'
+                  }`}
+                >
+                  <div className="relative h-14 w-full" style={{ background: theme.previewCss }}>
+                    <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/65 text-[8px] font-mono text-white/90">
+                      {theme.pairedLyricLabel}
+                    </span>
+                    {isActive && (
+                      <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-signal-500 text-[#0C0D0F] text-[7.5px] font-mono font-bold">
+                        ACTIVE
+                      </span>
+                    )}
+                  </div>
+                  <div className="px-1.5 py-1.5">
+                    <div className="text-[10.5px] font-semibold text-[#F1F3F5] truncate">{theme.name}</div>
+                    <div className="text-[8.5px] text-[#636976] truncate">{theme.mood}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[9px] text-[#636976] leading-relaxed">
+            Click any card to add or swap the animated backdrop across your entire song. Select the backdrop clip on the timeline to tweak colors, speed, Bass Pulse, or album art in the Inspector.
+          </p>
         </div>
       )}
 
@@ -574,6 +667,15 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   <button
                     key={lut.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      clearHoverPreview();
+                      e.dataTransfer.setData(
+                        'application/x-shutdacut-effect',
+                        JSON.stringify({ kind: 'lut', lutPath: lutUri, lutName: lut.name })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
                     onMouseEnter={() =>
                       scheduleHoverPreview({
                         kind: 'lut',
@@ -630,11 +732,17 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
       {/* BUILT-IN VIDEO FX SHADERS & ADJUSTMENT LAYERS (Zero Downloads Needed!) */}
       {activeSection === 'fx' && (
         <div className="flex-1 overflow-y-auto sidebar-scroll p-2.5 space-y-3">
-          {/* 1-Click Adjustment Layer Card */}
+          {/* 1-Click / Draggable Adjustment Layer Card */}
           <button
             type="button"
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.setData('application/x-shutdacut-effect', JSON.stringify({ kind: 'adjustment' }));
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
             onClick={() => addAdjustmentLayer()}
-            className="w-full p-2.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/50 text-left transition-colors flex items-center gap-2.5"
+            title="Click to span full timeline, or drag onto any video track & timestamp"
+            className="w-full p-2.5 rounded-md bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/50 text-left transition-colors flex items-center gap-2.5 cursor-grab active:cursor-grabbing"
           >
             <div className="w-8 h-8 rounded bg-violet-500/25 border border-violet-400/40 flex items-center justify-center shrink-0 text-violet-300">
               <Layers className="w-4 h-4" />
@@ -642,7 +750,7 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-bold text-[#F1F3F5]">+ Add Adjustment Layer</div>
               <div className="text-[9.5px] text-[#9AA0AC] leading-tight">
-                Grade 10+ clips underneath at once with any LUT, Color or Video FX
+                Click or drag onto timeline — grade, transform &amp; blend all clips below
               </div>
             </div>
           </button>
@@ -659,6 +767,15 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   <button
                     key={fx.key}
                     type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      clearHoverPreview();
+                      e.dataTransfer.setData(
+                        'application/x-shutdacut-effect',
+                        JSON.stringify({ kind: 'videoFx', fxKey: fx.key, fxVal: fx.defaultVal, label: fx.label })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
                     onMouseEnter={() =>
                       scheduleHoverPreview(
                         {
@@ -763,6 +880,15 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   <button
                     key={tr.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      clearHoverPreview();
+                      e.dataTransfer.setData(
+                        'application/x-shutdacut-effect',
+                        JSON.stringify({ kind: 'transition', transitionType: tr.id, durationMs: transitionDurMs })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
                     onMouseEnter={() =>
                       scheduleHoverPreview({
                         kind: 'transition',
@@ -801,6 +927,15 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   <button
                     key={tr.id}
                     type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      clearHoverPreview();
+                      e.dataTransfer.setData(
+                        'application/x-shutdacut-effect',
+                        JSON.stringify({ kind: 'transition', transitionType: tr.id, durationMs: transitionDurMs })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
                     onMouseEnter={() =>
                       scheduleHoverPreview({
                         kind: 'transition',
@@ -1045,6 +1180,20 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                   return (
                     <div
                       key={item.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/x-shutdacut-effect',
+                          JSON.stringify({
+                            kind: 'packItem',
+                            filePath: item.filePath,
+                            category: item.category,
+                            blendMode: item.blendMode,
+                            name: item.name,
+                          })
+                        );
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
                       onClick={() => !isBusy && handleApplyEffectItem(item)}
                       role="button"
                       tabIndex={0}
@@ -1124,6 +1273,21 @@ export const EffectsLibrary: React.FC<{ mode?: 'effects' | 'assets' }> = ({ mode
                     return (
                       <div
                         key={item.id}
+                        draggable
+                        onDragStart={(e) => {
+                          clearHoverPreview();
+                          e.dataTransfer.setData(
+                            'application/x-shutdacut-effect',
+                            JSON.stringify({
+                              kind: 'packItem',
+                              filePath: item.filePath,
+                              category: item.category,
+                              blendMode: item.blendMode,
+                              name: item.name,
+                            })
+                          );
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {

@@ -195,6 +195,8 @@ export const ProjectHub: React.FC<ProjectHubProps> = ({ onReplayIntro }) => {
       setLastSavedText('Opened');
       setAppView('editor');
       pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
+    } else if (res) {
+      pushToast('Could not open project file — file may be invalid or corrupted', 'error');
     } else if (specificPath) {
       pushToast('Could not open project file (it may have moved)', 'error');
       void refreshHubData();

@@ -124,6 +124,7 @@ function mimeForExt(filePath: string): string {
     '.m4a': 'audio/mp4',
     '.aac': 'audio/aac',
     '.ogg': 'audio/ogg',
+    '.opus': 'audio/opus',
     '.flac': 'audio/flac',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -425,10 +426,10 @@ function registerIpc(): void {
       filters: [
         {
           name: 'All Media (Video, Audio, Image)',
-          extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'png', 'jpg', 'jpeg', 'webp'],
+          extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus', 'png', 'jpg', 'jpeg', 'webp', 'gif'],
         },
-        { name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v'] },
-        { name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg'] },
+        { name: 'Videos', extensions: ['mp4', 'mov', 'webm', 'mkv', 'avi', 'm4v', 'gif'] },
+        { name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'opus'] },
         { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] },
       ],
     });
@@ -552,6 +553,22 @@ function registerIpc(): void {
     return res.filePath;
   });
 
+  ipcMain.handle('sdc:import-subtitles', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Subtitles or Synced Lyrics (.SRT / .LRC)',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Subtitles & Lyrics', extensions: ['srt', 'lrc', 'txt'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const filePath = res.filePaths[0];
+    const content = fs.readFileSync(filePath, 'utf8');
+    return { name: path.basename(filePath), content };
+  });
+
   ipcMain.handle('sdc:save-snapshot-png', async (_ev, dataUrl: string, defaultName: string, ref?:ProjectRef) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
@@ -620,13 +637,24 @@ function registerIpc(): void {
 
   ipcMain.handle('sdc:generate-samples', () => generateSampleMediaFiles());
 
-  ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string, ref?:ProjectRef) => {
+  ipcMain.handle('sdc:pick-export-path', async (_ev, defaultFileName: string, ref?:ProjectRef, audioFormat?: string) => {
     if (!mainWindow) return null;
     const ws = getWorkspaceInfo();
+    const audioDialogMap: Record<string, { title: string; name: string; ext: string }> = {
+      mp3: { title: 'Export MP3 Audio', name: 'MP3 Audio', ext: 'mp3' },
+      wav: { title: 'Export WAV Lossless Audio (16-bit)', name: 'WAV Audio', ext: 'wav' },
+      wav24: { title: 'Export WAV Studio Master (24-bit)', name: 'WAV Audio', ext: 'wav' },
+      flac: { title: 'Export FLAC Lossless Audio', name: 'FLAC Audio', ext: 'flac' },
+      opus: { title: 'Export Opus Audio', name: 'Opus Audio', ext: 'opus' },
+      m4a: { title: 'Export M4A / AAC Audio', name: 'M4A Audio', ext: 'm4a' },
+    };
+    const meta = audioFormat ? audioDialogMap[audioFormat] : undefined;
     const res = await dialog.showSaveDialog(mainWindow, {
-      title: 'Export MP4 Video',
+      title: meta ? meta.title : 'Export MP4 Video',
       defaultPath: path.join(ref ? folders(ref).exports : ws.exportsDir, path.basename(defaultFileName)),
-      filters: [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
+      filters: meta
+        ? [{ name: meta.name, extensions: [meta.ext] }]
+        : [{ name: 'MP4 Video (H.264)', extensions: ['mp4'] }],
     });
     return res.canceled ? null : res.filePath || null;
   });
@@ -664,7 +692,7 @@ function registerIpc(): void {
 
   ipcMain.handle(
     'sdc:title-overlay-begin',
-    (_ev, req: { clipId: string; width: number; height: number; fps: number; format?: 'sdctitle' | 'mkv' }) =>
+    (_ev, req: { clipId: string; width: number; height: number; fps: number; format?: 'sdctitle' | 'mkv' | 'mp4' }) =>
       beginTitleOverlayEncode(req)
   );
   ipcMain.handle(

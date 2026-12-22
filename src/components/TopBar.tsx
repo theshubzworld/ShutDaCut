@@ -2,12 +2,12 @@ import { ProjectFilesDialog } from './ProjectFilesDialog';
 import { currentProjectRef } from '../engine/projectRef';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Captions,
   ChevronDown,
   Clock,
   Cpu,
   Download,
   ExternalLink,
-  FileText,
   Film,
   FolderCog,
   FolderOpen,
@@ -47,7 +47,7 @@ const MODE_TABS: Array<{
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'edit', label: 'Edit', tip: 'Main cutting room: Media Pool, Monitor, Color/Audio Inspector & Timeline', icon: DuotoneScissors },
-  { id: 'script', label: 'Script', tip: 'Groq Whisper subtitles, Hinglish lyrics & word-based editing', icon: FileText },
+  { id: 'script', label: 'Captions & Lyrics', tip: 'AI Subtitles, Song Lyrics (Hindi / Hinglish / English), Translation & SRT/LRC', icon: Captions },
 ];
 
 export const TopBar: React.FC = () => {
@@ -156,12 +156,19 @@ export const TopBar: React.FC = () => {
   const handleOpen = async (specificPath?: string) => {
     setMenuOpen(false);
     if (window.shutdacut) {
-      const res = await window.shutdacut.openProjectFile(specificPath);
-      if (res && loadProjectJson(res.json)) {
-        setCurrentProjectPath(res.filePath);
-        setLastSavedText('Opened');
-        pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
-        refreshWorkspaceInfo();
+      try {
+        const res = await window.shutdacut.openProjectFile(specificPath);
+        if (!res) return;
+        if (loadProjectJson(res.json)) {
+          setCurrentProjectPath(res.filePath);
+          setLastSavedText('Opened');
+          pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
+          refreshWorkspaceInfo();
+        } else {
+          pushToast('Could not open project — file is invalid or corrupted.', 'error');
+        }
+      } catch {
+        pushToast('Could not read the selected project file.', 'error');
       }
     } else {
       const raw = localStorage.getItem('shutdacut-project');
@@ -572,9 +579,9 @@ export const TopBar: React.FC = () => {
             className={`p-1 rounded transition-colors ${
               showScriptPanel ? 'bg-carbon-750 text-signal-500' : 'text-[#636976] hover:text-[#9AA0AC]'
             }`}
-            title="Toggle Script & Groq Subtitles Panel"
+            title="Toggle Captions & Lyrics Panel"
           >
-            <FileText className="w-3.5 h-3.5" />
+            <Captions className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => togglePanel('inspector')}

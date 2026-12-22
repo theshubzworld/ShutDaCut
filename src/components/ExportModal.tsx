@@ -18,6 +18,7 @@ import {
   HardDrive,
   Layers,
   Loader2,
+  Music2,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -30,6 +31,7 @@ import {
 import {
   ASPECT_RATIO_DIMENSIONS,
   type ExportAiEnhanceId,
+  type ExportAudioFormat,
   type ExportConfig,
   type ExportPresetId,
   type ExportProgressEvent,
@@ -57,6 +59,25 @@ interface PresetSpec {
   audioBitrateKbps: 128 | 192 | 256 | 320;
   quality: 'fast' | 'balanced' | 'high';
 }
+
+interface AudioFormatSpec {
+  id: ExportAudioFormat;
+  label: string;
+  ext: string;
+  badge: string;
+  desc: string;
+  lossless: boolean;
+  fixedSampleRate?: 48000;
+}
+
+const AUDIO_FORMAT_CARDS: AudioFormatSpec[] = [
+  { id: 'mp3', label: 'MP3', ext: '.mp3', badge: 'UNIVERSAL', desc: 'Studio MP3 · ID3v2.3', lossless: false },
+  { id: 'wav', label: 'WAV 16-bit', ext: '.wav', badge: 'CD LOSSLESS', desc: 'Uncompressed PCM', lossless: true },
+  { id: 'wav24', label: 'WAV 24-bit', ext: '.wav', badge: 'MASTER PCM', desc: '24-bit Studio Master', lossless: true },
+  { id: 'flac', label: 'FLAC', ext: '.flac', badge: 'LOSSLESS', desc: 'Compressed Lossless', lossless: true },
+  { id: 'opus', label: 'Opus', ext: '.opus', badge: 'HI-FI WEB', desc: '48 kHz Modern Codec', lossless: false, fixedSampleRate: 48000 },
+  { id: 'm4a', label: 'M4A (AAC)', ext: '.m4a', badge: 'APPLE / PRO', desc: 'AAC +faststart', lossless: false },
+];
 
 function formatClock(sec?: number | null): string {
   if (sec === undefined || sec === null || !Number.isFinite(sec) || sec < 0) return '—';
@@ -258,6 +279,8 @@ export const ExportModal: React.FC = () => {
     [sourceW, sourceH, projectFps]
   );
 
+  const [exportMode, setExportMode] = useState<'video' | 'audio'>('video');
+  const [audioFormat, setAudioFormat] = useState<ExportAudioFormat>('mp3');
   const [preset, setPreset] = useState<ExportPresetId>('source');
   const [width, setWidth] = useState(sourceW);
   const [height, setHeight] = useState(sourceH);
@@ -308,11 +331,16 @@ export const ExportModal: React.FC = () => {
 
   const hasValidRange = inPointMs !== null && outPointMs !== null && outPointMs > inPointMs;
 
-  const aiPlan = planExportAi(aiEnhance, Math.max(128, width - width % 2), Math.max(128, height - height % 2), fps, capabilities.gpuVramMb);
+  const activeAudioSpec =
+    AUDIO_FORMAT_CARDS.find((f) => f.id === audioFormat) ?? AUDIO_FORMAT_CARDS[0];
+  const isAudioOnly = exportMode === 'audio';
+  const aiPlan = isAudioOnly
+    ? null
+    : planExportAi(aiEnhance, Math.max(128, width - width % 2), Math.max(128, height - height % 2), fps, capabilities.gpuVramMb);
   useEffect(() => {
     setAiCheck('idle');
     setProgress(null);
-  }, [aiEnhance, width, height, fps, codec, encoder, useInOutRange, exportModalOpen]);
+  }, [exportMode, audioFormat, aiEnhance, width, height, fps, codec, encoder, useInOutRange, exportModalOpen]);
 
   // Compute exact timeline manifest stats
   const manifest = useMemo(() => {
@@ -331,12 +359,15 @@ export const ExportModal: React.FC = () => {
     const totalFrames = Math.round(durSec * fps);
     const lutCount = active.filter((c) => c.color?.enabled && c.color.lutPath).length;
     const captionCount = active.filter((c) => c.kind === 'text').length;
-    const visualCount = active.filter((c) => c.kind === 'video' || c.kind === 'image').length;
-    return { durSec, totalFrames, lutCount, captionCount, visualCount, activeCount: active.length };
+    const visualCount = active.filter((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'backdrop').length;
+    const audioCount = active.filter((c) => c.kind === 'audio' || c.kind === 'video').length;
+    return { durSec, totalFrames, lutCount, captionCount, visualCount, audioCount, activeCount: active.length };
   }, [clips, tracks, hasValidRange, useInOutRange, inPointMs, outPointMs, fps]);
 
   useEffect(() => {
     if (!exportModalOpen) return;
+    setExportMode(manifest.visualCount === 0 && manifest.audioCount > 0 ? 'audio' : 'video');
+    setAudioFormat('mp3');
     setWidth(sourceW);
     setHeight(sourceH);
     setFps(projectFps || 30);
@@ -379,7 +410,12 @@ export const ExportModal: React.FC = () => {
 
   // Debounced Real Encoded Size Probe (encodes a genuine sample via FFmpeg/NVENC — zero guessed heuristics!)
   useEffect(() => {
-    if (!exportModalOpen || exporting || manifest.durSec <= 0.1 || !window.shutdacut?.probeExportSize) {
+    if (!exportModalOpen || exporting || !window.shutdacut?.probeExportSize) {
+      return;
+    }
+    if (manifest.durSec <= 0.1) {
+      setSizeProbe(null);
+      setProbingSize(false);
       return;
     }
     const seq = ++sizeProbeSeqRef.current;
@@ -390,6 +426,8 @@ export const ExportModal: React.FC = () => {
       const cleanH = Math.max(128, height - (height % 2));
       const probeCfg: ExportConfig = {
         outputPath: '',
+        audioOnly: isAudioOnly,
+        audioFormat: isAudioOnly ? audioFormat : undefined,
         width: cleanW,
         height: cleanH,
         fps,
@@ -418,6 +456,7 @@ export const ExportModal: React.FC = () => {
         })
         .catch(() => {
           if (sizeProbeSeqRef.current !== seq) return;
+          setSizeProbe(null);
           setProbingSize(false);
         });
     }, 550);
@@ -428,6 +467,8 @@ export const ExportModal: React.FC = () => {
   }, [
     exportModalOpen,
     exporting,
+    isAudioOnly,
+    audioFormat,
     manifest.durSec,
     width,
     height,
@@ -701,6 +742,9 @@ export const ExportModal: React.FC = () => {
           if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
             cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
           }
+          if (Object.keys(renderedTitles.backdropMediaPaths).length > 0) {
+            cfg.backdropMediaPaths = renderedTitles.backdropMediaPaths;
+          }
           const res = await window.shutdacut.startExport(passPayload, cfg);
           if (!res.ok) {
             if (res.error && res.error !== 'Export cancelled') {
@@ -752,7 +796,12 @@ export const ExportModal: React.FC = () => {
     setIsPlaying(false);
 
     const safeBase = projectName.replace(/[^a-zA-Z0-9-_ ]/g, '').trim() || 'ShutDaCut-Export';
-    const outputPath = await window.shutdacut.pickExportPath(`${safeBase}.mp4`, currentProjectRef());
+    const defaultExt = isAudioOnly ? activeAudioSpec.ext : '.mp4';
+    const outputPath = await window.shutdacut.pickExportPath(
+      `${safeBase}${defaultExt}`,
+      currentProjectRef(),
+      isAudioOnly ? audioFormat : undefined
+    );
     if (!outputPath) return;
 
     const cleanW = Math.max(128, width - (width % 2));
@@ -761,6 +810,8 @@ export const ExportModal: React.FC = () => {
     const cfg: ExportConfig = {
       job: { id: crypto.randomUUID(), source:'studio', projectPath:currentProjectPath },
       outputPath,
+      audioOnly: isAudioOnly,
+      audioFormat: isAudioOnly ? audioFormat : undefined,
       width: cleanW,
       height: cleanH,
       fps,
@@ -772,12 +823,12 @@ export const ExportModal: React.FC = () => {
       targetBitrateMbps: rateControl === 'vbr' ? targetBitrateMbps : undefined,
       maxBitrateMbps: rateControl === 'vbr' ? Math.max(targetBitrateMbps, maxBitrateMbps) : undefined,
       gopFrames,
-      audioSampleRate,
+      audioSampleRate: isAudioOnly && activeAudioSpec.fixedSampleRate ? activeAudioSpec.fixedSampleRate : audioSampleRate,
       audioBitrateKbps,
       audioVoicePolish,
       audioDuckMusic,
       useInOutRange: hasValidRange && useInOutRange,
-      aiEnhance,
+      aiEnhance: isAudioOnly ? 'none' : aiEnhance,
       performanceMode: 'smooth',
     };
 
@@ -791,7 +842,11 @@ export const ExportModal: React.FC = () => {
       percent: 2,
       elapsedSec: 0,
       totalSec: manifest.durSec,
-      message: aiPlan ? 'Checking AI on the opening frames...' : 'Preparing Motion Titles & GPU Pipeline…',
+      message: isAudioOnly
+        ? `Mixing & encoding ${activeAudioSpec.label}…`
+        : aiPlan
+          ? 'Checking AI on the opening frames...'
+          : 'Preparing Motion Titles & GPU Pipeline…',
     });
 
     activeJobId.current = cfg.job!.id;
@@ -818,23 +873,28 @@ export const ExportModal: React.FC = () => {
         rememberPass(sampleId);
         setAiCheck('passed');
       }
-      const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
-        setProgress({
-          stage: 'preparing', jobId: cfg.job!.id,
-          percent: pct,
-          elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
-          totalSec: manifest.durSec,
-          message: msg,
-        });
-      }, () => cancelRequested.current);
-      createdTitleFiles = renderedTitles.createdFiles;
-      if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
-        cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
+      if (!isAudioOnly) {
+        const renderedTitles = await renderTitleOverlaysForExport(payload, cfg, (msg, pct) => {
+          setProgress({
+            stage: 'preparing', jobId: cfg.job!.id,
+            percent: pct,
+            elapsedSec: exportStartRef.current ? (Date.now() - exportStartRef.current) / 1000 : 0,
+            totalSec: manifest.durSec,
+            message: msg,
+          });
+        }, () => cancelRequested.current);
+        createdTitleFiles = renderedTitles.createdFiles;
+        if (Object.keys(renderedTitles.titleOverlayPaths).length > 0) {
+          cfg.titleOverlayPaths = renderedTitles.titleOverlayPaths;
+        }
+        if (Object.keys(renderedTitles.backdropMediaPaths).length > 0) {
+          cfg.backdropMediaPaths = renderedTitles.backdropMediaPaths;
+        }
       }
 
       // Release all preview <video> hardware decoders (~2 GB VRAM on 4K timelines) before FFmpeg GPU render starts!
       setIsExporting(true);
-      await new Promise((r) => window.setTimeout(r, 90));
+      await new Promise((r) => window.setTimeout(r, isAudioOnly ? 30 : 90));
 
       if (cancelRequested.current) {
         setProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
@@ -843,7 +903,8 @@ export const ExportModal: React.FC = () => {
       const res = await window.shutdacut.startExport(payload, cfg);
       setExporting(false);
       if (res.ok) {
-        if (res.warning) pushToast('Original MP4 saved without AI enhancement', 'info');
+        if (isAudioOnly) pushToast(`${activeAudioSpec.label} exported successfully`, 'success');
+        else if (res.warning) pushToast('Original MP4 saved without AI enhancement', 'info');
         else pushToast('MP4 exported successfully', 'success');
       } else if (res.error && res.error !== 'Export cancelled') {
         pushToast(`Export failed: ${res.error}`, 'error');
@@ -874,8 +935,9 @@ export const ExportModal: React.FC = () => {
   };
 
   const gpuVramGb = capabilities.gpuVramMb ? (capabilities.gpuVramMb / 1024).toFixed(1) : null;
-  const plannedEngine =
-    encoder === 'x264' || !capabilities.nvencAvailable
+  const plannedEngine = isAudioOnly
+    ? `Audio Master (${activeAudioSpec.label})`
+    : encoder === 'x264' || !capabilities.nvencAvailable
       ? codec === 'hevc'
         ? 'Software CPU (x265)'
         : 'Software CPU (x264)'
@@ -987,8 +1049,80 @@ export const ExportModal: React.FC = () => {
         <div className="flex-1 overflow-y-auto sidebar-scroll grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--hairline)]">
           {/* LEFT COLUMN (~58%): Presets & Encoding Controls */}
           <div className="lg:col-span-7 p-5 sm:p-6 space-y-4">
-            <SavedPresets settings={settings} apply={restoreSettings} disabled={exporting} caps={ngxCaps}/>
-            {/* Platform Delivery Presets — Compact 4-column pills (2 neat rows) */}
+            {/* Output Mode Switcher: Video (MP4) vs Audio Only (Music) */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-carbon-900 border border-[var(--hairline)]">
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => setExportMode('video')}
+                className={`h-8 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                  !isAudioOnly
+                    ? 'bg-carbon-750 text-[#F1F3F5] border border-signal-500/50 shadow-sm'
+                    : 'text-[#9AA0AC] hover:text-[#F1F3F5] border border-transparent'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5 text-signal-400" />
+                <span>Video (MP4)</span>
+              </button>
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => setExportMode('audio')}
+                className={`h-8 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
+                  isAudioOnly
+                    ? 'bg-carbon-750 text-[#F1F3F5] border border-signal-500/50 shadow-sm'
+                    : 'text-[#9AA0AC] hover:text-[#F1F3F5] border border-transparent'
+                }`}
+              >
+                <Music2 className="w-3.5 h-3.5 text-signal-400" />
+                <span>Audio Only (Music)</span>
+              </button>
+            </div>
+
+            {!isAudioOnly && (
+              <SavedPresets settings={settings} apply={restoreSettings} disabled={exporting} caps={ngxCaps}/>
+            )}
+
+            {isAudioOnly ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
+                    Audio Format
+                  </span>
+                  <span className="text-[10px] font-mono text-[#636976]">
+                    Full timeline mix · EQ · Fades · Crossfades
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {AUDIO_FORMAT_CARDS.map((f) => {
+                    const active = audioFormat === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        disabled={exporting}
+                        onClick={() => {
+                          setAudioFormat(f.id);
+                          if (f.fixedSampleRate) setAudioSampleRate(f.fixedSampleRate);
+                        }}
+                        className={`px-3 py-2.5 rounded-lg border text-left transition-all ${
+                          active
+                            ? 'bg-carbon-750 border-signal-500 text-[#F1F3F5] shadow-[0_0_0_1px_rgba(242,140,40,0.25)]'
+                            : 'bg-carbon-900 border-[var(--hairline)] text-[#9AA0AC] hover:border-[var(--hairline-strong)] hover:text-[#F1F3F5]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-semibold truncate">{f.label}</span>
+                          <span className="text-[9px] font-mono text-signal-400">{f.ext}</span>
+                        </div>
+                        <div className="text-[10px] text-[#636976] mt-0.5 truncate">{f.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+            /* Platform Delivery Presets — Compact 4-column pills (2 neat rows) */
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
@@ -1018,13 +1152,57 @@ export const ExportModal: React.FC = () => {
                 })}
               </div>
             </div>
+            )}
 
             {/* Video & Audio Encoding Panel */}
             <div className="rounded-xl bg-carbon-900/75 border border-[var(--hairline)] p-4 space-y-3">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-[#636976]">
-                Format &amp; Quality
+                {isAudioOnly ? 'Audio Master Settings' : 'Format & Quality'}
               </div>
 
+              {isAudioOnly ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-[#9AA0AC]">Sample Rate</label>
+                    <select
+                      disabled={exporting || Boolean(activeAudioSpec.fixedSampleRate)}
+                      value={activeAudioSpec.fixedSampleRate ?? audioSampleRate}
+                      onChange={(e) => setAudioSampleRate(Number(e.target.value) as 44100 | 48000)}
+                      className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none disabled:opacity-60"
+                    >
+                      <option value={48000}>48 kHz (Studio / Video Standard)</option>
+                      <option value={44100}>44.1 kHz (CD / Music Standard)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-[#9AA0AC]">
+                      {activeAudioSpec.lossless ? 'Bit Depth / Compression' : 'Bitrate'}
+                    </label>
+                    {activeAudioSpec.lossless ? (
+                      <div className="h-8 px-2.5 rounded-md bg-carbon-850/70 border border-[var(--hairline)] text-xs font-mono text-emerald-400 flex items-center">
+                        {audioFormat === 'wav24'
+                          ? 'Lossless · 24-bit PCM Stereo'
+                          : audioFormat === 'wav'
+                            ? 'Lossless · 16-bit PCM Stereo'
+                            : 'Lossless · FLAC Level 5 Stereo'}
+                      </div>
+                    ) : (
+                      <select
+                        disabled={exporting}
+                        value={audioBitrateKbps}
+                        onChange={(e) => setAudioBitrateKbps(Number(e.target.value) as 128 | 192 | 256 | 320)}
+                        className="w-full h-8 px-2.5 rounded-md bg-carbon-850 border border-[var(--hairline-strong)] text-xs font-mono text-[#F1F3F5] outline-none"
+                      >
+                        <option value={320}>320 kbps (Max Quality)</option>
+                        <option value={256}>256 kbps (High Quality)</option>
+                        <option value={192}>192 kbps (Standard)</option>
+                        <option value={128}>128 kbps (Compact)</option>
+                      </select>
+                    )}
+                  </div>
+                </div>
+              ) : (
+              <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-[#9AA0AC]">Width</label>
@@ -1116,6 +1294,9 @@ export const ExportModal: React.FC = () => {
                     <option value="48000-256">48 kHz · 256k (Reels)</option>
                     <option value="48000-192">48 kHz · 192k (Standard)</option>
                     <option value="48000-128">48 kHz · 128k (Social)</option>
+                    <option value="44100-320">44.1 kHz · 320k (CD Studio)</option>
+                    <option value="44100-256">44.1 kHz · 256k (CD High)</option>
+                    <option value="44100-192">44.1 kHz · 192k (CD Standard)</option>
                     <option value="44100-128">44.1 kHz · 128k (Compact)</option>
                   </select>
                 </div>
@@ -1146,6 +1327,8 @@ export const ExportModal: React.FC = () => {
                   />
                 </div>
               )}
+              </>
+              )}
 
               {hasValidRange && (
                 <label className="flex items-center justify-between cursor-pointer pt-2.5 border-t border-[var(--hairline)]">
@@ -1166,7 +1349,8 @@ export const ExportModal: React.FC = () => {
                 </label>
               )}
 
-              {/* Collapsible Advanced Encoding & Target-Size Auto-Fit Drawer */}
+              {/* Collapsible Advanced Encoding & Target-Size Auto-Fit Drawer (Video only) */}
+              {!isAudioOnly && (
               <div className="pt-2 border-t border-[var(--hairline)]">
                 <button
                   type="button"
@@ -1298,6 +1482,7 @@ export const ExportModal: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Collapsible Audio Finishing, Post-Actions & AI NGX Drawer */}
               <div className="pt-2 border-t border-[var(--hairline)]">
@@ -1309,7 +1494,7 @@ export const ExportModal: React.FC = () => {
                   <span className="flex items-center gap-1.5 text-xs font-medium text-[#9AA0AC] group-hover:text-[#F1F3F5] transition-colors">
                     {finishingOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                     <SlidersHorizontal className="w-3.5 h-3.5 text-signal-400" />
-                    <span>Audio Finishing, Post-Actions & AI Enhance</span>
+                    <span>{isAudioOnly ? 'Audio Finishing & Post-Actions' : 'Audio Finishing, Post-Actions & AI Enhance'}</span>
                   </span>
                   {!finishingOpen && finishingSummaryPills.length > 0 && (
                     <span className="text-[10px] font-mono text-[#636976]">
@@ -1370,7 +1555,7 @@ export const ExportModal: React.FC = () => {
                       </label>
                     </div>
 
-                    {ngxCaps?.available && (
+                    {!isAudioOnly && ngxCaps?.available && (
                       <div className="pt-2.5 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
                         <div className="flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5 text-signal-400" />
@@ -1406,7 +1591,7 @@ export const ExportModal: React.FC = () => {
           <div className="lg:col-span-5 p-5 sm:p-6 flex flex-col gap-4 bg-carbon-900/35">
             {/* Output Summary + Live Poster Frame */}
             <div className="rounded-xl bg-carbon-900 border border-[var(--hairline)] overflow-hidden">
-              {posterUrl && (
+              {!isAudioOnly && posterUrl && (
                 <div className="relative w-full aspect-video bg-black border-b border-[var(--hairline)] overflow-hidden">
                   <img
                     src={posterUrl}
@@ -1425,7 +1610,7 @@ export const ExportModal: React.FC = () => {
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-sm font-bold text-[#F1F3F5] truncate" title={projectName}>
-                    {projectName || 'Untitled Project'}.mp4
+                    {projectName || 'Untitled Project'}{isAudioOnly ? activeAudioSpec.ext : '.mp4'}
                   </div>
                   <span className="text-[10px] font-mono text-signal-400 uppercase shrink-0">
                     {formatClock(manifest.durSec)}
@@ -1489,9 +1674,11 @@ export const ExportModal: React.FC = () => {
 
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
-                    <div className="text-[10px] text-[#636976]">Frames & Rate</div>
-                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5">
-                      {manifest.totalFrames.toLocaleString()}f · {fps}fps
+                    <div className="text-[10px] text-[#636976]">{isAudioOnly ? 'Audio Spec' : 'Frames & Rate'}</div>
+                    <div className="font-mono font-semibold text-[#F1F3F5] mt-0.5 truncate">
+                      {isAudioOnly
+                        ? `${activeAudioSpec.label} · ${(activeAudioSpec.fixedSampleRate ?? audioSampleRate) / 1000}kHz`
+                        : `${manifest.totalFrames.toLocaleString()}f · ${fps}fps`}
                     </div>
                   </div>
                   <div className="rounded-lg bg-carbon-850 border border-[var(--hairline)] px-2.5 py-2">
@@ -1505,11 +1692,15 @@ export const ExportModal: React.FC = () => {
                           ? 'Measuring…'
                           : sizeProbe?.ok
                             ? formatBytes(sizeProbe.measuredTotalBytes)
-                            : rateControl === 'vbr'
-                              ? `${targetBitrateMbps}M VBR`
-                              : `${autoBitrateMbps}M · ${quality === 'high' ? 'Master' : quality === 'fast' ? 'Draft' : 'Balanced'}`}
+                            : isAudioOnly
+                              ? activeAudioSpec.lossless
+                                ? 'Lossless PCM/FLAC'
+                                : `${audioBitrateKbps} kbps`
+                              : rateControl === 'vbr'
+                                ? `${targetBitrateMbps}M VBR`
+                                : `${autoBitrateMbps}M · ${quality === 'high' ? 'Master' : quality === 'fast' ? 'Draft' : 'Balanced'}`}
                       </span>
-                      {targetSizeMb !== null && sizeProbe?.ok && !probingSize && (
+                      {!isAudioOnly && targetSizeMb !== null && sizeProbe?.ok && !probingSize && (
                         sizeProbe.measuredTotalBytes <= targetSizeMb * 1024 * 1024 * 1.04 ? (
                           <span className="text-[9px] px-1 rounded bg-emerald-500/20 text-emerald-400">
                             ≤ {targetSizeMb}M
@@ -1528,30 +1719,45 @@ export const ExportModal: React.FC = () => {
                     </div>
                     {sizeProbe?.ok && !probingSize && (
                       <div className="text-[9px] font-mono text-[#636976] truncate mt-0.5">
-                        {sizeProbe.isExactFullEncode
-                          ? `Exact real encode · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`
-                          : `Real ${sizeProbe.sampleDurationSec.toFixed(1)}s probe · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`}
+                        {isAudioOnly
+                          ? `${sizeProbe.isExactFullEncode ? 'Exact real encode' : `Real ${sizeProbe.sampleDurationSec.toFixed(1)}s probe`} · ${sizeProbe.measuredBitrateKbps} kbps`
+                          : sizeProbe.isExactFullEncode
+                            ? `Exact real encode · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`
+                            : `Real ${sizeProbe.sampleDurationSec.toFixed(1)}s probe · ${(sizeProbe.measuredBitrateKbps / 1000).toFixed(1)} Mbps`}
                       </div>
                     )}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap gap-1.5">
-                  <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
-                    {manifest.visualCount} clips
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
-                    {audioSampleRate / 1000}kHz · {audioBitrateKbps}k AAC
-                  </span>
-                  {manifest.lutCount > 0 && (
-                    <span className="px-2 py-0.5 rounded bg-signal-500/15 border border-signal-500/30 text-[10px] font-mono text-signal-400">
-                      {manifest.lutCount} LUT · 16-bit GPU
-                    </span>
-                  )}
-                  {manifest.captionCount > 0 && (
-                    <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
-                      {manifest.captionCount} captions
-                    </span>
+                  {isAudioOnly ? (
+                    <>
+                      <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                        {manifest.audioCount} audio {manifest.audioCount === 1 ? 'clip' : 'clips'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                        Stereo · {activeAudioSpec.lossless ? 'Lossless' : `${audioBitrateKbps} kbps`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                        {manifest.visualCount} clips
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                        {audioSampleRate / 1000}kHz · {audioBitrateKbps}k AAC
+                      </span>
+                      {manifest.lutCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-signal-500/15 border border-signal-500/30 text-[10px] font-mono text-signal-400">
+                          {manifest.lutCount} LUT · 16-bit GPU
+                        </span>
+                      )}
+                      {manifest.captionCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-carbon-850 border border-[var(--hairline)] text-[10px] font-mono text-[#9AA0AC]">
+                          {manifest.captionCount} captions
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1724,7 +1930,11 @@ export const ExportModal: React.FC = () => {
               <Cpu className="w-3.5 h-3.5" />
             )}
             <span>
-              {exporting ? `${progress?.engineLabel || plannedEngine} active` : 'Rec.709 · MP4 +faststart'}
+              {exporting
+                ? `${progress?.engineLabel || plannedEngine} active`
+                : isAudioOnly
+                  ? `Audio Master · ${activeAudioSpec.label}`
+                  : 'Rec.709 · MP4 +faststart'}
             </span>
           </div>
 
@@ -1741,22 +1951,34 @@ export const ExportModal: React.FC = () => {
             >
               {exporting ? 'Cancel Render' : 'Close'}
             </button>
-            <button
-              onClick={handleBatchMultiAspectExport}
-              disabled={exporting}
-              className="h-8 px-3 rounded-lg bg-carbon-800 hover:bg-carbon-750 disabled:opacity-50 border border-signal-500/45 text-xs font-semibold text-signal-400 flex items-center gap-1.5 transition-colors"
-              title="Export both 16:9 Landscape (1920×1080) and 9:16 Reels/Shorts (1080×1920) MP4s in one click"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{batchStatus || 'Batch 16:9 + 9:16 (no AI)'}</span>
-            </button>
+            {!isAudioOnly && (
+              <button
+                onClick={handleBatchMultiAspectExport}
+                disabled={exporting}
+                className="h-8 px-3 rounded-lg bg-carbon-800 hover:bg-carbon-750 disabled:opacity-50 border border-signal-500/45 text-xs font-semibold text-signal-400 flex items-center gap-1.5 transition-colors"
+                title="Export both 16:9 Landscape (1920×1080) and 9:16 Reels/Shorts (1080×1920) MP4s in one click"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{batchStatus || 'Batch 16:9 + 9:16 (no AI)'}</span>
+              </button>
+            )}
             <button
               onClick={handleStartExport}
               disabled={exporting || Boolean(aiPlan?.problem)}
               className="h-8 px-5 rounded-lg bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
             >
               {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{exporting ? (aiCheck === 'checking' ? 'Testing AI...' : 'Rendering...') : aiPlan ? 'Test AI & Export' : 'Export Master MP4'}</span>
+              <span>
+                {exporting
+                  ? aiCheck === 'checking'
+                    ? 'Testing AI...'
+                    : 'Rendering...'
+                  : isAudioOnly
+                    ? `Export Audio (${activeAudioSpec.ext.toUpperCase()})`
+                    : aiPlan
+                      ? 'Test AI & Export'
+                      : 'Export Master MP4'}
+              </span>
             </button>
           </div>
         </div>

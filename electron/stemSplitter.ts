@@ -107,7 +107,8 @@ async function runFfmpegSpectralSplit(
     '[a_mid]highpass=f=185:poles=2,lowpass=f=5200:poles=2,stereotools=mlev=0.05:slev=1.22[inst_mid]',
     '[a_high]highpass=f=5200:poles=2,stereotools=mlev=0.55:slev=1.1[inst_high]',
     '[inst_low][inst_mid][inst_high]amix=inputs=3:duration=longest:normalize=0,alimiter=limit=0.95[inst_out]',
-    '[a_vox]highpass=f=145:poles=2,lowpass=f=6800:poles=2,stereotools=mlev=1.28:slev=0.03,equalizer=f=2800:width_type=q:width=1.1:g=2.5,afftdn=nf=-26,alimiter=limit=0.95[vox_out]',
+    // Compensate afftdn 1200-sample FFT window latency so Vocals and Instrumental stay phase-locked
+    '[a_vox]highpass=f=145:poles=2,lowpass=f=6800:poles=2,stereotools=mlev=1.28:slev=0.03,equalizer=f=2800:width_type=q:width=1.1:g=2.5,apad=pad_len=1200,afftdn=nf=-26,atrim=start_sample=1200,asetpts=PTS-STARTPTS,alimiter=limit=0.95[vox_out]',
   ].join(';');
 
   const res = await runProcess(

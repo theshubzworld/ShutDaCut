@@ -1,3 +1,5 @@
+import { isRichLyricPreset } from '../shared/musicThemes';
+import { captionAccent, captionWordActive } from '../shared/captionHighlight';
 import { execFileSync } from 'node:child_process';
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,6 +11,7 @@ import { buildFfmpegKeyframeExpr } from '../shared/keyframes';
 import { buildSpeedCurveFfmpegSetpts, mapTimelineToSourceProgress } from '../shared/speedCurves';
 import { findAdjacentPrevClip, findOutgoingTransitionTail, isContinuousBladeSeam } from '../shared/transitions';
 import type {
+  ExportAudioFormat,
   ExportResult,
   ClipColor,
   ClipMask,
@@ -81,13 +84,53 @@ function formatAssTime(ms: number): string {
   return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
 }
 
+function parseCssColorForAss(input: string, defaultAlphaByte = 0): { assColor: string; alphaByte: number } {
+  const raw = (input || '').trim();
+  // Match rgb(r,g,b) or rgba(r,g,b,a)
+  const rgbaMatch = raw.match(
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i
+  );
+  if (rgbaMatch) {
+    const r = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[1]))));
+    const g = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[2]))));
+    const b = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[3]))));
+    const a = rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaMatch[4]))) : 1;
+    const toHex = (n: number) => n.toString(16).padStart(2, '0').toUpperCase();
+    return {
+      assColor: `&H00${toHex(b)}${toHex(g)}${toHex(r)}`,
+      alphaByte: Math.max(0, Math.min(255, Math.round((1 - a) * 255))),
+    };
+  }
+  const clean = raw.replace('#', '');
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    const r = clean[0] + clean[0];
+    const g = clean[1] + clean[1];
+    const b = clean[2] + clean[2];
+    return { assColor: `&H00${b}${g}${r}`.toUpperCase(), alphaByte: defaultAlphaByte };
+  }
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    const r = clean.slice(0, 2);
+    const g = clean.slice(2, 4);
+    const b = clean.slice(4, 6);
+    return { assColor: `&H00${b}${g}${r}`.toUpperCase(), alphaByte: defaultAlphaByte };
+  }
+  if (/^[0-9a-f]{8}$/i.test(clean)) {
+    const r = clean.slice(0, 2);
+    const g = clean.slice(2, 4);
+    const b = clean.slice(4, 6);
+    const a = parseInt(clean.slice(6, 8), 16);
+    return {
+      assColor: `&H00${b}${g}${r}`.toUpperCase(),
+      alphaByte: Math.max(0, Math.min(255, 255 - a)),
+    };
+  }
+  return { assColor: '&H000B0C0E', alphaByte: defaultAlphaByte };
+}
+
 function hexToAssColor(hex: string, alphaHex = '00'): string {
-  const clean = hex.replace('#', '').trim();
-  if (clean.length !== 6) return `&H${alphaHex}FFFFFF`;
-  const r = clean.slice(0, 2);
-  const g = clean.slice(2, 4);
-  const b = clean.slice(4, 6);
-  return `&H${alphaHex}${b}${g}${r}`.toUpperCase();
+  const parsed = parseCssColorForAss(hex, 0);
+  if (alphaHex === '00') return parsed.assColor;
+  return `&H${alphaHex}${parsed.assColor.slice(4)}`.toUpperCase();
 }
 
 function escapeAssText(text: string): string {
@@ -125,6 +168,7 @@ function buildAssSubtitleFile(
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
     `Style: Default,Segoe UI,${Math.round(outWidth * 0.058)},&H00FFFFFF,&H0000FFFF,&H0012121A,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,5,40,40,40,1`,
+    `Style: Box,Segoe UI,${Math.round(outWidth * 0.058)},&H00FFFFFF,&H0000FFFF,&H480C0D0F,&H80000000,-1,0,0,0,100,100,0,0,3,14,0,5,40,40,40,1`,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -140,7 +184,8 @@ function buildAssSubtitleFile(
 
     const start = formatAssTime(clippedStartMs);
     const end = formatAssTime(clippedEndMs);
-    const pxX = Math.round(outWidth * (0.5 + clip.transform.x * 0.5));
+    // Match compositor.ts center anchor (cx = width * (0.5 + x * 0.5)) so preview and export align 1:1
+    const pxX = Math.round(outWidth * Math.max(0.04, Math.min(0.96, 0.5 + clip.transform.x * 0.5)));
     const effYNorm = Math.max(0.04, Math.min(0.96, st.yPos + (clip.transform.y || 0) * 0.5));
     const pxY = Math.round(outHeight * effYNorm);
     const narrowFactor = outWidth < outHeight ? Math.max(0.72, outWidth / (outHeight * 0.72)) : 1;
@@ -150,15 +195,30 @@ function buildAssSubtitleFile(
     );
     const baseCol = hexToAssColor(st.color || '#FFFFFF');
     const accentCol = hexToAssColor(st.accentColor || '#F28C28');
-    const outlineCol = st.strokeWidth && st.strokeWidth > 0.2
-      ? hexToAssColor(st.strokeColor || '#0C0D0F')
-      : st.preset === 'neon'
-        ? accentCol
-        : '&H000B0B10';
+    const hasBoxBg = Boolean(st.backdropEnabled || (st.bgColor && st.bgColor !== 'transparent'));
+    const styleName = hasBoxBg ? 'Box' : 'Default';
+    const boxParsed = parseCssColorForAss(
+      st.backdropEnabled ? (st.backdropColor || '#0C0D0F') : (st.bgColor || '#0C0D0F'),
+      36
+    );
+    const clipOpacity = Math.max(0, Math.min(1, clip.transform.opacity ?? 1));
+    const rawBoxAlpha = st.backdropEnabled
+      ? Math.max(0, Math.min(1, st.backdropOpacity ?? 0.72))
+      : 1 - boxParsed.alphaByte / 255;
+    const boxAlphaByte = Math.max(0, Math.min(255, Math.round((1 - rawBoxAlpha * clipOpacity) * 255)));
+    const boxPad = Math.max(6, Math.round(((st.backdropPadding ?? 16) / 1080) * outWidth));
+    const outlineCol = hasBoxBg
+      ? boxParsed.assColor
+      : st.strokeWidth && st.strokeWidth > 0.2
+        ? hexToAssColor(st.strokeColor || '#0C0D0F')
+        : st.preset === 'neon'
+          ? accentCol
+          : '&H000B0B10';
     const customBord = st.strokeWidth && st.strokeWidth > 0.2 ? Math.round(st.strokeWidth * 1.4) : null;
     const customShad = st.shadowBlur !== undefined ? Math.round(st.shadowBlur * 0.25) : null;
-    const borderTag =
-      customBord !== null || customShad !== null
+    const borderTag = hasBoxBg
+      ? `\\bord${boxPad}\\shad0\\3a&H${boxAlphaByte.toString(16).padStart(2, '0').toUpperCase()}&`
+      : customBord !== null || customShad !== null
         ? `\\bord${customBord ?? 3}\\shad${customShad ?? 2}`
         : st.preset === 'karaoke'
           ? '\\bord5\\shad0'
@@ -166,36 +226,93 @@ function buildAssSubtitleFile(
             ? '\\bord2\\shad1'
             : '\\bord5\\shad3';
     const rotTag = Math.abs(clip.transform.rotation || 0) > 0.1 ? `\\frz${(-clip.transform.rotation).toFixed(1)}` : '';
-    const alphaByte = Math.max(0, Math.min(255, Math.round((1 - (clip.transform.opacity ?? 1)) * 255)));
+    const alphaByte = Math.max(0, Math.min(255, Math.round((1 - clipOpacity) * 255)));
+    // Emit \alpha BEFORE borderTag so \3a box translucency is never overwritten by \alpha!
     const alphaTag = alphaByte > 2 ? `\\alpha&H${alphaByte.toString(16).padStart(2, '0').toUpperCase()}&` : '';
+    const fadeInMs = clip.fadeInMs > 30 ? Math.min(clip.fadeInMs, Math.floor(clip.durationMs * 0.5)) : 0;
+    const fadeOutMs = clip.fadeOutMs > 30 ? Math.min(clip.fadeOutMs, Math.floor(clip.durationMs * 0.5)) : 0;
 
-    const useKaraokeWords =
-      (st.preset === 'hormozi' || st.preset === 'karaoke') &&
-      Array.isArray(st.words) &&
-      st.words.length > 0;
+    // Optional caption animation tags (pop_in / slide_up / slide_down / zoom_out)
+    const anim = clip.animation;
+    const animInMs = anim?.inType && anim.inType !== 'none'
+      ? Math.max(120, Math.min(Math.round(clip.durationMs * 0.6), anim.inDurMs ?? 400))
+      : 0;
+    const animOutMs = anim?.outType && anim.outType !== 'none'
+      ? Math.max(120, Math.min(Math.round(clip.durationMs * 0.6), anim.outDurMs ?? 400))
+      : 0;
+    let posTag = `\\pos(${pxX},${pxY})`;
+    let animTag = '';
+    if (animInMs > 0 && anim?.inType === 'pop_in') {
+      animTag += `\\fscx76\\fscy76\\t(0,${animInMs},\\fscx100\\fscy100)`;
+    } else if (animInMs > 0 && anim?.inType === 'slide_up') {
+      posTag = `\\move(${pxX},${Math.round(pxY + outHeight * 0.08)},${pxX},${pxY},0,${animInMs})`;
+    } else if (animInMs > 0 && anim?.inType === 'slide_down') {
+      posTag = `\\move(${pxX},${Math.round(pxY - outHeight * 0.08)},${pxX},${pxY},0,${animInMs})`;
+    }
+    if (animOutMs > 0 && anim?.outType === 'zoom_out') {
+      const outSt = Math.max(0, Math.round(clippedEndMs - clippedStartMs - animOutMs));
+      const outEn = Math.max(outSt + 40, Math.round(clippedEndMs - clippedStartMs));
+      animTag += `\\t(${outSt},${outEn},\\fscx74\\fscy74)`;
+    }
+    const effFadeInMs = Math.max(fadeInMs, animInMs > 0 ? Math.round(animInMs * 0.55) : 0);
+    const effFadeOutMs = Math.max(fadeOutMs, animOutMs > 0 ? animOutMs : 0);
+
+    const timedWords =
+      (st.preset === 'hormozi' || st.preset === 'karaoke')
+        ? Array.isArray(st.words) && st.words.length > 0
+          ? st.words
+          : st.text
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((word, idx, arr) => ({
+                word,
+                startMs: clip.timelineStartMs + (idx / Math.max(1, arr.length)) * clip.durationMs,
+                endMs: clip.timelineStartMs + ((idx + 1) / Math.max(1, arr.length)) * clip.durationMs,
+              }))
+        : null;
+    const useKaraokeWords = Boolean(timedWords && timedWords.length > 0);
 
     const fnTag = st.fontFamily ? `\\fn${st.fontFamily.replace(/[{}]/g, '')}` : '';
 
-    if (useKaraokeWords) {
-      let cursorMs = windowStartMs + clippedStartMs;
-      const parts: string[] = [];
-      st.words!.forEach((w, idx) => {
-        const wStart = Math.max(cursorMs, w.startMs);
-        const leadCs = Math.max(0, Math.round((wStart - cursorMs) / 10));
-        if (leadCs > 0) parts.push(`{\\k${leadCs}}`);
-        const durCs = Math.max(8, Math.round((w.endMs - wStart) / 10));
-        const wordTxt = escapeAssText(st.uppercase ? w.word.toUpperCase() : w.word);
-        const sep = idx < st.words!.length - 1 ? ' ' : '';
-        parts.push(`{\\k${durCs}}${wordTxt}${sep}`);
-        cursorMs = Math.max(wStart + 80, w.endMs);
-      });
-      const tagStr = `{${fnTag}\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\1c${accentCol}\\2c${baseCol}\\3c${outlineCol}${borderTag}${rotTag}${alphaTag}}`;
-      lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tagStr}${parts.join('')}`);
+    if (useKaraokeWords && timedWords) {
+      // Absolute boundaries handle gaps and render ranges starting halfway
+      // through a word. ASS karaoke tags otherwise accumulate highlights.
+      const from = windowStartMs + clippedStartMs;
+      const to = windowStartMs + clippedEndMs;
+      const edges = new Set([from, to]);
+      for (const word of timedWords) {
+        if (word.startMs > from && word.startMs < to) edges.add(word.startMs);
+        if (st.preset !== 'karaoke' && word.endMs > from && word.endMs < to) edges.add(word.endMs);
+      }
+      const times = [...edges].sort((a, b) => a - b);
+      const activeCol = hexToAssColor(captionAccent(st));
+      for (let i = 0; i + 1 < times.length; i++) {
+        const a = formatAssTime(times[i] - windowStartMs);
+        const b = formatAssTime(times[i + 1] - windowStartMs);
+        if (a === b) continue;
+        // Apply fade-in ONLY on the opening slice and fade-out ONLY on the closing slice (prevents per-word flicker!)
+        const sliceDurMs = Math.max(10, times[i + 1] - times[i]);
+        const sliceFadIn = i === 0 && times[i] <= clip.timelineStartMs + 5 ? Math.min(effFadeInMs, sliceDurMs) : 0;
+        const sliceFadOut =
+          i === times.length - 2 && times[i + 1] >= clip.timelineStartMs + clip.durationMs - 5
+            ? Math.min(effFadeOutMs, sliceDurMs)
+            : 0;
+        const sliceFadTag = sliceFadIn > 0 || sliceFadOut > 0 ? `\\fad(${sliceFadIn},${sliceFadOut})` : '';
+        const tags = `{${fnTag}\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\3c${outlineCol}${alphaTag}${borderTag}${rotTag}${sliceFadTag}}`;
+        const text = timedWords
+          .map((w) => {
+            const col = captionWordActive(st, w, times[i]) ? activeCol : baseCol;
+            return '{\\1c' + col + '}' + escapeAssText(st.uppercase ? w.word.toUpperCase() : w.word);
+          })
+          .join(' ');
+        lines.push(`Dialogue: 0,${a},${b},${styleName},,0,0,0,,` + tags + text);
+      }
     } else {
       const rawText = st.uppercase ? st.text.toUpperCase() : st.text;
       const text = escapeAssText(rawText);
-      const tagStr = `{${fnTag}\\an5\\pos(${pxX},${pxY})\\fs${fontSize}\\b${st.bold ? 1 : 0}\\c${baseCol}\\3c${outlineCol}${borderTag}${rotTag}${alphaTag}}`;
-      lines.push(`Dialogue: 0,${start},${end},Default,,0,0,0,,${tagStr}${text}`);
+      const fadTag = effFadeInMs > 0 || effFadeOutMs > 0 ? `\\fad(${effFadeInMs},${effFadeOutMs})` : '';
+      const tagStr = `{${fnTag}\\an5${posTag}\\fs${fontSize}\\b${st.bold ? 1 : 0}\\c${baseCol}\\3c${outlineCol}${alphaTag}${borderTag}${rotTag}${animTag}${fadTag}}`;
+      lines.push(`Dialogue: 0,${start},${end},${styleName},,0,0,0,,${tagStr}${text}`);
     }
   }
 
@@ -232,8 +349,9 @@ function hasRubberbandFilter(ffmpegBin: string): boolean {
 function buildAudioSpeedFilter(speed: number, pitchLock: boolean, ffmpegBin: string, sampleRate: number): string {
   const clamped = Math.max(0.25, Math.min(8, speed));
   if (!pitchLock) {
-    // Classic varispeed (pitch changes with speed)
-    return `asetrate=${Math.round(sampleRate * clamped)},aresample=${sampleRate}`;
+    // Classic varispeed (pitch changes with speed): normalize to target sampleRate first
+    // so non-48kHz sources (44.1kHz, 22.05kHz, 16kHz) never desync A/V duration.
+    return `aresample=${sampleRate},asetrate=${Math.round(sampleRate * clamped)},aresample=${sampleRate}`;
   }
   if (hasRubberbandFilter(ffmpegBin)) {
     return `rubberband=tempo=${clamped.toFixed(4)}:pitch=1.0`;
@@ -266,11 +384,35 @@ function ffmpegBlendMode(mode?: string): string | null {
       return 'multiply';
     case 'overlay':
       return 'overlay';
+    case 'soft-light':
+      return 'softlight';
     case 'lighten':
       return 'lighten';
     default:
       return null;
   }
+}
+
+function hasAdjustmentSpatialTransform(clip: TimelineClip): boolean {
+  const tr = clip.transform;
+  const hasCrop =
+    (tr.cropTop || 0) + (tr.cropBottom || 0) + (tr.cropLeft || 0) + (tr.cropRight || 0) > 0.002;
+  const hasKf = Boolean(
+    (clip.keyframes?.scale && clip.keyframes.scale.length > 0) ||
+      (clip.keyframes?.x && clip.keyframes.x.length > 0) ||
+      (clip.keyframes?.y && clip.keyframes.y.length > 0) ||
+      (clip.keyframes?.rotation && clip.keyframes.rotation.length > 0)
+  );
+  return (
+    Math.abs(tr.scale - 1) > 0.005 ||
+    Math.abs(tr.x) > 0.002 ||
+    Math.abs(tr.y) > 0.002 ||
+    Math.abs(tr.rotation) > 0.1 ||
+    Boolean(tr.flipH) ||
+    Boolean(tr.flipV) ||
+    hasCrop ||
+    hasKf
+  );
 }
 
 function isNvencRuntimeError(stderr: string): boolean {
@@ -1322,8 +1464,48 @@ function mapColorToNative(color: ClipColor): {
     gainG: color.gainG || 0,
     gainB: color.gainB || 0,
     gradientOverlay: color.gradientOverlay || 'none',
-    gradientOpacity: color.gradientOpacity || 0,
+    gradientOpacity: color.gradientOpacity ?? 0.35,
   };
+}
+
+const nativeLutSupportCache = new Map<string, boolean>();
+function isUnsupportedNativeCubeLut(lutPath: string): boolean {
+  if (!lutPath) return false;
+  // Native C++ manifest reads narrow ANSI paths; non-ASCII Unicode paths need FFmpeg UTF-8 handling
+  if (/[^\x20-\x7E]/.test(lutPath)) return true;
+  if (nativeLutSupportCache.has(lutPath)) return nativeLutSupportCache.get(lutPath)!;
+  let unsupported = false;
+  try {
+    const fd = fs.openSync(lutPath, 'r');
+    const buf = Buffer.alloc(4096);
+    const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    const head = buf.toString('utf8', 0, bytes);
+    const sizeMatch = head.match(/^\s*LUT_3D_SIZE\s+(\d+)/m);
+    if (sizeMatch && parseInt(sizeMatch[1], 10) > 65) unsupported = true;
+    const minMatch = head.match(/^\s*DOMAIN_MIN\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)/m);
+    if (
+      minMatch &&
+      (Math.abs(parseFloat(minMatch[1])) > 0.001 ||
+        Math.abs(parseFloat(minMatch[2])) > 0.001 ||
+        Math.abs(parseFloat(minMatch[3])) > 0.001)
+    ) {
+      unsupported = true;
+    }
+    const maxMatch = head.match(/^\s*DOMAIN_MAX\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)/m);
+    if (
+      maxMatch &&
+      (Math.abs(parseFloat(maxMatch[1]) - 1) > 0.001 ||
+        Math.abs(parseFloat(maxMatch[2]) - 1) > 0.001 ||
+        Math.abs(parseFloat(maxMatch[3]) - 1) > 0.001)
+    ) {
+      unsupported = true;
+    }
+  } catch {
+    unsupported = false;
+  }
+  nativeLutSupportCache.set(lutPath, unsupported);
+  return unsupported;
 }
 
 function canUseNativeGpuRenderer(
@@ -1343,11 +1525,31 @@ function canUseNativeGpuRenderer(
   );
   if (overlappingVisual.length === 0) return false;
 
-  for (const clip of overlappingVisual) {
+  for (let i = 0; i < overlappingVisual.length; i++) {
+    const clip = overlappingVisual[i];
     // The native manifest currently encodes only a whole preset, not sub-intervals or custom curves.
     if ((clip.curveWindow || clip.speedCurve === 'custom') && clip.speedCurve && clip.speedCurve !== 'none') return false;
     if (clip.kind === 'adjustment') {
       if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
+      if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) return false;
+      if (clip.color.enabled && (clip.color.fadedFilm || 0) > 0.02) return false;
+      if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) return false;
+      if (clip.transform.opacity < 0.99 || (clip.fadeInMs || 0) > 30 || (clip.fadeOutMs || 0) > 30) return false;
+      if (clip.keyframes?.opacity && clip.keyframes.opacity.length > 0) return false;
+      if (clip.mask && clip.mask.shape !== 'none') return false;
+      if (ffmpegBlendMode(clip.transform.blendMode)) return false;
+      if (hasAdjustmentSpatialTransform(clip)) return false;
+      // Native GPU runs all adjustment layers globally AFTER Pass 1; if any video/image sits ABOVE
+      // this adjustment layer in Z-order (e.g. V3 sticker above V2 Adjustment Layer), use FFmpeg for exact layer isolation!
+      const hasUpperMedia = overlappingVisual
+        .slice(i + 1)
+        .some(
+          (upper) =>
+            upper.kind !== 'adjustment' &&
+            upper.timelineStartMs < clip.timelineStartMs + clip.durationMs &&
+            upper.timelineStartMs + upper.durationMs > clip.timelineStartMs
+        );
+      if (hasUpperMedia) return false;
       continue;
     }
 
@@ -1358,23 +1560,117 @@ function canUseNativeGpuRenderer(
       return false;
     }
 
+    // Seamless looping video stickers/overlays use FFmpeg -stream_loop -1
+    if (clip.loop && clip.kind === 'video') return false;
+
     // Only optical-flow smoothSlowMo, temporal CPU denoise/deflicker, HDR tone-mapping,
     // and impact/whip FX need FFmpeg's full filtergraph (borderWidth & faceCropBias now run natively on GPU!)
     if (clip.smoothSlowMo) return false;
     if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return false;
     if (asset.isHdr) return false;
     if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) return false;
+    if (clip.transform.blendMode === 'soft-light') return false;
+    if (clip.chromaKey?.enabled) return false;
+    if (clip.mask && clip.mask.shape === 'linear') return false;
+    if (clip.color.enabled && (clip.color.fadedFilm || 0) > 0.02) return false;
+    if (clip.color.enabled && clip.color.lutPath && isUnsupportedNativeCubeLut(clip.color.lutPath)) return false;
+    // Rounded corners on non-square canvases, standalone transitions, dip_black/dip_white,
+    // and non-easeInOut keyframe curves (linear/bounce/spring/hold/easeIn/easeOut) route to FFmpeg for exact parity.
+    if ((clip.transform.borderRadius || 0) > 0.5) return false;
+    if (clip.transitionIn && clip.transitionIn.type !== 'none' && clip.transitionIn.durationMs > 30) {
+      if (clip.transitionIn.type === 'dip_black' || clip.transitionIn.type === 'dip_white') return false;
+      const hasAdjPrev = visualClips.some(
+        (prev) =>
+          prev.id !== clip.id &&
+          prev.trackId === clip.trackId &&
+          prev.kind !== 'adjustment' &&
+          Math.abs(prev.timelineStartMs + prev.durationMs - clip.timelineStartMs) <= 80
+      );
+      if (!hasAdjPrev) return false;
+    }
+    if (clip.keyframes) {
+      const hasNonDefaultEasing = Object.values(clip.keyframes).some(
+        (pts) => Array.isArray(pts) && pts.some((pt) => pt.easing && pt.easing !== 'easeInOut')
+      );
+      if (hasNonDefaultEasing) return false;
+    }
   }
 
   for (const tc of _assTextClips) {
     if (tc.timelineStartMs >= rangeEndMs || tc.timelineStartMs + tc.durationMs <= rangeStartMs) continue;
     const st = tc.textStyle;
-    if (st && (st.backdropEnabled || st.gradientText || (st.strokeWidth ?? 0) > 0.2)) {
+    const hasTextAnim = Boolean(
+      tc.animation &&
+        ((tc.animation.inType && tc.animation.inType !== 'none') ||
+          (tc.animation.outType && tc.animation.outType !== 'none') ||
+          (tc.animation.comboType && tc.animation.comboType !== 'none'))
+    );
+    const hasTextKf = Boolean(
+      tc.keyframes && Object.values(tc.keyframes).some((pts) => Array.isArray(pts) && pts.length > 0)
+    );
+    if (
+      Math.abs(tc.transform.rotation || 0) > 0.1 ||
+      (tc.transform.opacity ?? 1) < 0.99 ||
+      (tc.fadeInMs || 0) > 30 ||
+      (tc.fadeOutMs || 0) > 30 ||
+      hasTextAnim ||
+      hasTextKf ||
+      (st &&
+        (st.backdropEnabled ||
+          st.gradientText ||
+          (st.strokeWidth ?? 0) > 0.2 ||
+          st.shadowBlur !== undefined ||
+          st.shadowOpacity !== undefined ||
+          (st.lineHeight !== undefined && Math.abs(st.lineHeight - 1.28) > 0.05) ||
+          (st.bgColor && st.bgColor !== 'transparent')))
+    ) {
       return false;
     }
   }
 
   return true;
+}
+
+function resolveProjectBackdropClips(project: ProjectPayload, config: ExportConfig): ProjectPayload {
+  const map = config.backdropMediaPaths;
+  if (!map || Object.keys(map).length === 0) return project;
+  const extraAssets: MediaAsset[] = [];
+  const nextClips = project.clips.map((c) => {
+    if (c.kind !== 'backdrop') return c;
+    const baked = map[c.id];
+    if (!baked || !baked.filePath || !fs.existsSync(baked.filePath)) return c;
+    const virtAssetId = `virt-backdrop-${c.id}`;
+    extraAssets.push({
+      id: virtAssetId,
+      name: c.name || 'Music Backdrop',
+      filePath: baked.filePath,
+      mediaUrl: baked.filePath,
+      kind: 'video',
+      durationMs: Math.max(250, baked.durationMs),
+      width: baked.width,
+      height: baked.height,
+      fps: baked.fps,
+      hasAudio: false,
+      codec: 'h264',
+      sizeBytes: 0,
+      thumbnailDataUrl: null,
+      filmstripDataUrls: [],
+      waveformPeaks: [],
+    });
+    return {
+      ...c,
+      kind: 'video' as const,
+      assetId: virtAssetId,
+      sourceStartMs: 0,
+      sourceDurationMs: Math.max(250, baked.durationMs),
+      speed: 1,
+      loop: baked.loop,
+      muted: true,
+      transform: { ...c.transform, fit: 'cover' as const },
+    };
+  });
+  if (extraAssets.length === 0) return project;
+  return { ...project, assets: [...project.assets, ...extraAssets], clips: nextClips };
 }
 
 export async function canUseNativeGpuExport(
@@ -1391,7 +1687,7 @@ export async function canUseNativeGpuExport(
           : false;
     if (!useNvenc || !resolveNativeGpuRendererPath()) return false;
 
-    const project = resolveProjectBuiltinLuts(rawProject);
+    const project = resolveProjectBackdropClips(resolveProjectBuiltinLuts(rawProject), config);
     const assetMap = new Map<string, MediaAsset>();
     for (const a of project.assets) assetMap.set(a.id, a);
     const trackMap = new Map(project.tracks.map((t, idx) => [t.id, { track: t, order: idx }]));
@@ -1413,15 +1709,26 @@ export async function canUseNativeGpuExport(
         ? Math.min(totalDurationMs, project.outPointMs)
         : totalDurationMs;
 
-    const visualClips = activeClips.filter(
-      (c) =>
-        c.kind === 'adjustment' ||
-        ((c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
-    );
+    const visualClips = activeClips
+      .filter(
+        (c) =>
+          c.kind === 'adjustment' ||
+          ((c.kind === 'video' || c.kind === 'image') && c.assetId && assetMap.has(c.assetId))
+      )
+      .sort((a, b) => {
+        const oa = trackMap.get(a.trackId)?.order ?? 0;
+        const ob = trackMap.get(b.trackId)?.order ?? 0;
+        if (oa !== ob) return ob - oa;
+        return a.timelineStartMs - b.timelineStartMs;
+      });
     const textClips = activeClips.filter((c) => c.kind === 'text');
-    // Motion template titles will be pre-rendered as overlays; plain text/captions go through assTextClips
-    const assTextClips = textClips.filter((c) => !c.textStyle?.titleTemplate);
-    const overlayTitleClips = textClips.filter((c) => Boolean(c.textStyle?.titleTemplate));
+    // Motion template titles & rich music lyric presets are pre-rendered as Canvas2D overlays
+    const assTextClips = textClips.filter(
+      (c) => !c.textStyle?.titleTemplate && !isRichLyricPreset(c.textStyle?.preset)
+    );
+    const overlayTitleClips = textClips.filter((c) =>
+      Boolean(c.textStyle?.titleTemplate || isRichLyricPreset(c.textStyle?.preset))
+    );
 
     return canUseNativeGpuRenderer(
       visualClips,
@@ -1571,7 +1878,7 @@ function writeNativeGpuManifest(
     if (clip.mask && clip.mask.shape !== 'none') {
       const mk = clip.mask;
       lines.push(
-        `CLIP_MASK|${clipIdx}|${mk.shape}|${(mk.x || 0).toFixed(4)}|${(mk.y || 0).toFixed(4)}|${(mk.width || 0.5).toFixed(4)}|${(mk.height || 0.5).toFixed(4)}|${(mk.feather || 0.05).toFixed(4)}|${(mk.rotation || 0).toFixed(2)}|${mk.invert ? 1 : 0}`
+        `CLIP_MASK|${clipIdx}|${mk.shape}|${(mk.x || 0).toFixed(4)}|${(mk.y || 0).toFixed(4)}|${(mk.width || 0.5).toFixed(4)}|${(mk.height || 0.5).toFixed(4)}|${(mk.feather ?? 0.05).toFixed(4)}|${(mk.rotation || 0).toFixed(2)}|${mk.invert ? 1 : 0}`
       );
     }
 
@@ -1743,10 +2050,68 @@ function spawnFfmpegProcess(
   });
 }
 
+interface AudioExportCodecSpec {
+  ext: string;
+  label: string;
+  encoderName: string;
+  lossless: boolean;
+  buildArgs: (sampleRate: number, bitrateKbps: number) => string[];
+}
+
+const AUDIO_EXPORT_SPECS: Record<ExportAudioFormat, AudioExportCodecSpec> = {
+  mp3: {
+    ext: '.mp3',
+    label: 'MP3 Audio',
+    encoderName: 'libmp3lame',
+    lossless: false,
+    buildArgs: (sr, br) => ['-c:a', 'libmp3lame', '-b:a', `${br}k`, '-ar', String(sr), '-ac', '2', '-id3v2_version', '3'],
+  },
+  wav: {
+    ext: '.wav',
+    label: 'WAV 16-bit PCM',
+    encoderName: 'pcm_s16le',
+    lossless: true,
+    buildArgs: (sr) => ['-c:a', 'pcm_s16le', '-ar', String(sr), '-ac', '2'],
+  },
+  wav24: {
+    ext: '.wav',
+    label: 'WAV 24-bit Studio PCM',
+    encoderName: 'pcm_s24le',
+    lossless: true,
+    buildArgs: (sr) => ['-c:a', 'pcm_s24le', '-ar', String(sr), '-ac', '2'],
+  },
+  flac: {
+    ext: '.flac',
+    label: 'FLAC Lossless',
+    encoderName: 'flac',
+    lossless: true,
+    buildArgs: (sr) => ['-c:a', 'flac', '-compression_level', '5', '-ar', String(sr), '-ac', '2'],
+  },
+  opus: {
+    ext: '.opus',
+    label: 'Opus Audio',
+    encoderName: 'libopus',
+    lossless: false,
+    buildArgs: (_sr, br) => ['-c:a', 'libopus', '-b:a', `${br}k`, '-ar', '48000', '-ac', '2'],
+  },
+  m4a: {
+    ext: '.m4a',
+    label: 'M4A (AAC)',
+    encoderName: 'aac',
+    lossless: false,
+    buildArgs: (sr, br) => ['-c:a', 'aac', '-b:a', `${br}k`, '-ar', String(sr), '-ac', '2', '-movflags', '+faststart'],
+  },
+};
+
+export function getAudioExportSpec(format?: ExportAudioFormat): AudioExportCodecSpec {
+  return AUDIO_EXPORT_SPECS[format || 'mp3'] || AUDIO_EXPORT_SPECS.mp3;
+}
+
 // Use the actual timeline and encoder before the full render. Motion title overlays are prepared later.
 export async function checkExportAi(project: ProjectPayload, config: ExportConfig): Promise<ExportResult> {
   const error = checkExportInputs(project, config);
   if (error) return { ok: false, error };
+  if (config.audioOnly) return { ok: true };
   const { width, height, fps } = config;
   const plan = planExportAi(config.aiEnhance, width, height, fps);
   if (!plan) return { ok: true };
@@ -1792,7 +2157,7 @@ export async function runProjectExport(
   onProgress: (ev: ExportProgressEvent) => void
 ): Promise<ExportResult> {
   exportCancelled = false;
-  const project = resolveProjectBuiltinLuts(rawProject);
+  const project = resolveProjectBackdropClips(resolveProjectBuiltinLuts(rawProject), config);
   const problem = checkExportInputs(project, config);
   if (problem) {
     onProgress({ stage: 'error', percent: 0, message: problem, error: problem });
@@ -2019,7 +2384,9 @@ export async function runProjectExport(
             (clip.videoFx.mosaic || 0) > 0.01 ||
             (clip.videoFx.tiltShift || 0) > 0.01 ||
             (clip.videoFx.oldFilm || 0) > 0.01 ||
-            (clip.videoFx.lightLeak || 0) > 0.01)
+            (clip.videoFx.lightLeak || 0) > 0.01 ||
+            (clip.videoFx.impactShake || 0) > 0.02 ||
+            (clip.videoFx.whipBlur || 0) > 0.02)
       );
       const hasSpeedCurve = Boolean(clip.speedCurve && clip.speedCurve !== 'none');
       const cpuColorFilters = buildColorFilters(clip.color, true);
@@ -2029,10 +2396,15 @@ export async function runProjectExport(
       const hasBlendMode = Boolean(ffmpegBlendMode(clip.transform.blendMode));
       const vigStrength = clip.color.enabled && (clip.color.vignette || 0) > 0.02 ? clip.color.vignette : 0;
       const hasGrad = Boolean(clip.color.enabled && clip.color.gradientOverlay && clip.color.gradientOverlay !== 'none');
+      const aspectMatchesOut =
+        Boolean(asset && asset.width > 0 && asset.height > 0) &&
+        Math.abs(asset!.width / asset!.height - outW / outH) < 0.02;
 
       const isPureFullscreenVideo =
         clip.kind === 'video' &&
         Boolean(asset) &&
+        !asset!.isHdr &&
+        aspectMatchesOut &&
         coversWhole &&
         Math.abs(clip.speed - 1) < 0.005 &&
         !hasSpeedCurve &&
@@ -2048,6 +2420,9 @@ export async function runProjectExport(
         Math.abs(clip.transform.x) < 0.002 &&
         Math.abs(clip.transform.y) < 0.002 &&
         Math.abs(clip.transform.rotation) <= 0.1 &&
+        (clip.transform.borderRadius || 0) <= 0.5 &&
+        (clip.transform.borderWidth || 0) <= 0.3 &&
+        Math.abs(clip.transform.faceCropBias || 0) <= 0.01 &&
         clip.transform.opacity >= 0.99 &&
         !hasTr &&
         !hasFade &&
@@ -2219,11 +2594,11 @@ export async function runProjectExport(
       const vHasCrop =
         (vClip.transform.cropTop || 0) + (vClip.transform.cropBottom || 0) + (vClip.transform.cropLeft || 0) + (vClip.transform.cropRight || 0) > 0.005;
       const vHasKf = Boolean(
-        (vClip.keyframes?.scale && vClip.keyframes.scale.length > 1) ||
+        (vClip.keyframes?.scale && vClip.keyframes.scale.length > 0) ||
           (vClip.keyframes?.x && vClip.keyframes.x.length > 0) ||
           (vClip.keyframes?.y && vClip.keyframes.y.length > 0) ||
           (vClip.keyframes?.rotation && vClip.keyframes.rotation.length > 0) ||
-          (vClip.keyframes?.opacity && vClip.keyframes.opacity.length > 1)
+          (vClip.keyframes?.opacity && vClip.keyframes.opacity.length > 0)
       );
       const vHasAnim = Boolean(
         vClip.animation &&
@@ -2238,15 +2613,21 @@ export async function runProjectExport(
             (vClip.videoFx.vhsRetro || 0) > 0.01 || (vClip.videoFx.filmGrain || 0) > 0.01 ||
             (vClip.videoFx.cinemaBars || 0) > 0.01 || (vClip.videoFx.mosaic || 0) > 0.01 ||
             (vClip.videoFx.tiltShift || 0) > 0.01 || (vClip.videoFx.oldFilm || 0) > 0.01 ||
-            (vClip.videoFx.lightLeak || 0) > 0.01)
+            (vClip.videoFx.lightLeak || 0) > 0.01 ||
+            (vClip.videoFx.impactShake || 0) > 0.02 || (vClip.videoFx.whipBlur || 0) > 0.02)
       );
       const vCpuColors = buildColorFilters(vClip.color, true);
       const vHasLut = Boolean(vClip.color.enabled && vClip.color.lutPath && fs.existsSync(vClip.color.lutPath) && (vClip.color.intensity ?? 1) > 0.02);
       const vHasGrad = Boolean(vClip.color.enabled && vClip.color.gradientOverlay && vClip.color.gradientOverlay !== 'none');
+      const vAspectMatchesOut =
+        Boolean(vAsset && vAsset.width > 0 && vAsset.height > 0) &&
+        Math.abs(vAsset!.width / vAsset!.height - outW / outH) < 0.02;
 
       const vCleanForVulkan =
         vClip.kind === 'video' &&
         Boolean(vAsset) &&
+        !vAsset!.isHdr &&
+        vAspectMatchesOut &&
         isNvdecSafeAsset(vAsset) &&
         vCoversWhole &&
         Math.abs(vClip.speed - 1) < 0.005 &&
@@ -2262,6 +2643,9 @@ export async function runProjectExport(
         Math.abs(vClip.transform.x) < 0.002 &&
         Math.abs(vClip.transform.y) < 0.002 &&
         Math.abs(vClip.transform.rotation) <= 0.1 &&
+        (vClip.transform.borderRadius || 0) <= 0.5 &&
+        (vClip.transform.borderWidth || 0) <= 0.3 &&
+        Math.abs(vClip.transform.faceCropBias || 0) <= 0.01 &&
         vClip.transform.opacity >= 0.99 &&
         !vHasFadeIn &&
         !vHasFadeOut &&
@@ -2304,6 +2688,9 @@ export async function runProjectExport(
           !adjFadeOut &&
           !adjHasGrad &&
           !(adjClip.mask && adjClip.mask.shape !== 'none') &&
+          !(adjClip.keyframes?.opacity && adjClip.keyframes.opacity.length > 0) &&
+          !ffmpegBlendMode(adjClip.transform.blendMode) &&
+          !hasAdjustmentSpatialTransform(adjClip) &&
           adjCpuColors.length === 0 &&
           !adjHasVfx &&
           !(vHasLut && adjHasLut);
@@ -2434,10 +2821,16 @@ export async function runProjectExport(
             // Hardware NVDEC decode offloads 4K60 decoding from CPU even on hybrid LUT/caption chunks!
             args.push('-hwaccel', 'cuda');
           }
+          if (clip.loop) {
+            // Seamless infinite loop for short animated stickers (.webm/.gif) & video overlays
+            args.push('-stream_loop', '-1');
+          }
           if (!hasSpeedCurve) {
             // Fast demux-level pre-input seek (-ss / -t BEFORE -i): avoids decoding unused footage!
             const clipElapsedBeforeVisSec = Math.max(0, chunkStartSec + visStartSec - clip.timelineStartMs / 1000);
-            exactSrcStartSec = clip.sourceStartMs / 1000 + clipElapsedBeforeVisSec * clip.speed;
+            const rawStartSec = clip.sourceStartMs / 1000 + clipElapsedBeforeVisSec * clip.speed;
+            const loopSpanSec = Math.max(0.1, (clip.sourceDurationMs || asset.durationMs || 1000) / 1000);
+            exactSrcStartSec = clip.loop ? rawStartSec % loopSpanSec : rawStartSec;
             neededSrcDurSec = visDurSec * clip.speed;
             if (exactSrcStartSec > 0.01) {
               args.push('-ss', exactSrcStartSec.toFixed(4));
@@ -2485,7 +2878,7 @@ export async function runProjectExport(
       if (clip.mask && clip.mask.shape !== 'none') {
         const pgm = buildMaskPgmFile(clip.mask, outW, outH, tempDir, `c${chunk.index}-i${i}`);
         if (pgm) {
-          args.push('-loop', '1', '-t', (chunkDurSec + 0.2).toFixed(3), '-i', pgm);
+          args.push('-loop', '1', '-framerate', String(fps), '-t', (chunkDurSec + 0.2).toFixed(3), '-i', pgm);
           maskInputIdx = nextInputIdx++;
         }
       }
@@ -2556,7 +2949,16 @@ export async function runProjectExport(
         const mw = Math.max(8, Math.round(outW / blockPx));
         const mh = Math.max(8, Math.round(outH / blockPx));
         const mOut = `${tagPrefix}mos`;
-        filterParts.push(`[${cur}]scale=${mw}:${mh}:flags=area,scale=${outW}:${outH}:flags=neighbor[${mOut}]`);
+        if (enableExpr) {
+          const mBase = `${tagPrefix}mb`;
+          const mSrc = `${tagPrefix}ms`;
+          const mPix = `${tagPrefix}mp`;
+          filterParts.push(`[${cur}]split=2[${mBase}][${mSrc}]`);
+          filterParts.push(`[${mSrc}]scale=${mw}:${mh}:flags=area,scale=${outW}:${outH}:flags=neighbor[${mPix}]`);
+          filterParts.push(`[${mBase}][${mPix}]overlay=0:0:enable='${enableExpr}'[${mOut}]`);
+        } else {
+          filterParts.push(`[${cur}]scale=${mw}:${mh}:flags=area,scale=${outW}:${outH}:flags=neighbor[${mOut}]`);
+        }
         cur = mOut;
       }
 
@@ -2610,7 +3012,7 @@ export async function runProjectExport(
         const br = (k * 0.272).toFixed(3), bg = (k * 0.534).toFixed(3), bb = (ik + k * 0.131).toFixed(3);
         simpleChain.push(
           `colorchannelmixer=${rr}:${rg}:${rb}:0:${gr}:${gg}:${gb}:0:${br}:${bg}:${bb}:0${enOpt}`,
-          `vignette=angle=${(0.4 + oldFilm * 0.65).toFixed(2)}:eval=init`
+          `vignette=angle=${(0.4 + oldFilm * 0.65).toFixed(2)}:eval=init${enOpt}`
         );
       }
       if (lightLeak > 0.01) {
@@ -2634,6 +3036,23 @@ export async function runProjectExport(
       return cur;
     };
 
+    // Multiplies a clip's existing alpha (opacity, fades, PNG alpha, chroma key) with a grayscale PGM mask
+    // instead of bare alphamerge, which would overwrite existing alpha and leave opaque black margins.
+    const applyMultiplyMask = (srcLabel: string, mInputIdx: number, tag: string): string => {
+      const sRgb = `${tag}rgb`;
+      const sAlp = `${tag}alp`;
+      const aOld = `${tag}ao`;
+      const mScaled = `${tag}ms`;
+      const aMul = `${tag}am`;
+      const mOut = `${tag}mo`;
+      filterParts.push(`[${srcLabel}]format=rgba,split=2[${sRgb}][${sAlp}]`);
+      filterParts.push(`[${sAlp}]alphaextract,format=gray[${aOld}]`);
+      filterParts.push(`[${mInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=gray[${mScaled}]`);
+      filterParts.push(`[${aOld}][${mScaled}]blend=all_mode=multiply:shortest=1[${aMul}]`);
+      filterParts.push(`[${sRgb}][${aMul}]alphamerge[${mOut}]`);
+      return mOut;
+    };
+
     chunkInputs.forEach(({ entry, inputIdx, gradInputIdx, vigInputIdx, maskInputIdx, neededSrcDurSec }, idx) => {
       const { clip, asset, outTail, hasPrevClip, visStartSec, visEndSec } = entry;
       const localTlStartNum = clip.timelineStartMs / 1000 - chunkStartSec;
@@ -2644,7 +3063,7 @@ export async function runProjectExport(
       const coversWholeChunk = visStartSec <= 0.002 && visEndSec >= chunkDurSec - 0.002;
       const isLastVisualEntry = idx === chunkInputs.length - 1;
 
-      // ── Adjustment Layer (with Zero-Copy In-Place Fast Path!) ───────────────
+      // ── Adjustment Layer (with Zero-Copy Fast Path + Global Transform, Blend Mode & Opacity Keyframes!) ──
       if (clip.kind === 'adjustment') {
         const colorFilters = buildColorFilters(clip.color, vigInputIdx !== undefined);
         const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
@@ -2653,12 +3072,27 @@ export async function runProjectExport(
         const foDur = Math.min(clip.durationMs / 2, clip.fadeOutMs) / 1000;
         const foSt = Math.max(localTlStartNum, localTlEndNum - foDur);
         const hasActiveFadeOut = clip.fadeOutMs > 30 && foSt < chunkDurSec;
+        const adjBlend = ffmpegBlendMode(clip.transform.blendMode);
+        const adjSpatial = hasAdjustmentSpatialTransform(clip);
+        const adjOpKfExpr =
+          clip.keyframes?.opacity && clip.keyframes.opacity.length > 0
+            ? buildFfmpegKeyframeExpr(
+                clip.keyframes.opacity,
+                localTlStartNum,
+                clip.transform.opacity,
+                (v) => Math.max(0.02, Math.min(1, v)),
+                'T'
+              )
+            : null;
 
         const canApplyInPlace =
           coversWholeChunk &&
           clip.transform.opacity >= 0.99 &&
+          !adjOpKfExpr &&
           !hasActiveFadeIn &&
           !hasActiveFadeOut &&
+          !adjBlend &&
+          !adjSpatial &&
           gradInputIdx === undefined &&
           maskInputIdx === undefined;
 
@@ -2715,6 +3149,13 @@ export async function runProjectExport(
             }
           }
           adjCur = appendCreativeVideoFxFilters(adjCur, `adjfx${idx}`, clip.videoFx);
+        if ((clip.videoFx?.whipBlur ?? 0) > 0.02) {
+          const sigma = Math.max(2, Math.round((clip.videoFx?.whipBlur || 0) * 14));
+          const whipEnd = (localTlStartNum + 0.24).toFixed(4);
+          const wOut = `adjwhip${idx}`;
+          filterParts.push(`[${adjCur}]gblur=sigma=${sigma}:enable='between(t,${localTlStart},${whipEnd})'[${wOut}]`);
+          adjCur = wOut;
+        }
           if (vigInputIdx !== undefined && !vignetteFusedIntoVulkan) {
             // Defer final vignette to GPU overlay_cuda when nothing else runs on CPU after it!
             if (tryNvenc && useCudaDecode && isLastVisualEntry && !assPath && chunkTitleOverlays.length === 0) {
@@ -2731,13 +3172,51 @@ export async function runProjectExport(
           return;
         }
 
-        // Partial chunk overlap or fade/opacity < 100%: alpha composite path (still tiny because chunk is ~16s!)
+        // Partial chunk overlap, transform, blend mode, mask, or fade/opacity < 100%
         const origLbl = `adjorig${idx}`;
         const workLbl = `adjwrk${idx}`;
         const nextBase = `vb${idx}`;
         filterParts.push(`[${currentVideoLabel}]split=2[${origLbl}][${workLbl}]`);
         let adjCur = workLbl;
         let partialVigFusedIntoVulkan = false;
+
+        // Global Spatial Transform (Scale, Pos X/Y, Rotation, Flip H/V, Crop) on Adjustment Layer
+        if (adjSpatial) {
+          const xformFilters: string[] = ['format=rgba'];
+          const ct = Math.max(0, Math.min(0.45, clip.transform.cropTop || 0));
+          const cb = Math.max(0, Math.min(0.45, clip.transform.cropBottom || 0));
+          const cl = Math.max(0, Math.min(0.45, clip.transform.cropLeft || 0));
+          const cr = Math.max(0, Math.min(0.45, clip.transform.cropRight || 0));
+          if (ct + cb + cl + cr > 0.002) {
+            const cw = Math.max(2, Math.round(outW * (1 - cl - cr)));
+            const ch = Math.max(2, Math.round(outH * (1 - ct - cb)));
+            const cx = Math.round(outW * cl);
+            const cy = Math.round(outH * ct);
+            xformFilters.push(`crop=${cw}:${ch}:${cx}:${cy}`);
+            xformFilters.push(`pad=${outW}:${outH}:${cx}:${cy}:color=black@1`);
+          }
+          if (clip.transform.flipH) xformFilters.push('hflip');
+          if (clip.transform.flipV) xformFilters.push('vflip');
+          const sc = Math.max(0.1, Math.min(4, clip.transform.scale || 1));
+          const sw = Math.max(2, Math.round((outW * sc) / 2) * 2);
+          const sh = Math.max(2, Math.round((outH * sc) / 2) * 2);
+          if (sw !== outW || sh !== outH) {
+            xformFilters.push(`scale=${sw}:${sh}:flags=lanczos`);
+          }
+          if (Math.abs(clip.transform.rotation) > 0.1) {
+            const rad = ((clip.transform.rotation * Math.PI) / 180).toFixed(5);
+            xformFilters.push(`rotate=${rad}:ow=rotw(${rad}):oh=roth(${rad}):fillcolor=black@0`);
+          }
+          const xOut = `adjxf${idx}`;
+          const bgBlk = `adjbg${idx}`;
+          const xComp = `adjxc${idx}`;
+          const oxExpr = `(W-w)/2+(${(clip.transform.x || 0).toFixed(4)})*W/2`;
+          const oyExpr = `(H-h)/2+(${(clip.transform.y || 0).toFixed(4)})*H/2`;
+          filterParts.push(`[${adjCur}]${xformFilters.join(',')}[${xOut}]`);
+          filterParts.push(`color=c=black:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(4)},format=yuv420p[${bgBlk}]`);
+          filterParts.push(`[${bgBlk}][${xOut}]overlay=x='${oxExpr}':y='${oyExpr}':shortest=1[${xComp}]`);
+          adjCur = xComp;
+        }
 
         if (colorFilters.length > 0) {
           const cOut = `adjcol${idx}`;
@@ -2803,9 +3282,54 @@ export async function runProjectExport(
           adjCur = goOut;
         }
         adjCur = appendCreativeVideoFxFilters(adjCur, `adjfx${idx}`, clip.videoFx);
+        if ((clip.videoFx?.whipBlur ?? 0) > 0.02) {
+          const sigma = Math.max(2, Math.round((clip.videoFx?.whipBlur || 0) * 14));
+          const whipEnd = (localTlStartNum + 0.24).toFixed(4);
+          const wOut = `adjwhip${idx}`;
+          filterParts.push(`[${adjCur}]gblur=sigma=${sigma}:enable='between(t,${localTlStart},${whipEnd})'[${wOut}]`);
+          adjCur = wOut;
+        }
+
+        if (adjBlend) {
+          // True Premiere-style Adjustment Layer Blend Mode (Soft Light, Screen, Overlay, Multiply, Add, Lighten)
+          const origA = `adjoba${idx}`;
+          const origB = `adjobb${idx}`;
+          const bOrig = `adjbo${idx}`;
+          const bTop = `adjbt${idx}`;
+          const bOut = `adjbl${idx}`;
+          filterParts.push(`[${origLbl}]split=2[${origA}][${origB}]`);
+          filterParts.push(`[${origA}]format=gbrp[${bOrig}]`);
+          filterParts.push(`[${adjCur}]format=gbrp[${bTop}]`);
+          filterParts.push(`[${bOrig}][${bTop}]blend=all_mode=${adjBlend}[${bOut}]`);
+
+          const alphaChain: string[] = ['format=rgba'];
+          if (adjOpKfExpr) {
+            alphaChain.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(${adjOpKfExpr})'`);
+          } else if (clip.transform.opacity < 0.99) {
+            alphaChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
+          }
+          if (hasActiveFadeIn) {
+            alphaChain.push(`fade=t=in:st=${localTlStart}:d=${(clip.fadeInMs / 1000).toFixed(3)}:alpha=1`);
+          }
+          if (hasActiveFadeOut) {
+            alphaChain.push(`fade=t=out:st=${foSt.toFixed(3)}:d=${foDur.toFixed(3)}:alpha=1`);
+          }
+          const finAdj = `adjfin${idx}`;
+          filterParts.push(`[${bOut}]${alphaChain.join(',')}[${finAdj}]`);
+          let adjOverlaySrc = finAdj;
+          if (maskInputIdx !== undefined) {
+            adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmb${idx}`);
+          }
+          const enClause = coversWholeChunk ? '' : `:enable='between(t,${visStartStr},${visEndStr})'`;
+          filterParts.push(`[${origB}][${adjOverlaySrc}]overlay=0:0:eof_action=pass${enClause}[${nextBase}]`);
+          currentVideoLabel = nextBase;
+          return;
+        }
 
         const alphaChain: string[] = ['format=rgba'];
-        if (clip.transform.opacity < 0.99) {
+        if (adjOpKfExpr) {
+          alphaChain.push(`geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*(${adjOpKfExpr})'`);
+        } else if (clip.transform.opacity < 0.99) {
           alphaChain.push(`colorchannelmixer=aa=${Math.max(0.02, clip.transform.opacity).toFixed(2)}`);
         }
         if (hasActiveFadeIn) {
@@ -2818,11 +3342,7 @@ export async function runProjectExport(
         filterParts.push(`[${adjCur}]${alphaChain.join(',')}[${finAdj}]`);
         let adjOverlaySrc = finAdj;
         if (maskInputIdx !== undefined) {
-          const mScaled = `adjmsk${idx}`;
-          const mMerged = `adjmrg${idx}`;
-          filterParts.push(`[${maskInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=gray[${mScaled}]`);
-          filterParts.push(`[${finAdj}][${mScaled}]alphamerge[${mMerged}]`);
-          adjOverlaySrc = mMerged;
+          adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmn${idx}`);
         }
         const enClause = coversWholeChunk ? '' : `:enable='between(t,${visStartStr},${visEndStr})'`;
         filterParts.push(`[${origLbl}][${adjOverlaySrc}]overlay=0:0:eof_action=pass${enClause}[${nextBase}]`);
@@ -2843,7 +3363,7 @@ export async function runProjectExport(
       const trActiveInChunk = Boolean(tr && trDurSecNum > 0.03 && localTlStartNum + trDurSecNum > 0 && localTlStartNum < chunkDurSec);
       const outTailActiveInChunk = Boolean(outTail && outTailSecNum > 0.03 && localCutSecNum + outTailSecNum > 0 && localCutSecNum < chunkDurSec);
 
-      const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 1);
+      const hasScaleKf = Boolean(clip.keyframes?.scale && clip.keyframes.scale.length > 0);
       const effScaleX = clip.transform.boxScaleX ?? clip.transform.scale;
       const effScaleY = clip.transform.boxScaleY ?? clip.transform.scale;
       const maxScale = hasScaleKf
@@ -2851,10 +3371,15 @@ export async function runProjectExport(
         : Math.max(effScaleX, effScaleY);
       const targetW = Math.max(2, Math.round((outW * (hasScaleKf ? 1 : effScaleX)) / 2) * 2);
       const targetH = Math.max(2, Math.round((outH * (hasScaleKf ? 1 : effScaleY)) / 2) * 2);
+      const kfFaceBias = Math.max(-0.35, Math.min(0.35, clip.transform.faceCropBias || 0));
+      const kfYFac = Math.max(0.05, Math.min(0.95, 0.5 - kfFaceBias)).toFixed(3);
+      const maxW = Math.max(2, Math.round((outW * maxScale) / 2) * 2);
+      const maxH = Math.max(2, Math.round((outH * maxScale) / 2) * 2);
+      const kfCropYExpr = Math.abs(kfFaceBias) > 0.005 ? `(ih-${maxH})*${kfYFac}` : `(ih-${maxH})/2`;
 
       const scaleExpr = hasScaleKf
         ? clip.transform.fit === 'cover'
-          ? `scale=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)}:force_original_aspect_ratio=increase,crop=${Math.max(2, Math.round((outW * maxScale) / 2) * 2)}:${Math.max(2, Math.round((outH * maxScale) / 2) * 2)},scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':eval=frame`
+          ? `scale=${maxW}:${maxH}:force_original_aspect_ratio=increase,crop=${maxW}:${maxH}:(iw-${maxW})/2:${kfCropYExpr},scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':eval=frame`
           : `scale=w='max(2,trunc(${outW}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':h='max(2,trunc(${outH}*(${buildFfmpegKeyframeExpr(clip.keyframes?.scale, localTlStartNum, clip.transform.scale)})/2)*2)':force_original_aspect_ratio=decrease:eval=frame`
         : clip.transform.fit === 'cover'
           ? `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}`
@@ -2912,7 +3437,7 @@ export async function runProjectExport(
           `zscale=tin=${tin}:pin=bt2020:min=bt2020nc:t=linear:npl=100:p=bt709:m=gbr,format=gbrpf32le,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`
         );
       }
-      if ((clip.videoFx?.whipBlur ?? 0) > 0.02 && clip.kind === 'video') {
+      if ((clip.videoFx?.whipBlur ?? 0) > 0.02) {
         const sigma = Math.max(2, Math.round((clip.videoFx?.whipBlur || 0) * 14));
         const whipEnd = (localTlStartNum + 0.24).toFixed(4);
         preChain.push(`gblur=sigma=${sigma}:enable='between(t,${localTlStart},${whipEnd})'`);
@@ -2936,7 +3461,7 @@ export async function runProjectExport(
         Math.abs(fBias) <= 0.005 &&
         Boolean(asset && asset.width === targetW && asset.height === targetH);
       if (!skipNoopScale) {
-        if (clip.transform.fit === 'cover' && Math.abs(fBias) > 0.005) {
+        if (!hasScaleKf && clip.transform.fit === 'cover' && Math.abs(fBias) > 0.005) {
           const yFac = Math.max(0.05, Math.min(0.95, 0.5 - fBias)).toFixed(3);
           preChain.push(
             `scale=${targetW}:${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH}:(iw-${targetW})/2:(ih-${targetH})*${yFac}`
@@ -2951,32 +3476,28 @@ export async function runProjectExport(
         preChain.push(`drawbox=x=0:y=0:w=iw:h=ih:color=0x${bHex}@1.0:t=${bw}`);
       }
 
-      const colorFilters = buildColorFilters(clip.color, vigInputIdx !== undefined);
-      for (const cf of colorFilters) preChain.push(cf);
-      const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
-      const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
-      const vkClipHook =
-        hasCubeLut && lutIntensity > 0.02 && chunkUsesVulkanLut
-          ? buildPlaceboLutHookFile(clip.color.lutPath!, lutIntensity, 0, tempDir, placeboHookCache)
-          : null;
-      const preBakedClipLut =
-        !vkClipHook && hasCubeLut && lutIntensity > 0.02
-          ? lutIntensity < 0.95
-            ? buildBlendedCubeLutFile(clip.color.lutPath!, lutIntensity, tempDir, blendedLutCache)
-            : clip.color.lutPath!
-          : null;
-      if (vkClipHook) {
-        const escapedHook = escapeFfmpegFilterPath(vkClipHook);
-        preChain.push(
-          'format=nv12',
-          'hwupload',
-          `libplacebo=custom_shader_path='${escapedHook}':format=nv12`,
-          'hwdownload',
-          'format=nv12'
-        );
-      } else if (preBakedClipLut) {
-        const escapedLut = escapeFfmpegFilterPath(preBakedClipLut);
-        preChain.push('format=gbrp', `lut3d=file='${escapedLut}':interp=trilinear`);
+      // Run Chroma Key / Luma Key on raw source colors BEFORE color grading & 3D LUTs
+      // so grading/LUTs never shift green/blue screen hues away from the key color.
+      if (clip.chromaKey?.enabled) {
+        preChain.push('format=rgba');
+        const ck = clip.chromaKey;
+        const sim = Math.max(0.02, Math.min(0.8, ck.similarity ?? 0.28)).toFixed(3);
+        const blend = Math.max(0.01, Math.min(0.6, ck.smoothness ?? 0.12)).toFixed(3);
+        if (ck.mode === 'luma_dark') {
+          preChain.push(`lumakey=threshold=0:tolerance=${sim}:softness=${blend}`);
+        } else if (ck.mode === 'luma_light') {
+          preChain.push(`lumakey=threshold=1:tolerance=${sim}:softness=${blend}`);
+        } else {
+          const hex = (ck.keyColor || '#00D146').replace('#', '').trim().toUpperCase() || '00D146';
+          preChain.push(`chromakey=color=0x${hex}:similarity=${sim}:blend=${blend}`);
+          if ((ck.spillSuppress ?? 0) > 0.05) {
+            const r = parseInt(hex.slice(0, 2), 16) || 0;
+            const g = parseInt(hex.slice(2, 4), 16) || 0;
+            const b = parseInt(hex.slice(4, 6), 16) || 0;
+            const spillType = b > g && b > r ? 'blue' : 'green';
+            preChain.push(`despill=type=${spillType}:mix=${Math.min(1, ck.spillSuppress).toFixed(2)}`);
+          }
+        }
       }
 
       // Determine whether this clip ACTUALLY needs an alpha channel in this chunk!
@@ -3010,7 +3531,7 @@ export async function runProjectExport(
             )
           : null;
       const opKfExpr =
-        clip.keyframes?.opacity && clip.keyframes.opacity.length > 1
+        clip.keyframes?.opacity && clip.keyframes.opacity.length > 0
           ? buildFfmpegKeyframeExpr(
               clip.keyframes.opacity,
               localTlStartNum,
@@ -3041,8 +3562,11 @@ export async function runProjectExport(
         outTailActiveInChunk &&
         (outTail?.type === 'additive_dissolve' || outTail?.type === 'cross_zoom' || outTail?.type === 'light_burn');
 
+      const hasImpactShake = (clip.videoFx?.impactShake ?? 0) > 0.02;
+      const hasBorderRadius = (clip.transform.borderRadius || 0) > 0.5;
       const needsAlphaOtherThanFade =
         sourceMayHaveAlpha ||
+        hasBorderRadius ||
         Boolean(clip.chromaKey?.enabled) ||
         maskInputIdx !== undefined ||
         Boolean(rotKfExpr) ||
@@ -3055,10 +3579,12 @@ export async function runProjectExport(
         animOutActive ||
         anim?.comboType === 'pendulum' ||
         anim?.comboType === 'handheld' ||
+        anim?.comboType === 'beat_pulse' ||
         gradInputIdx !== undefined;
 
       const canUseBaseYuvFade =
         !needsAlphaOtherThanFade &&
+        !hasImpactShake &&
         currentVideoLabel === '0:v' &&
         coversWholeChunk &&
         clip.transform.fit === 'cover' &&
@@ -3076,6 +3602,35 @@ export async function runProjectExport(
         !clip.videoFx?.blurBg;
 
       const needsAlpha = needsAlphaOtherThanFade || (!canUseBaseYuvFade && (hasActiveFadeIn || hasActiveFadeOut));
+      const preserveSourceAlpha = Boolean(clip.chromaKey?.enabled || sourceMayHaveAlpha);
+
+      const colorFilters = buildColorFilters(clip.color, vigInputIdx !== undefined);
+      for (const cf of colorFilters) preChain.push(cf);
+      const hasCubeLut = Boolean(clip.color.enabled && clip.color.lutPath && fs.existsSync(clip.color.lutPath));
+      const lutIntensity = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
+      const vkClipHook =
+        hasCubeLut && lutIntensity > 0.02 && chunkUsesVulkanLut && !preserveSourceAlpha
+          ? buildPlaceboLutHookFile(clip.color.lutPath!, lutIntensity, 0, tempDir, placeboHookCache)
+          : null;
+      const preBakedClipLut =
+        !vkClipHook && hasCubeLut && lutIntensity > 0.02
+          ? lutIntensity < 0.95
+            ? buildBlendedCubeLutFile(clip.color.lutPath!, lutIntensity, tempDir, blendedLutCache)
+            : clip.color.lutPath!
+          : null;
+      if (vkClipHook) {
+        const escapedHook = escapeFfmpegFilterPath(vkClipHook);
+        preChain.push(
+          'format=nv12',
+          'hwupload',
+          `libplacebo=custom_shader_path='${escapedHook}':format=nv12`,
+          'hwdownload',
+          'format=nv12'
+        );
+      } else if (preBakedClipLut) {
+        const escapedLut = escapeFfmpegFilterPath(preBakedClipLut);
+        preChain.push(preserveSourceAlpha ? 'format=gbrap' : 'format=gbrp', `lut3d=file='${escapedLut}':interp=trilinear`);
+      }
 
       if (needsAlpha) {
         preChain.push('format=rgba');
@@ -3083,29 +3638,14 @@ export async function runProjectExport(
         preChain.push('format=yuv420p');
       }
 
-      // Chroma Key (Green/Blue Screen + Spill Suppression) & Luma Key (Remove Black/White BG)
-      if (clip.chromaKey?.enabled) {
-        const ck = clip.chromaKey;
-        const sim = Math.max(0.02, Math.min(0.8, ck.similarity ?? 0.28)).toFixed(3);
-        const blend = Math.max(0.01, Math.min(0.6, ck.smoothness ?? 0.12)).toFixed(3);
-        if (ck.mode === 'luma_dark') {
-          preChain.push(`colorkey=color=0x000000:similarity=${sim}:blend=${blend}`);
-        } else if (ck.mode === 'luma_light') {
-          preChain.push(`colorkey=color=0xFFFFFF:similarity=${sim}:blend=${blend}`);
-        } else {
-          const hex = (ck.keyColor || '#00D146').replace('#', '').trim().toUpperCase() || '00D146';
-          preChain.push(`chromakey=color=0x${hex}:similarity=${sim}:blend=${blend}`);
-          if ((ck.spillSuppress ?? 0) > 0.05) {
-            const r = parseInt(hex.slice(0, 2), 16) || 0;
-            const g = parseInt(hex.slice(2, 4), 16) || 0;
-            const b = parseInt(hex.slice(4, 6), 16) || 0;
-            const spillType = b > g && b > r ? 'blue' : 'green';
-            preChain.push(`despill=type=${spillType}:mix=${Math.min(1, ck.spillSuppress).toFixed(2)}`);
-          }
-        }
-      }
-
       const postChain: string[] = [];
+      if (hasBorderRadius) {
+        const radPx = Math.max(2, Math.round(((clip.transform.borderRadius || 0) / 1080) * outW));
+        const rExpr = `min(${radPx},min(W/2,H/2))`;
+        postChain.push(
+          `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(gt(hypot(max(0,max(${rExpr}-X,X-(W-${rExpr}))),max(0,max(${rExpr}-Y,Y-(H-${rExpr})))),${rExpr}),0,alpha(X,Y))'`
+        );
+      }
       if (rotKfExpr) {
         postChain.push(`rotate='${rotKfExpr}':c=none:ow=rotw(0):oh=roth(0)`);
       } else if (Math.abs(clip.transform.rotation) > 0.1) {
@@ -3205,6 +3745,13 @@ export async function runProjectExport(
           postChain.push(`fade=t=in:st=${localTlStart}:d=${(animInDur * 0.6).toFixed(3)}:alpha=1`);
           postChain.push(`gblur=sigma=8:enable='between(t,${localTlStart},${endIn})'`);
         }
+        if (anim.inType === 'pop_in') {
+          const endIn = (localTlStartNum + animInDur).toFixed(4);
+          const popExpr = `if(lt(t,${endIn}),0.72+0.28*((t-${localTlStart})/${animInDur.toFixed(3)}),1)`;
+          postChain.push(
+            `scale=w='max(2,trunc(iw*(${popExpr})/2)*2)':h='max(2,trunc(ih*(${popExpr})/2)*2)':eval=frame`
+          );
+        }
         if (anim.inType === 'spin_in') {
           const endIn = (localTlStartNum + animInDur).toFixed(4);
           postChain.push(
@@ -3216,16 +3763,36 @@ export async function runProjectExport(
         postChain.push(`fade=t=out:st=${animOutStartNum.toFixed(4)}:d=${animOutDur.toFixed(3)}:alpha=1`);
         if (anim.outType === 'blur_out') {
           postChain.push(`gblur=sigma=9:enable='gte(t,${animOutStartNum.toFixed(4)})'`);
+        } else if (anim.outType === 'zoom_out') {
+          const stOut = animOutStartNum.toFixed(4);
+          const zOutExpr = `if(gte(t,${stOut}),max(0.68,1-0.28*((t-${stOut})/${animOutDur.toFixed(3)})),1)`;
+          postChain.push(
+            `scale=w='max(2,trunc(iw*(${zOutExpr})/2)*2)':h='max(2,trunc(ih*(${zOutExpr})/2)*2)':eval=frame`
+          );
         }
       }
       if (anim?.comboType && anim.comboType !== 'none') {
         const k = Math.max(0.15, Math.min(1, anim.comboIntensity ?? 0.65));
         if (anim.comboType === 'pendulum') {
           const amp = (0.095 * k).toFixed(4);
-          postChain.push(`rotate='${amp}*sin((t-${localTlStart})*2.4)':c=none:ow=rotw(0):oh=roth(0)`);
+          const fillScale = (1 + 0.14 * k).toFixed(3);
+          postChain.push(
+            `scale=w='max(2,trunc(iw*${fillScale}/2)*2)':h='max(2,trunc(ih*${fillScale}/2)*2)'`,
+            `rotate='${amp}*sin((t-${localTlStart})*2.4)':c=none:ow=rotw(0):oh=roth(0)`
+          );
         } else if (anim.comboType === 'handheld') {
           const amp = (0.024 * k).toFixed(4);
-          postChain.push(`rotate='${amp}*sin((t-${localTlStart})*1.1)':c=none:ow=rotw(0):oh=roth(0)`);
+          const fillScale = (1 + 0.05 * k).toFixed(3);
+          postChain.push(
+            `scale=w='max(2,trunc(iw*${fillScale}/2)*2)':h='max(2,trunc(ih*${fillScale}/2)*2)'`,
+            `rotate='${amp}*sin((t-${localTlStart})*1.1)':c=none:ow=rotw(0):oh=roth(0)`
+          );
+        } else if (anim.comboType === 'beat_pulse') {
+          const zAmt = (0.075 * k).toFixed(4);
+          const pulseExpr = `1+${zAmt}*abs(sin((t-${localTlStart})*6.2832))`;
+          postChain.push(
+            `scale=w='max(2,trunc(iw*(${pulseExpr})/2)*2)':h='max(2,trunc(ih*(${pulseExpr})/2)*2)':eval=frame`
+          );
         } else if (anim.comboType === 'ken_burns_in' || anim.comboType === 'ken_burns_out') {
           const durSec = Math.max(0.1, clip.durationMs / 1000).toFixed(3);
           const zAmt = (0.2 * k).toFixed(3);
@@ -3314,10 +3881,21 @@ export async function runProjectExport(
         const sign = tr.type === 'slideleft' || tr.type === 'whip_left' ? '+' : '-';
         slideTerm = `${sign}if(lt(t,${trEndStr}),W*(1-(t-${localTlStart})/${trDurSecNum.toFixed(4)}),0)`;
       }
+      let shakeXTerm = '';
+      let shakeYTerm = '';
+      if (hasImpactShake) {
+        const k = Math.min(1, clip.videoFx!.impactShake || 0);
+        const shakeEnd = (localTlStartNum + 0.42).toFixed(4);
+        const ampX = (outW * 0.018 * k).toFixed(2);
+        const ampY = (outH * 0.014 * k).toFixed(2);
+        shakeXTerm = `+if(between(t,${localTlStart},${shakeEnd}),sin((t-${localTlStart})*72)*${ampX}*exp(-(t-${localTlStart})/0.135),0)`;
+        shakeYTerm = `+if(between(t,${localTlStart},${shakeEnd}),cos((t-${localTlStart})*58)*${ampY}*exp(-(t-${localTlStart})/0.135),0)`;
+      }
+
       const baseOxInner = xKfExpr
-        ? `(W-w)/2+(${xKfExpr})${slideTerm}`
-        : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})${slideTerm}`;
-      const oxExpr = xKfExpr || slideTerm ? `'${baseOxInner}'` : baseOxInner;
+        ? `(W-w)/2+(${xKfExpr})${slideTerm}${shakeXTerm}`
+        : `(W-w)/2+(${Math.round(clip.transform.x * (outW / 2))})${slideTerm}${shakeXTerm}`;
+      const oxExpr = xKfExpr || slideTerm || shakeXTerm ? `'${baseOxInner}'` : baseOxInner;
 
       let animSlideYTerm = '';
       if (animInActive && anim?.inType === 'slide_up') {
@@ -3332,15 +3910,16 @@ export async function runProjectExport(
         animSlideYTerm += `+if(gt(t,${stOut}),H*0.30*((t-${stOut})/${animOutDur.toFixed(4)}),0)`;
       }
       const baseOyInner = yKfExpr
-        ? `(H-h)/2+(${yKfExpr})${animSlideYTerm}`
-        : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})${animSlideYTerm}`;
-      const oyExpr = yKfExpr || animSlideYTerm ? `'${baseOyInner}'` : baseOyInner;
+        ? `(H-h)/2+(${yKfExpr})${animSlideYTerm}${shakeYTerm}`
+        : `(H-h)/2+(${Math.round(clip.transform.y * (outH / 2))})${animSlideYTerm}${shakeYTerm}`;
+      const oyExpr = yKfExpr || animSlideYTerm || shakeYTerm ? `'${baseOyInner}'` : baseOyInner;
 
       const nextBase = `vb${idx}`;
       const ffBlend = ffmpegBlendMode(clip.transform.blendMode);
       const isFullscreenExact =
         clip.transform.fit === 'cover' &&
         !hasScaleKf &&
+        !hasImpactShake &&
         Math.abs(effScaleX - 1) < 0.005 &&
         Math.abs(effScaleY - 1) < 0.005 &&
         Math.abs(clip.transform.x) < 0.002 &&
@@ -3351,6 +3930,11 @@ export async function runProjectExport(
         !animSlideYTerm &&
         !rotKfExpr &&
         Math.abs(clip.transform.rotation) <= 0.1 &&
+        !(animInActive && anim?.inType === 'pop_in') &&
+        !(animOutActive && anim?.outType === 'zoom_out') &&
+        anim?.comboType !== 'pendulum' &&
+        anim?.comboType !== 'handheld' &&
+        anim?.comboType !== 'beat_pulse' &&
         anim?.comboType !== 'ken_burns_in' &&
         anim?.comboType !== 'ken_burns_out';
 
@@ -3362,8 +3946,6 @@ export async function runProjectExport(
       if (maskInputIdx !== undefined) {
         const mCanvas = `vmcan${idx}`;
         const mLay = `vmlay${idx}`;
-        const mScaled = `vmsc${idx}`;
-        const mOut = `vmout${idx}`;
         let fgInput = clipLabel;
         if (clip.videoFx?.blurBg) {
           const splitA = `vmbg${idx}`;
@@ -3374,9 +3956,7 @@ export async function runProjectExport(
         }
         filterParts.push(`color=c=black@0.0:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(4)},format=rgba[${mCanvas}]`);
         filterParts.push(`[${mCanvas}][${fgInput}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:format=auto[${mLay}]`);
-        filterParts.push(`[${maskInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=gray[${mScaled}]`);
-        filterParts.push(`[${mLay}][${mScaled}]alphamerge[${mOut}]`);
-        finalClipLabel = mOut;
+        finalClipLabel = applyMultiplyMask(mLay, maskInputIdx, `vmk${idx}`);
       }
 
       // Base-layer Zero-Copy Fast Path: skip blank canvas + overlay when V1 clip fills the whole chunk!
@@ -3391,20 +3971,22 @@ export async function runProjectExport(
       ) {
         currentVideoLabel = clipLabel;
       } else if (maskInputIdx !== undefined && ffBlend) {
-        const blendOp = Math.max(0.02, Math.min(1, clip.transform.opacity)).toFixed(3);
         const baseRgbLabel = `vbrgb${idx}`;
         const blkLabel = `vblk${idx}`;
         const layLabel = `vlay${idx}`;
-        const neutralBg = ffBlend === 'multiply' ? 'white' : ffBlend === 'overlay' ? '0x808080' : 'black';
+        const neutralBg =
+          ffBlend === 'multiply' ? 'white' : ffBlend === 'overlay' || ffBlend === 'softlight' ? '0x808080' : 'black';
         filterParts.push(
           `color=c=${neutralBg}:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(4)},format=rgb24[${blkLabel}]`
         );
+        // finalClipLabel already carries clip opacity, fades, and feathered mask in its alpha;
+        // overlaying onto neutralBg applies opacity cleanly once, so blend uses all_opacity=1.
         filterParts.push(
           `[${blkLabel}][${finalClipLabel}]overlay=0:0:eof_action=pass:format=auto${enClause},format=rgb24[${layLabel}]`
         );
         filterParts.push(`[${currentVideoLabel}]format=rgb24[${baseRgbLabel}]`);
         filterParts.push(
-          `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${blendOp}${enClause},format=yuv420p[${nextBase}]`
+          `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=1${enClause},format=yuv420p[${nextBase}]`
         );
         currentVideoLabel = nextBase;
       } else if (maskInputIdx !== undefined && clip.videoFx?.blurBg) {
@@ -3454,16 +4036,17 @@ export async function runProjectExport(
         } else {
           const blkLabel = `vblk${idx}`;
           const layLabel = `vlay${idx}`;
-          const neutralBg = ffBlend === 'multiply' ? 'white' : ffBlend === 'overlay' ? '0x808080' : 'black';
+          const neutralBg =
+            ffBlend === 'multiply' ? 'white' : ffBlend === 'overlay' || ffBlend === 'softlight' ? '0x808080' : 'black';
           filterParts.push(
             `color=c=${neutralBg}:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(4)},format=rgb24[${blkLabel}]`
           );
           filterParts.push(
-            `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass${enClause},format=rgb24[${layLabel}]`
+            `[${blkLabel}][${clipLabel}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:format=auto${enClause},format=rgb24[${layLabel}]`
           );
           filterParts.push(`[${currentVideoLabel}]format=rgb24[${baseRgbLabel}]`);
           filterParts.push(
-            `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${blendOp}${enClause},format=yuv420p[${nextBase}]`
+            `[${baseRgbLabel}][${layLabel}]blend=all_mode=${ffBlend}:all_opacity=${needsAlpha ? '1' : blendOp}${enClause},format=yuv420p[${nextBase}]`
           );
         }
         currentVideoLabel = nextBase;
@@ -3549,7 +4132,11 @@ export async function runProjectExport(
     });
   };
 
-  const renderSeamlessAudioTrack = async (audioOutPath: string): Promise<{ ok: boolean; error?: string }> => {
+  const renderSeamlessAudioTrack = async (
+    audioOutPath: string,
+    codecArgsOverride?: string[],
+    onAudioSec?: (sec: number, speed?: string) => void
+  ): Promise<{ ok: boolean; error?: string }> => {
     const relevantAudio = audioClips.filter((c) => {
       const outTail = findOutgoingTransitionTail(c, visualClips);
       const sSec = c.timelineStartMs / 1000;
@@ -3559,9 +4146,10 @@ export async function runProjectExport(
     if (relevantAudio.length === 0) return { ok: true };
 
     const args: string[] = ['-y', '-hide_banner', '-loglevel', 'warning'];
+    if (onAudioSec) args.push('-stats');
     const filterParts: string[] = [];
     const speechLabels: string[] = [];
-    const duckedLabels: string[] = [];
+    const duckedByDb = new Map<number, string[]>();
     const otherLabels: string[] = [];
     const audioCrossfades = detectAudioCrossfades(relevantAudio, project.tracks);
     const audioRate = config.audioSampleRate || 48000;
@@ -3593,7 +4181,10 @@ export async function runProjectExport(
       const srcStartSec = clip.sourceStartMs / 1000;
       const srcDurSec = (effClipDurMs * clip.speed) / 1000;
 
-      // Fast pre-input seek for audio clips too!
+      // Fast pre-input seek for audio clips (+ seamless loop when clip.loop is enabled!)
+      if (clip.loop) {
+        args.push('-stream_loop', '-1');
+      }
       if (srcStartSec > 0.01) {
         args.push('-ss', srcStartSec.toFixed(4));
       }
@@ -3639,9 +4230,15 @@ export async function runProjectExport(
         if (afx.compressor) aChain.push('acompressor=threshold=-20dB:ratio=4:attack=8:release=80:makeup=2');
         const vc = afx.voiceChanger;
         if (vc && vc !== 'none') {
-          if (vc === 'deep') aChain.push('asetrate=44100*0.74,aresample=44100,atempo=1.3514,equalizer=f=120:width_type=q:width=1.1:g=5');
-          else if (vc === 'chipmunk') aChain.push('asetrate=44100*1.42,aresample=44100,atempo=0.7042');
-          else if (vc === 'radio') aChain.push('highpass=f=450,lowpass=f=2800,acrusher=bits=10:mode=log:aa=1,acompressor=threshold=-22dB:ratio=6');
+          if (vc === 'deep') {
+            aChain.push(
+              `aresample=${audioRate},asetrate=${Math.round(audioRate * 0.74)},aresample=${audioRate},atempo=1.3514,equalizer=f=120:width_type=q:width=1.1:g=5`
+            );
+          } else if (vc === 'chipmunk') {
+            aChain.push(
+              `aresample=${audioRate},asetrate=${Math.round(audioRate * 1.42)},aresample=${audioRate},atempo=0.7042`
+            );
+          } else if (vc === 'radio') aChain.push('highpass=f=450,lowpass=f=2800,acrusher=bits=10:mode=log:aa=1,acompressor=threshold=-22dB:ratio=6');
           else if (vc === 'robot') aChain.push("afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)',highpass=f=180,lowpass=f=4200");
           else if (vc === 'echo_hall') aChain.push('aecho=0.8:0.85:60|135:0.42|0.28');
           else if (vc === 'lofi') aChain.push('lowpass=f=3200,highpass=f=140,aecho=0.8:0.7:45:0.18');
@@ -3660,12 +4257,12 @@ export async function runProjectExport(
       if (xfadeIn && xfadeIn.durationMs > 30) {
         const xfStartSec = Math.max(0, (xfadeIn.startMs - clip.timelineStartMs) / 1000);
         const xfDurSec = xfadeIn.durationMs / 1000;
-        aChain.push(`afade=t=in:st=${xfStartSec.toFixed(3)}:d=${xfDurSec.toFixed(3)}:curve=hsin`);
+        aChain.push(`afade=t=in:st=${xfStartSec.toFixed(3)}:d=${xfDurSec.toFixed(3)}:curve=qsin`);
       } else if (clip.fadeInMs > 30) {
         aChain.push(`afade=t=in:st=0:d=${(clip.fadeInMs / 1000).toFixed(3)}`);
-      } else if (aTrRaw) {
+      } else if (aTrRaw && !aPrevContinuous) {
         const aTrDur = Math.min(clip.durationMs * 0.85, aTrRaw.durationMs) / 1000;
-        aChain.push(`afade=t=in:st=0:d=${aTrDur.toFixed(3)}:curve=hsin`);
+        aChain.push(`afade=t=in:st=0:d=${aTrDur.toFixed(3)}:curve=qsin`);
       } else if (!aPrevContinuous && clip.durationMs > 80) {
         aChain.push('afade=t=in:st=0:d=0.012');
       }
@@ -3674,15 +4271,16 @@ export async function runProjectExport(
       if (xfadeOut && xfadeOut.durationMs > 30) {
         const xfStartSec = Math.max(0, (xfadeOut.startMs - clip.timelineStartMs) / 1000);
         const xfDurSec = xfadeOut.durationMs / 1000;
-        aChain.push(`afade=t=out:st=${xfStartSec.toFixed(3)}:d=${xfDurSec.toFixed(3)}:curve=hsin`);
+        aChain.push(`afade=t=out:st=${xfStartSec.toFixed(3)}:d=${xfDurSec.toFixed(3)}:curve=qsin`);
       } else if (aOutTail) {
         const aCutStart = (clip.durationMs / 1000).toFixed(3);
         const aTailDur = (aOutTail.durationMs / 1000).toFixed(3);
-        aChain.push(`afade=t=out:st=${aCutStart}:d=${aTailDur}:curve=hsin`);
+        aChain.push(`afade=t=out:st=${aCutStart}:d=${aTailDur}:curve=qsin`);
       }
-      if (!xfadeOut && clip.fadeOutMs > 30 && clip.durationMs > clip.fadeOutMs) {
-        const outStart = ((clip.durationMs - clip.fadeOutMs) / 1000).toFixed(3);
-        aChain.push(`afade=t=out:st=${outStart}:d=${(clip.fadeOutMs / 1000).toFixed(3)}`);
+      if (!xfadeOut && clip.fadeOutMs > 30) {
+        const effFadeOutMs = Math.min(clip.durationMs, clip.fadeOutMs);
+        const outStart = Math.max(0, (clip.durationMs - effFadeOutMs) / 1000).toFixed(3);
+        aChain.push(`afade=t=out:st=${outStart}:d=${(effFadeOutMs / 1000).toFixed(3)}`);
       } else if (!xfadeOut && !aOutTail && !aHasNextSameChain && clip.durationMs > 80) {
         const microOut = Math.max(0, (clip.durationMs - 12) / 1000).toFixed(3);
         aChain.push(`afade=t=out:st=${microOut}:d=0.012`);
@@ -3715,7 +4313,14 @@ export async function runProjectExport(
       filterParts.push(`${audioInput}${aChain.join(',')}[${label}]`);
 
       if (trackObj?.autoDuck) {
-        duckedLabels.push(`[${label}]`);
+        const duckDb = Math.max(-24, Math.min(0, Math.round(trackObj.duckAmountDb ?? -10)));
+        if (duckDb <= -1) {
+          const list = duckedByDb.get(duckDb) || [];
+          list.push(`[${label}]`);
+          duckedByDb.set(duckDb, list);
+        } else {
+          otherLabels.push(`[${label}]`);
+        }
       } else if (isDialogueSourceTrack(trackObj)) {
         speechLabels.push(`[${label}]`);
       } else {
@@ -3723,11 +4328,12 @@ export async function runProjectExport(
       }
     });
 
-    // Sidechain Auto-Ducking + Bus Summing
+    // Sidechain Auto-Ducking + Bus Summing (honoring per-track duckAmountDb)
     let preMasterLabel = '';
     const finalSumLabels: string[] = [...otherLabels];
+    const duckGroups = Array.from(duckedByDb.entries());
 
-    if (duckedLabels.length > 0 && speechLabels.length > 0) {
+    if (duckGroups.length > 0 && speechLabels.length > 0) {
       const speechRaw =
         speechLabels.length === 1
           ? speechLabels[0]
@@ -3735,20 +4341,32 @@ export async function runProjectExport(
               filterParts.push(`${speechLabels.join('')}amix=inputs=${speechLabels.length}:duration=longest:normalize=0[sc_sp_raw]`);
               return '[sc_sp_raw]';
             })();
-      filterParts.push(`${speechRaw}apad=whole_dur=${exportDurSec.toFixed(4)},atrim=duration=${exportDurSec.toFixed(4)},asplit=2[sc_key][sc_mix]`);
+      const keyTags = duckGroups.map((_, gi) => `[sc_key_${gi}]`);
+      filterParts.push(
+        `${speechRaw}apad=whole_dur=${exportDurSec.toFixed(4)},atrim=duration=${exportDurSec.toFixed(4)},asplit=${duckGroups.length + 1}[sc_mix]${keyTags.join('')}`
+      );
+      finalSumLabels.push('[sc_mix]');
 
-      const duckIn =
-        duckedLabels.length === 1
-          ? duckedLabels[0]
-          : (() => {
-              filterParts.push(`${duckedLabels.join('')}amix=inputs=${duckedLabels.length}:duration=longest:normalize=0[duck_sum]`);
-              return '[duck_sum]';
-            })();
-      filterParts.push(`${duckIn}apad=whole_dur=${exportDurSec.toFixed(4)},atrim=duration=${exportDurSec.toFixed(4)}[duck_pad]`);
-      filterParts.push(`[duck_pad][sc_key]sidechaincompress=threshold=0.025:ratio=6:attack=40:release=320:makeup=1[duck_out]`);
-      finalSumLabels.push('[sc_mix]', '[duck_out]');
+      duckGroups.forEach(([duckDb, labels], gi) => {
+        const duckIn =
+          labels.length === 1
+            ? labels[0]
+            : (() => {
+                filterParts.push(`${labels.join('')}amix=inputs=${labels.length}:duration=longest:normalize=0[duck_sum_${gi}]`);
+                return `[duck_sum_${gi}]`;
+              })();
+        const absDb = Math.abs(duckDb);
+        const ratio = Math.max(1.2, Math.min(20, 1 / Math.max(0.05, 1 - absDb / 22)));
+        const threshold = absDb >= 16 ? 0.015 : 0.025;
+        filterParts.push(`${duckIn}apad=whole_dur=${exportDurSec.toFixed(4)},atrim=duration=${exportDurSec.toFixed(4)}[duck_pad_${gi}]`);
+        filterParts.push(
+          `[duck_pad_${gi}]${keyTags[gi]}sidechaincompress=threshold=${threshold}:ratio=${ratio.toFixed(2)}:attack=40:release=320:makeup=1[duck_out_${gi}]`
+        );
+        finalSumLabels.push(`[duck_out_${gi}]`);
+      });
     } else {
-      finalSumLabels.push(...speechLabels, ...duckedLabels);
+      finalSumLabels.push(...speechLabels);
+      for (const [, labels] of duckGroups) finalSumLabels.push(...labels);
     }
 
     if (finalSumLabels.length === 1) {
@@ -3765,9 +4383,6 @@ export async function runProjectExport(
     const masterChain: string[] = [];
     const ma = project.masterAudio;
     if (ma && ma.enabled) {
-      if (Math.abs((ma.masterVolume ?? 1) - 1) > 0.01) {
-        masterChain.push(`volume=${Math.max(0, Math.min(2, ma.masterVolume)).toFixed(3)}`);
-      }
       if (Math.abs(ma.eqSubBass || 0) > 0.15) {
         masterChain.push(`equalizer=f=60:width_type=q:width=0.9:g=${ma.eqSubBass.toFixed(1)}`);
       }
@@ -3780,6 +4395,11 @@ export async function runProjectExport(
       if (ma.normalizeLufs) {
         const tgt = Math.max(-24, Math.min(-8, ma.targetLufs ?? -14));
         masterChain.push(`loudnorm=I=${tgt}:TP=-1.0:LRA=11`);
+      }
+      // Apply master trim gain AFTER loudness normalization (before true-peak limiter)
+      // so loudnorm does not undo user master volume adjustments.
+      if (Math.abs((ma.masterVolume ?? 1) - 1) > 0.01) {
+        masterChain.push(`volume=${Math.max(0, Math.min(2, ma.masterVolume)).toFixed(3)}`);
       }
       if (ma.truePeakLimiter) {
         // 0.891 linear = -1.0 dBTP true-peak ceiling
@@ -3798,8 +4418,22 @@ export async function runProjectExport(
     const audioBitrate = config.audioBitrateKbps || 320;
     const audioGraph = path.join(tempDir, 'audio-filters.txt');
     fs.writeFileSync(audioGraph, filterParts.join(';'), 'utf8');
-    args.push('-filter_complex_script', audioGraph, '-map', '[aout]', '-c:a', 'aac', '-b:a', `${audioBitrate}k`, '-ar', String(audioRate), '-ac', '2', audioOutPath);
-    const res = await spawnFfmpegProcess(ffmpeg, args);
+    const codecArgs = codecArgsOverride ?? ['-c:a', 'aac', '-b:a', `${audioBitrate}k`, '-ar', String(audioRate), '-ac', '2'];
+    args.push('-filter_complex_script', audioGraph, '-map', '[aout]', ...codecArgs, audioOutPath);
+    const res = await spawnFfmpegProcess(
+      ffmpeg,
+      args,
+      onAudioSec
+        ? (text) => {
+            const timeMatch = text.match(/time=(\d+):(\d+):(\d+\.\d+)/);
+            const speedMatch = text.match(/speed=\s*([\d.]+x)/);
+            if (timeMatch) {
+              const sec = Number(timeMatch[1]) * 3600 + Number(timeMatch[2]) * 60 + Number(timeMatch[3]);
+              onAudioSec(sec, speedMatch?.[1]);
+            }
+          }
+        : undefined
+    );
     return res.ok ? { ok: true } : { ok: false, error: res.error };
   };
 
@@ -3829,6 +4463,106 @@ export async function runProjectExport(
   };
 
   try {
+    // Fast Path: Audio-Only / Music Master Export (MP3, WAV 16/24-bit, FLAC, Opus, M4A)
+    if (config.audioOnly) {
+      const relevantAudio = audioClips.filter((c) => {
+        const sSec = c.timelineStartMs / 1000;
+        const eSec = (c.timelineStartMs + c.durationMs) / 1000;
+        return sSec < rangeEndSec && eSec > rangeStartSec;
+      });
+      if (relevantAudio.length === 0) {
+        const errMsg = 'Timeline has no audible audio clips in the selected range.';
+        onProgress({ stage: 'error', percent: 0, message: errMsg, error: errMsg });
+        return { ok: false, error: errMsg };
+      }
+
+      const spec = getAudioExportSpec(config.audioFormat);
+      const sampleRate = config.audioSampleRate || 48000;
+      const bitrateKbps = config.audioBitrateKbps || 320;
+      const engineLabel = `Audio Master (${spec.label})`;
+
+      onProgress({
+        stage: 'preparing',
+        percent: 5,
+        elapsedSec: (Date.now() - exportWallStartMs) / 1000,
+        totalSec: exportDurSec,
+        engineLabel,
+        message: `Mixing & encoding ${spec.label}…`,
+      });
+
+      stagingDir = fs.mkdtempSync(path.join(path.dirname(config.outputPath), 'ShutDaCut-render-'));
+      const intermediatePath = path.join(stagingDir, `original${spec.ext}`);
+      const codecArgs = spec.buildArgs(sampleRate, bitrateKbps);
+
+      const aRes = await renderSeamlessAudioTrack(intermediatePath, codecArgs, (sec, speed) => {
+        const elapsed = (Date.now() - exportWallStartMs) / 1000;
+        const frac = Math.max(0, Math.min(0.95, sec / Math.max(0.1, exportDurSec)));
+        const eta = frac > 0.02 ? Math.max(0, (elapsed / frac) * (1 - frac)) : null;
+        let written = 0;
+        try {
+          if (fs.existsSync(intermediatePath)) written = fs.statSync(intermediatePath).size;
+        } catch {
+          // ignore
+        }
+        onProgress({
+          stage: 'encoding',
+          percent: Math.max(8, Math.round(frac * 95)),
+          elapsedSec: elapsed,
+          etaSec: eta,
+          renderedSec: Math.min(exportDurSec, sec),
+          totalSec: exportDurSec,
+          speed,
+          writtenBytes: written,
+          engineLabel,
+          message: `Encoding ${spec.label}…`,
+        });
+      });
+
+      if (!aRes.ok) {
+        if (exportCancelled) {
+          onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+          return { ok: false, error: 'Export cancelled' };
+        }
+        const errMsg = aRes.error || `Audio export (${spec.label}) failed`;
+        onProgress({ stage: 'error', percent: 0, message: errMsg, error: errMsg });
+        return { ok: false, error: errMsg };
+      }
+
+      if (exportCancelled) {
+        onProgress({ stage: 'cancelled', percent: 0, message: 'Export cancelled.' });
+        return { ok: false, error: 'Export cancelled' };
+      }
+
+      let outputPath = config.outputPath;
+      try {
+        outputPath = publishDirect(intermediatePath, outputPath, config.uniqueOutput);
+      } catch (pubErr) {
+        keepStaging = true;
+        const code = (pubErr as NodeJS.ErrnoException)?.code;
+        const detail = code ? ` (${code})` : '';
+        throw new Error(`Cannot write the destination${detail}. Rendered audio kept at ${intermediatePath}`);
+      }
+
+      const finalElapsed = Math.max(0.1, (Date.now() - exportWallStartMs) / 1000);
+      const finalBytes = fs.statSync(outputPath).size;
+      const finalSpeed = exportDurSec / finalElapsed;
+      onProgress({
+        stage: 'done',
+        percent: 100,
+        elapsedSec: finalElapsed,
+        etaSec: 0,
+        renderedSec: exportDurSec,
+        totalSec: exportDurSec,
+        speed: `${finalSpeed.toFixed(1)}x`,
+        outputBytes: finalBytes,
+        writtenBytes: finalBytes,
+        engineLabel,
+        message: `Exported ${spec.label}!`,
+        outputPath,
+      });
+      return { ok: true, outputPath };
+    }
+
     const nativeExe = resolveNativeGpuRendererPath();
     const canTryNativeGpu = Boolean(
       nativeExe &&
@@ -4355,6 +5089,85 @@ export async function probeRealExportSize(
   const sampleDurationSec = isExactFullEncode ? totalDurationSec : 2.5;
   const audioSampleRate = config.audioSampleRate || 48000;
   const audioBitrateKbps = config.audioBitrateKbps || 256;
+
+  // Real encoded byte probe for Audio-Only exports (MP3, WAV 16/24-bit, FLAC, Opus, M4A)
+  if (config.audioOnly) {
+    const spec = getAudioExportSpec(config.audioFormat);
+    const tmpAudioOut = path.join(os.tmpdir(), `shutdacut-audioprobe-${Date.now()}-${mySeq}${spec.ext}`);
+    const audioSampleClip = activeClips.find((c) => {
+      const tInfo = trackMap.get(c.trackId);
+      if (!tInfo || tInfo.track.muted || c.muted || !c.assetId) return false;
+      const a = assetMap.get(c.assetId);
+      return Boolean(a && (c.kind === 'audio' || (c.kind === 'video' && a.hasAudio)));
+    });
+    const audioSampleAsset = audioSampleClip?.assetId ? assetMap.get(audioSampleClip.assetId) : null;
+    try {
+      const args: string[] = ['-y', '-hide_banner', '-loglevel', 'error'];
+      if (audioSampleClip && audioSampleAsset) {
+        const srcSeekSec = Math.max(
+          0,
+          Math.min(
+            (audioSampleClip.sourceStartMs || 0) / 1000,
+            Math.max(0, (audioSampleAsset.durationMs || 5000) / 1000 - sampleDurationSec - 0.1)
+          )
+        );
+        args.push('-ss', srcSeekSec.toFixed(3), '-t', sampleDurationSec.toFixed(3), '-i', audioSampleAsset.filePath, '-vn');
+      } else {
+        args.push('-f', 'lavfi', '-t', sampleDurationSec.toFixed(3), '-i', `anullsrc=r=${audioSampleRate}:cl=stereo`);
+      }
+      args.push('-t', sampleDurationSec.toFixed(3), ...spec.buildArgs(audioSampleRate, audioBitrateKbps), tmpAudioOut);
+
+      const ok = await new Promise<boolean>((resolve) => {
+        const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        activeProbeChild = proc;
+        const timer = setTimeout(() => {
+          try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+          resolve(false);
+        }, 12000);
+        proc.on('error', () => { clearTimeout(timer); if (activeProbeChild === proc) activeProbeChild = null; resolve(false); });
+        proc.on('close', (code) => {
+          clearTimeout(timer);
+          if (activeProbeChild === proc) activeProbeChild = null;
+          resolve(code === 0 && mySeq === activeProbeSeq && fs.existsSync(tmpAudioOut) && fs.statSync(tmpAudioOut).size > 0);
+        });
+      });
+
+      if (!ok) {
+        return {
+          ok: false,
+          measuredTotalBytes: 0,
+          sampleBytes: 0,
+          sampleDurationSec,
+          totalDurationSec,
+          isExactFullEncode,
+          measuredBitrateKbps: 0,
+          error: 'Audio size probe failed',
+        };
+      }
+      const sampleBytes = fs.statSync(tmpAudioOut).size;
+      const measuredTotalBytes = isExactFullEncode
+        ? sampleBytes
+        : Math.round((sampleBytes / sampleDurationSec) * totalDurationSec);
+      const measuredBitrateKbps = Math.round((sampleBytes * 8) / (sampleDurationSec * 1000));
+      return {
+        ok: true,
+        measuredTotalBytes,
+        sampleBytes,
+        sampleDurationSec,
+        totalDurationSec,
+        isExactFullEncode,
+        measuredBitrateKbps,
+        encoderUsed: spec.encoderName,
+      };
+    } finally {
+      try {
+        if (fs.existsSync(tmpAudioOut)) fs.unlinkSync(tmpAudioOut);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const useNvenc =
     config.encoder === 'nvenc' || (config.encoder === 'auto' && caps.nvencAvailable);
 

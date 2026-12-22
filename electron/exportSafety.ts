@@ -13,8 +13,22 @@ function identity(file: string) {
   }
 }
 
+const AUDIO_FORMAT_EXT: Record<string, string> = {
+  mp3: '.mp3',
+  wav: '.wav',
+  wav24: '.wav',
+  flac: '.flac',
+  opus: '.opus',
+  m4a: '.m4a',
+};
+
 export function checkExportInputs(project: ProjectPayload, config: ExportConfig): string | undefined {
-  if (!config.outputPath || path.extname(config.outputPath).toLowerCase() !== '.mp4') {
+  if (config.audioOnly) {
+    const expectedExt = AUDIO_FORMAT_EXT[config.audioFormat || 'mp3'] || '.mp3';
+    if (!config.outputPath || path.extname(config.outputPath).toLowerCase() !== expectedExt) {
+      return `Choose a ${expectedExt.toUpperCase()} file for audio export.`;
+    }
+  } else if (!config.outputPath || path.extname(config.outputPath).toLowerCase() !== '.mp4') {
     return 'Choose an MP4 file for export.';
   }
   if (fs.existsSync(config.outputPath)) {
@@ -36,7 +50,7 @@ export function checkExportInputs(project: ProjectPayload, config: ExportConfig)
     if (track.hidden && c.kind !== 'audio') continue;
     last = Math.max(last, c.timelineStartMs + c.durationMs);
     if (c.timelineStartMs >= end || c.timelineStartMs + c.durationMs <= start) continue;
-    if (c.kind === 'text' || c.kind === 'adjustment') continue;
+    if (c.kind === 'text' || c.kind === 'adjustment' || c.kind === 'backdrop') continue;
     const asset = c.assetId && assets.get(c.assetId);
     if (!asset || !asset.filePath) return `Missing media record for "${c.name}". Restore the asset or remove the clip.`;
     if (!checked.has(asset.filePath) && !fs.existsSync(asset.filePath)) {
@@ -110,9 +124,10 @@ export function publishDirect(master: string, file: string, unique = false) {
     moveFileResilient(master, file);
     return file;
   }
-  const stem = file.slice(0, -4);
+  const ext = path.extname(file) || '.mp4';
+  const stem = file.slice(0, file.length - ext.length);
   for (let n = 1; ; n++) {
-    const target = n === 1 ? file : `${stem} (${n}).mp4`;
+    const target = n === 1 ? file : `${stem} (${n})${ext}`;
     try {
       fs.linkSync(master, target);
       return target;

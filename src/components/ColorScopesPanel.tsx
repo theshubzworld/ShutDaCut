@@ -16,20 +16,20 @@ const ColorWheel: React.FC<{
   const wheelRef = useRef<HTMLDivElement | null>(null);
 
   // Project RGB offset (-0.5..0.5) to 2D color wheel puck position (-1..1)
-  // Red = 0°, Green = 120°, Blue = 240°
+  // Aligns clockwise with CSS conic-gradient(from 90deg): Red=0° (right), Yellow=60°, Green=120° (bottom-left), Cyan=180°, Blue=240° (top-left), Magenta=300°
   const px = r - 0.5 * g - 0.5 * b;
   const py = 0.866 * (g - b);
   const clampedMag = Math.min(1, Math.hypot(px, py) * 2.2);
   const angle = Math.atan2(py, px);
   const puckX = Math.cos(angle) * clampedMag * 44; // % radius
-  const puckY = -Math.sin(angle) * clampedMag * 44;
+  const puckY = Math.sin(angle) * clampedMag * 44;
 
   const updateFromClient = (clientX: number, clientY: number) => {
     const el = wheelRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const dx = (clientX - (rect.left + rect.width / 2)) / (rect.width / 2);
-    const dy = -(clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
+    const dy = (clientY - (rect.top + rect.height / 2)) / (rect.height / 2);
     const dist = Math.min(1, Math.hypot(dx, dy));
     const ang = Math.atan2(dy, dx);
     const ux = Math.cos(ang) * dist;

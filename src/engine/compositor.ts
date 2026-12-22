@@ -1,15 +1,31 @@
+import { captionAccent, captionWordActive } from '../../shared/captionHighlight';
 import { evaluateClipAnimation } from '../../shared/animations';
 import { evaluateClipTransform } from '../../shared/keyframes';
+import {
+  buildDefaultBackdropConfig,
+  getMusicTheme,
+  sampleTimelineAudioEnergy,
+} from '../../shared/musicThemes';
 import {
   findAdjacentPrevClip,
   findOutgoingTransitionTail,
   type OutgoingTransitionTail,
 } from '../../shared/transitions';
-import type { BlendModeId, ClipColor, ClipMask, ClipVideoFx, GradientOverlayId, TimelineClip, Track } from '../../shared/types';
+import type {
+  BlendModeId,
+  ClipColor,
+  ClipMask,
+  ClipVideoFx,
+  GradientOverlayId,
+  MediaAsset,
+  TimelineClip,
+  Track,
+} from '../../shared/types';
 import { renderDrawableWithChromaKey } from './chromaKey';
 import { ensureCustomFontLoaded } from './fontLoader';
 import type { HoverPreviewPayload } from './hoverPreview';
 import { getOrRequestCubeLut, renderDrawableWithCubeLut } from './lut3d';
+import { drawMusicBackdrop } from './musicBackdropRenderer';
 import { drawTitleClip, makePreviewTitleClip } from './titleRenderer';
 
 function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
@@ -22,6 +38,8 @@ function canvasCompositeForBlend(mode?: BlendModeId): GlobalCompositeOperation {
       return 'multiply';
     case 'overlay':
       return 'overlay';
+    case 'soft-light':
+      return 'soft-light';
     case 'lighten':
       return 'lighten';
     default:
@@ -37,6 +55,7 @@ export interface RenderFrameParams {
   timeMs: number;
   tracks: Track[];
   clips: TimelineClip[];
+  assets?: MediaAsset[];
   selectedClipId: string | null;
   showSafeZones: boolean;
   showGrid: boolean;
@@ -535,8 +554,10 @@ function applyFeatheredMaskToScratch(
 
 /**
  * Composites an Adjustment Layer clip over every visual track rendered underneath it.
- * Supports 3D .CUBE LUTs, Color Looks, Basic Grading, Gradient Washes, Vignette,
- * Built-in Video FX Shaders, Opacity/Keyframes, and Fade In/Out!
+ * Supports Global Spatial Transform (Scale/Pos/Rot/Flip/Crop + Keyframes), Blend Modes
+ * (Normal/Screen/Soft-Light/Overlay/Multiply/Add/Lighten), Feathered Masks, 3D .CUBE LUTs,
+ * Color Looks, Basic Grading, Gradient Washes, Vignette, Built-in Video FX Shaders,
+ * Opacity/Keyframes, and Fade In/Out!
  */
 function applyAdjustmentLayer(
   ctx: CanvasRenderingContext2D,
@@ -557,27 +578,96 @@ function applyAdjustmentLayer(
   sctx.clearRect(0, 0, width, height);
   sctx.drawImage(ctx.canvas, 0, 0, width, height);
 
+  const localMs = Math.max(0, timeMs - clip.timelineStartMs);
+  let shakeX = 0;
+  let shakeY = 0;
+  let shakeScale = 1;
+  if ((clip.videoFx?.impactShake ?? 0) > 0.02 && localMs < 420) {
+    const k = Math.min(1, clip.videoFx!.impactShake || 0);
+    const decay = Math.exp(-localMs / 135);
+    const tSec = localMs / 1000;
+    shakeX = Math.sin(tSec * 72) * 0.036 * k * decay;
+    shakeY = Math.cos(tSec * 96) * 0.028 * k * decay;
+    shakeScale = 1 + 0.045 * k * decay;
+  }
+
+  const cTop = Math.max(0, Math.min(0.45, evalT.cropTop || 0));
+  const cBot = Math.max(0, Math.min(0.45, evalT.cropBottom || 0));
+  const cLeft = Math.max(0, Math.min(0.45, evalT.cropLeft || 0));
+  const cRight = Math.max(0, Math.min(0.45, evalT.cropRight || 0));
+  const hasCrop = cTop + cBot + cLeft + cRight > 0.002;
+  const effScale = Math.max(0.1, evalT.scale * shakeScale);
+  const effX = evalT.x + shakeX;
+  const effY = evalT.y + shakeY;
+  const hasSpatialTransform =
+    Math.abs(effScale - 1) > 0.004 ||
+    Math.abs(effX) > 0.002 ||
+    Math.abs(effY) > 0.002 ||
+    Math.abs(evalT.rotation) > 0.1 ||
+    Boolean(evalT.flipH) ||
+    Boolean(evalT.flipV) ||
+    hasCrop;
+
+  // Build spatially transformed source when adjustment layer has global Motion / Crop / Shake
+  let workingSnap: HTMLCanvasElement = snap;
+  if (hasSpatialTransform) {
+    const xformBuf = ensureScratchCanvas('adj_xform', width, height);
+    const xctx = xformBuf?.getContext('2d');
+    if (xformBuf && xctx) {
+      xctx.clearRect(0, 0, width, height);
+      xctx.fillStyle = '#000000';
+      xctx.fillRect(0, 0, width, height);
+      xctx.save();
+      xctx.translate(width * (0.5 + effX * 0.5), height * (0.5 + effY * 0.5));
+      if (Math.abs(evalT.rotation) > 0.05) {
+        xctx.rotate((evalT.rotation * Math.PI) / 180);
+      }
+      xctx.scale(evalT.flipH ? -effScale : effScale, evalT.flipV ? -effScale : effScale);
+      const sx = cLeft * width;
+      const sy = cTop * height;
+      const sw = Math.max(2, width * (1 - cLeft - cRight));
+      const sh = Math.max(2, height * (1 - cTop - cBot));
+      xctx.drawImage(snap, sx, sy, sw, sh, -width / 2 + sx, -height / 2 + sy, sw, sh);
+      xctx.restore();
+      workingSnap = xformBuf;
+    }
+  }
+
   const hasMask = Boolean(clip.mask && clip.mask.shape !== 'none');
-  const gradedBuf = hasMask ? ensureScratchCanvas('adj_masked', width, height) : null;
-  const targetCtx = hasMask && gradedBuf ? gradedBuf.getContext('2d')! : ctx;
-  if (hasMask && gradedBuf) {
+  const blendMode = evalT.blendMode || 'normal';
+  const hasBlend = blendMode !== 'normal';
+  const useScratchBuf = hasMask || hasBlend || hasSpatialTransform;
+  const gradedBuf = useScratchBuf ? ensureScratchCanvas('adj_masked', width, height) : null;
+  const targetCtx = useScratchBuf && gradedBuf ? gradedBuf.getContext('2d')! : ctx;
+  if (useScratchBuf && gradedBuf) {
     targetCtx.clearRect(0, 0, width, height);
   }
 
+  let whipBlurPx = 0;
+  if ((clip.videoFx?.whipBlur ?? 0) > 0.02 && localMs < 240) {
+    const k = Math.min(1, clip.videoFx!.whipBlur || 0);
+    const decay = 1 - localMs / 240;
+    whipBlurPx = 14 * k * decay * decay;
+  }
+
   targetCtx.save();
-  targetCtx.globalAlpha = hasMask ? 1 : adjAlpha;
+  targetCtx.globalAlpha = useScratchBuf ? 1 : adjAlpha;
   const colorFilter = cssFilterForColor(clip.color);
-  targetCtx.filter = colorFilter;
+  const combinedAdjFilter =
+    whipBlurPx > 0.3
+      ? `${colorFilter !== 'none' ? `${colorFilter} ` : ''}blur(${whipBlurPx.toFixed(1)}px)`
+      : colorFilter;
+  targetCtx.filter = combinedAdjFilter;
 
   const parsedLut =
     clip.color.enabled && clip.color.lutPath ? getOrRequestCubeLut(clip.color.lutPath) : null;
   const lutCanvas = parsedLut
-    ? renderDrawableWithCubeLut(snap, 0, 0, width, height, parsedLut, clip.color.intensity ?? 1)
+    ? renderDrawableWithCubeLut(workingSnap, 0, 0, width, height, parsedLut, clip.color.intensity ?? 1)
     : null;
   if (lutCanvas) {
     targetCtx.drawImage(lutCanvas, 0, 0, lutCanvas.width, lutCanvas.height, 0, 0, width, height);
-  } else if (colorFilter !== 'none' || hasMask) {
-    targetCtx.drawImage(snap, 0, 0, width, height);
+  } else if (combinedAdjFilter !== 'none' || useScratchBuf) {
+    targetCtx.drawImage(workingSnap, 0, 0, width, height);
   }
   targetCtx.filter = 'none';
 
@@ -627,10 +717,16 @@ function applyAdjustmentLayer(
   }
   targetCtx.restore();
 
-  if (hasMask && gradedBuf && clip.mask) {
+  if (useScratchBuf && gradedBuf) {
     applyCreativeVideoFxToCanvas(targetCtx, width, height, clip.videoFx, nowMs, 1);
-    applyFeatheredMaskToScratch(targetCtx, width, height, clip.mask);
+    if (hasMask && clip.mask) {
+      applyFeatheredMaskToScratch(targetCtx, width, height, clip.mask);
+    }
     ctx.save();
+    if (hasSpatialTransform && !hasMask && !hasBlend && adjAlpha >= 0.99) {
+      ctx.clearRect(0, 0, width, height);
+    }
+    ctx.globalCompositeOperation = canvasCompositeForBlend(blendMode);
     ctx.globalAlpha = adjAlpha;
     ctx.drawImage(gradedBuf, 0, 0, width, height);
     ctx.restore();
@@ -690,7 +786,8 @@ function drawVisualClip(
   timeMs: number,
   rawBeforeMode: boolean,
   outgoingTail: OutgoingTransitionTail | null = null,
-  hasAdjacentPrev = false
+  hasAdjacentPrev = false,
+  scratchOut?: { op: GlobalCompositeOperation; alpha: number }
 ): ClipOverlayRect | null {
   const srcW =
     source instanceof HTMLVideoElement
@@ -892,11 +989,19 @@ function drawVisualClip(
   }
 
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha * anim.alphaMul));
-  const blendOp = trCompositeOverride ?? canvasCompositeForBlend(evalT.blendMode);
-  if (blendOp !== 'source-over') {
-    ctx.globalCompositeOperation = blendOp;
+  const totalClipAlpha = Math.max(0, Math.min(1, opacity * fadeAlpha * trAlpha * anim.alphaMul));
+  const effectiveBlendOp = trCompositeOverride ?? canvasCompositeForBlend(evalT.blendMode);
+  if (scratchOut) {
+    scratchOut.op = effectiveBlendOp;
+    scratchOut.alpha = totalClipAlpha;
+    ctx.globalAlpha = 1;
+  } else {
+    ctx.globalAlpha = totalClipAlpha;
+    if (effectiveBlendOp !== 'source-over') {
+      ctx.globalCompositeOperation = effectiveBlendOp;
+    }
   }
+  const blendOp = scratchOut ? 'source-over' : effectiveBlendOp;
   const finalCx = cx + trOffsetX + anim.dxNorm * canvasW;
   const finalCy = cy + anim.dyNorm * canvasH;
   const finalRot = rotation + anim.rotDeg;
@@ -1150,7 +1255,7 @@ function drawVisualClip(
   };
 }
 
-function drawTextClip(
+export function drawTextClip(
   ctx: CanvasRenderingContext2D,
   canvasW: number,
   canvasH: number,
@@ -1194,9 +1299,19 @@ function drawTextClip(
   if (rawTimedWords.length === 0) return null;
 
   const textAnim = evaluateClipAnimation(clip.animation, timeMs - clip.timelineStartMs, clip.durationMs);
+  const textFadeAlpha = computeClipFadeAlpha(clip, timeMs);
+  // Subtle poetry / apple live entrance & exit softness
+  let presetFadeMul = 1;
+  if (st.preset === 'poetry_serif' || st.preset === 'apple_live') {
+    const loc = timeMs - clip.timelineStartMs;
+    const rem = clip.durationMs - loc;
+    if (loc < 180) presetFadeMul = Math.min(presetFadeMul, Math.max(0.05, loc / 180));
+    if (rem < 180) presetFadeMul = Math.min(presetFadeMul, Math.max(0.05, rem / 180));
+  }
 
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, (evalT.opacity ?? 1) * textAnim.alphaMul));
+  const baseGlobalAlpha = Math.max(0, Math.min(1, (evalT.opacity ?? 1) * textFadeAlpha * textAnim.alphaMul * presetFadeMul));
+  ctx.globalAlpha = baseGlobalAlpha;
   if (textAnim.blurPx > 0.4) {
     ctx.filter = `blur(${textAnim.blurPx.toFixed(1)}px)`;
   }
@@ -1205,17 +1320,25 @@ function drawTextClip(
   if (Math.abs(totalTextRot) > 0.1) {
     ctx.rotate((totalTextRot * Math.PI) / 180);
   }
-  const baseTextScale = st.preset === 'hormozi' || st.preset === 'karaoke' ? popScale : 1;
+  const baseTextScale =
+    st.preset === 'hormozi' || st.preset === 'karaoke' || st.preset === 'beat_pop' ? popScale : 1;
   const totalTextScale = baseTextScale * textAnim.scaleMul;
   if (Math.abs(totalTextScale - 1) > 0.005) {
     ctx.scale(totalTextScale, totalTextScale);
   }
   ensureCustomFontLoaded(st.fontFamily, st.fontFilePath);
   const familyPrefix = st.fontFamily ? `"${st.fontFamily}", ` : '';
-  ctx.font = `${st.bold ? 700 : 500} ${fontSize}px ${familyPrefix}"Inter", "Segoe UI", sans-serif`;
+  const weight = st.preset === 'poetry_serif' ? 500 : st.bold ? 700 : 500;
+  ctx.font = `${weight} ${fontSize}px ${familyPrefix}"Inter", "Segoe UI", sans-serif`;
   ctx.textBaseline = 'middle';
 
-  const spaceW = ctx.measureText(' ').width;
+  const trackEm = st.letterSpacing ?? 0;
+  const canUseCanvasLetterSpacing = trackEm > 0.005 && 'letterSpacing' in ctx;
+  if (canUseCanvasLetterSpacing) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${(trackEm * fontSize).toFixed(1)}px`;
+  }
+
+  const spaceW = ctx.measureText(' ').width * (st.preset === 'active_pill' ? 1.35 : 1);
   const measured = rawTimedWords.map((w) => ({ ...w, width: ctx.measureText(w.word).width }));
 
   // Word-wrap timed words cleanly within 84% of canvas width
@@ -1247,20 +1370,23 @@ function drawTextClip(
   const padX = st.backdropEnabled ? (st.backdropPadding ?? 20) * (canvasW / 1080) : fontSize * 0.44;
   const padY = st.backdropEnabled ? (st.backdropPadding ?? 20) * 0.65 * (canvasW / 1080) : fontSize * 0.24;
 
-  if (st.backdropEnabled) {
-    const rad = (st.backdropRadius ?? 18) * (canvasW / 1080);
+  if (st.backdropEnabled || st.preset === 'glass_card') {
+    const rad = (st.backdropRadius ?? 22) * (canvasW / 1080);
+    const cardW = widest + padX * 2;
+    const cardH = totalH + padY * 2;
     ctx.save();
-    ctx.globalAlpha *= st.backdropOpacity ?? 0.72;
-    ctx.fillStyle = st.backdropColor || '#0C0D0F';
-    drawRoundedRectPath(
-      ctx,
-      -widest / 2 - padX,
-      -totalH / 2 - padY,
-      widest + padX * 2,
-      totalH + padY * 2,
-      rad
-    );
+    ctx.globalAlpha = baseGlobalAlpha * (st.backdropOpacity ?? (st.preset === 'glass_card' ? 0.58 : 0.72));
+    ctx.fillStyle = st.backdropColor || '#0C101A';
+    drawRoundedRectPath(ctx, -cardW / 2, -cardH / 2, cardW, cardH, rad);
     ctx.fill();
+    if (st.preset === 'glass_card') {
+      // Frosted glass sheen rim
+      ctx.globalAlpha = baseGlobalAlpha * 0.22;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(1.2, (1.5 / 1080) * canvasW);
+      drawRoundedRectPath(ctx, -cardW / 2, -cardH / 2, cardW, cardH, rad);
+      ctx.stroke();
+    }
     ctx.restore();
   } else if (st.bgColor && st.bgColor !== 'transparent') {
     ctx.fillStyle = st.bgColor;
@@ -1275,8 +1401,6 @@ function drawTextClip(
     ctx.fill();
   }
 
-  const wordHighlightMode = st.preset === 'hormozi' || st.preset === 'karaoke';
-
   lines.forEach((ln, idx) => {
     const ly = -totalH / 2 + lineHeight * (idx + 0.5);
     const lnW = lineWidths[idx];
@@ -1284,45 +1408,161 @@ function drawTextClip(
       st.align === 'left' ? -widest / 2 : st.align === 'right' ? widest / 2 - lnW : -lnW / 2;
 
     for (const w of ln) {
-      const isSpokenNow = wordHighlightMode && timeMs >= w.startMs && timeMs <= w.endMs;
-      const fillCol = isSpokenNow
-        ? st.preset === 'karaoke' && st.bgColor === st.accentColor
-          ? '#FFFFFF'
-          : st.accentColor
-        : st.color;
+      const isCurrentlySung = timeMs >= w.startMs && timeMs < w.endMs;
+      const hasStarted = timeMs >= w.startMs;
+      const isSpokenNow = captionWordActive(st, w, timeMs);
+
+      // Word-by-word reveal: hide upcoming words completely until their startMs
+      if (st.preset === 'word_reveal' && !hasStarted) {
+        wx += w.width + spaceW;
+        continue;
+      }
+
+      const fillCol =
+        st.preset === 'apple_live'
+          ? isCurrentlySung
+            ? '#FFFFFF'
+            : st.color
+          : st.preset === 'active_pill' && isCurrentlySung
+            ? '#0B0C0E'
+            : isSpokenNow
+              ? captionAccent(st)
+              : st.color;
 
       ctx.save();
-      if (isSpokenNow) {
-        const wcx = wx + w.width / 2;
-        ctx.translate(wcx, ly);
-        ctx.scale(1.06, 1.06);
-        ctx.translate(-wcx, -ly);
-      }
       ctx.textAlign = 'left';
 
-      if (st.strokeWidth && st.strokeWidth > 0.2) {
+      // Per-preset motion, opacity & glowing pill styling
+      if (st.preset === 'apple_live') {
+        const wordAlpha = isCurrentlySung ? 1 : hasStarted ? 0.86 : 0.36;
+        ctx.globalAlpha = baseGlobalAlpha * wordAlpha;
+        if (isCurrentlySung) {
+          const wcx = wx + w.width / 2;
+          ctx.translate(wcx, ly - fontSize * 0.06);
+          ctx.scale(1.06, 1.06);
+          ctx.translate(-wcx, -ly);
+          ctx.shadowColor = 'rgba(255,255,255,0.75)';
+          ctx.shadowBlur = fontSize * 0.42;
+        } else {
+          ctx.shadowColor = 'rgba(0,0,0,0.45)';
+          ctx.shadowBlur = fontSize * 0.14;
+        }
+      } else if (st.preset === 'active_pill') {
+        if (isCurrentlySung) {
+          const pillPadX = fontSize * 0.24;
+          const pillPadY = fontSize * 0.16;
+          const pillH = fontSize * 1.18;
+          ctx.save();
+          ctx.fillStyle = st.accentColor || '#F28C28';
+          ctx.shadowColor = st.accentColor || '#F28C28';
+          ctx.shadowBlur = fontSize * 0.38;
+          drawRoundedRectPath(
+            ctx,
+            wx - pillPadX,
+            ly - pillH / 2 - pillPadY * 0.15,
+            w.width + pillPadX * 2,
+            pillH,
+            pillH * 0.34
+          );
+          ctx.fill();
+          ctx.restore();
+          const wcx = wx + w.width / 2;
+          ctx.translate(wcx, ly);
+          ctx.scale(1.05, 1.05);
+          ctx.translate(-wcx, -ly);
+        } else {
+          ctx.shadowColor = 'rgba(0,0,0,0.72)';
+          ctx.shadowBlur = fontSize * 0.18;
+          ctx.shadowOffsetY = fontSize * 0.04;
+        }
+      } else if (st.preset === 'poetry_serif') {
+        ctx.globalAlpha = baseGlobalAlpha * (isCurrentlySung ? 1 : hasStarted ? 0.92 : 0.78);
+        ctx.shadowColor = isCurrentlySung ? st.accentColor || '#FBBF24' : 'rgba(0,0,0,0.65)';
+        ctx.shadowBlur = isCurrentlySung ? fontSize * 0.45 : fontSize * 0.22;
+      } else if (st.preset === 'glass_card') {
+        if (isCurrentlySung) {
+          const wcx = wx + w.width / 2;
+          ctx.translate(wcx, ly);
+          ctx.scale(1.05, 1.05);
+          ctx.translate(-wcx, -ly);
+          ctx.shadowColor = st.accentColor || '#F59E0B';
+          ctx.shadowBlur = fontSize * 0.28;
+        } else {
+          ctx.shadowColor = 'rgba(0,0,0,0.5)';
+          ctx.shadowBlur = fontSize * 0.12;
+        }
+      } else if (st.preset === 'word_reveal') {
+        const enterU = Math.max(0, Math.min(1, (timeMs - w.startMs) / 130));
+        const ease = 1 - Math.pow(1 - enterU, 3);
+        ctx.globalAlpha = baseGlobalAlpha * ease;
+        ctx.translate(0, (1 - ease) * fontSize * 0.22);
+        ctx.shadowColor = isCurrentlySung ? st.accentColor || '#2DD4BF' : 'rgba(0,0,0,0.6)';
+        ctx.shadowBlur = isCurrentlySung ? fontSize * 0.32 : fontSize * 0.16;
+      } else if (st.preset === 'beat_pop') {
+        if (isCurrentlySung) {
+          const wcx = wx + w.width / 2;
+          ctx.translate(wcx, ly - fontSize * 0.04);
+          ctx.scale(1.12, 1.12);
+          ctx.translate(-wcx, -ly);
+        }
+        ctx.shadowColor = st.accentColor || '#38BDF8';
+        ctx.shadowBlur = fontSize * (isCurrentlySung ? 0.48 : 0.22);
+        ctx.lineWidth = Math.max(2.5, fontSize * 0.1);
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = isCurrentlySung ? '#090B12' : 'rgba(9,11,18,0.85)';
+        ctx.strokeText(w.word, wx, ly);
+      } else {
+        // Legacy / standard caption presets (minimal, hormozi, karaoke, neon, cinema)
+        if (isSpokenNow) {
+          const wcx = wx + w.width / 2;
+          ctx.translate(wcx, ly);
+          ctx.scale(1.06, 1.06);
+          ctx.translate(-wcx, -ly);
+        }
+        if (st.strokeWidth && st.strokeWidth > 0.2) {
+          ctx.lineWidth = Math.max(1, st.strokeWidth * (canvasW / 1080) * 2);
+          ctx.lineJoin = 'round';
+          ctx.strokeStyle = st.strokeColor || '#0C0D0F';
+          ctx.strokeText(w.word, wx, ly);
+        }
+        if (st.preset === 'neon') {
+          ctx.shadowColor = st.accentColor;
+          ctx.shadowBlur = fontSize * 0.4;
+          ctx.lineWidth = Math.max(2, fontSize * 0.08);
+          ctx.strokeStyle = st.accentColor;
+          ctx.strokeText(w.word, wx, ly);
+        } else {
+          if (st.shadowOpacity !== undefined || st.shadowBlur !== undefined) {
+            ctx.shadowColor = st.shadowColor || `rgba(0,0,0,${st.shadowOpacity ?? 0.72})`;
+            ctx.shadowBlur = (st.shadowBlur ?? 10) * (canvasW / 1080);
+            ctx.shadowOffsetY = (st.shadowOffsetY ?? 4) * (canvasW / 1080);
+          } else if (st.bgColor === 'transparent') {
+            ctx.shadowColor = 'rgba(0,0,0,0.78)';
+            ctx.shadowBlur = fontSize * 0.2;
+            ctx.shadowOffsetY = fontSize * 0.06;
+          }
+          if (st.bgColor === 'transparent' && !(st.strokeWidth && st.strokeWidth > 0.2)) {
+            ctx.lineWidth = Math.max(3, fontSize * 0.13);
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = '#08090B';
+            ctx.strokeText(w.word, wx, ly);
+          }
+        }
+      }
+
+      if (
+        st.strokeWidth &&
+        st.strokeWidth > 0.2 &&
+        (st.preset === 'apple_live' ||
+          st.preset === 'active_pill' ||
+          st.preset === 'poetry_serif' ||
+          st.preset === 'glass_card' ||
+          st.preset === 'word_reveal' ||
+          st.preset === 'beat_pop')
+      ) {
         ctx.lineWidth = Math.max(1, st.strokeWidth * (canvasW / 1080) * 2);
         ctx.lineJoin = 'round';
         ctx.strokeStyle = st.strokeColor || '#0C0D0F';
-        ctx.strokeText(w.word, wx, ly);
-      }
-      if (st.preset === 'neon') {
-        ctx.shadowColor = st.accentColor;
-        ctx.shadowBlur = fontSize * 0.4;
-        ctx.lineWidth = Math.max(2, fontSize * 0.08);
-        ctx.strokeStyle = st.accentColor;
-        ctx.strokeText(w.word, wx, ly);
-      } else if (st.shadowOpacity !== undefined || st.shadowBlur !== undefined) {
-        ctx.shadowColor = st.shadowColor || `rgba(0,0,0,${st.shadowOpacity ?? 0.72})`;
-        ctx.shadowBlur = (st.shadowBlur ?? 10) * (canvasW / 1080);
-        ctx.shadowOffsetY = (st.shadowOffsetY ?? 4) * (canvasW / 1080);
-      } else if (st.bgColor === 'transparent') {
-        ctx.shadowColor = 'rgba(0,0,0,0.78)';
-        ctx.shadowBlur = fontSize * 0.2;
-        ctx.shadowOffsetY = fontSize * 0.06;
-        ctx.lineWidth = Math.max(3, fontSize * 0.13);
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = '#08090B';
         ctx.strokeText(w.word, wx, ly);
       }
 
@@ -1334,6 +1574,9 @@ function drawTextClip(
     }
   });
 
+  if (canUseCanvasLetterSpacing) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = '0px';
+  }
   ctx.restore();
 
   return {
@@ -1443,6 +1686,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
     timeMs,
     tracks,
     clips,
+    assets,
     selectedClipId,
     showSafeZones,
     showGrid,
@@ -1533,7 +1777,17 @@ export function renderCompositeFrame(params: RenderFrameParams): {
   const drawnRects = new Map<string, ClipOverlayRect>();
 
   // Resolve transient hover preview target clip (never mutates project state or undo history!)
-  const visibleVisuals = visibleNow.filter((c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment');
+  const visibleVisuals = visibleNow.filter(
+    (c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment' || c.kind === 'backdrop'
+  );
+  const assetMap = assets && assets.length > 0 ? new Map(assets.map((a) => [a.id, a])) : null;
+  const mutedTrackIds = new Set(tracks.filter((t) => t.muted || (t.type === 'video' && t.hidden)).map((t) => t.id));
+  const needsAudioSample =
+    hoverPreview?.kind === 'musicTheme' || visibleNow.some((c) => c.kind === 'backdrop' && c.backdrop?.audioReactive);
+  const liveAudioSample =
+    needsAudioSample && assetMap
+      ? sampleTimelineAudioEnergy(clips, assetMap, timeMs, mutedTrackIds)
+      : { energy: 0, bands: [] };
   let hoverVisualTargetId: string | null = null;
   if (hoverPreview && visibleVisuals.length > 0) {
     const selVis = visibleVisuals.find((c) => c.id === selectedClipId) ?? null;
@@ -1656,7 +1910,62 @@ export function renderCompositeFrame(params: RenderFrameParams): {
   };
 
   const drawVisualPass = (rawBefore: boolean) => {
+    // Live hover preview of a Music Theme behind lyrics/overlays when no backdrop clip is currently active
+    const hasActiveBackdrop = visibleNow.some((c) => c.kind === 'backdrop');
+    if (!rawBefore && hoverPreview?.kind === 'musicTheme' && !hasActiveBackdrop) {
+      const hoverCfg = buildDefaultBackdropConfig(hoverPreview.themeId, { audioReactive: true });
+      const hoverSec = Math.max(0, (nowMs - hoverPreview.startedAt) / 1000);
+      const hoverCover =
+        hoverCfg.themeId === 'spotify_vinyl' && assets
+          ? (() => {
+              const firstImg = assets.find((a) => a.kind === 'image');
+              return firstImg ? imageElements.get(firstImg.id) ?? null : null;
+            })()
+          : null;
+      drawMusicBackdrop(ctx, width, height, hoverCfg, hoverSec, liveAudioSample, hoverCover);
+    }
+
     for (const clip of visibleNow) {
+      if (clip.kind === 'backdrop' && clip.backdrop) {
+        if (!rawBefore) {
+          const isHoverSwap = hoverPreview?.kind === 'musicTheme';
+          const activeCfg = isHoverSwap
+            ? buildDefaultBackdropConfig(hoverPreview.themeId, {
+                coverAssetId: clip.backdrop.coverAssetId,
+                audioReactive: clip.backdrop.audioReactive,
+              })
+            : clip.backdrop;
+          const localSec = isHoverSwap
+            ? Math.max(0, (nowMs - hoverPreview.startedAt) / 1000)
+            : Math.max(0, (timeMs - clip.timelineStartMs) / 1000);
+          const coverImg = activeCfg.coverAssetId ? imageElements.get(activeCfg.coverAssetId) ?? null : null;
+          const evalT = evaluateClipTransform(clip, timeMs);
+          const fadeA = computeClipFadeAlpha(clip, timeMs);
+          const alpha = Math.max(0, Math.min(1, evalT.opacity * fadeA));
+          if (alpha > 0.005) {
+            const bgCanvas = ensureScratchCanvas('music_backdrop', width, height);
+            const bctx = bgCanvas?.getContext('2d');
+            if (bgCanvas && bctx) {
+              bctx.clearRect(0, 0, width, height);
+              drawMusicBackdrop(bctx, width, height, activeCfg, localSec, liveAudioSample, coverImg);
+              if (clip.mask && clip.mask.shape !== 'none') {
+                applyFeatheredMaskToScratch(bctx, width, height, clip.mask);
+              }
+              ctx.save();
+              ctx.globalAlpha = alpha;
+              ctx.globalCompositeOperation = canvasCompositeForBlend(evalT.blendMode);
+              ctx.drawImage(bgCanvas, 0, 0, width, height);
+              ctx.restore();
+            } else {
+              drawMusicBackdrop(ctx, width, height, activeCfg, localSec, liveAudioSample, coverImg);
+            }
+            if (clip.videoFx) {
+              applyCreativeVideoFxToCanvas(ctx, width, height, clip.videoFx, nowMs, alpha);
+            }
+          }
+        }
+        continue;
+      }
       if (clip.kind === 'adjustment') {
         if (!rawBefore) {
           const ov = applyHoverVisualOverride(clip);
@@ -1681,9 +1990,31 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
             : applyHoverVisualOverride(clip);
           const hasMask = !rawBefore && Boolean(ov.clip.mask && ov.clip.mask.shape !== 'none');
-          const maskLayer = hasMask ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
-          const mctx = hasMask && maskLayer ? maskLayer.getContext('2d') : null;
+          const clipBlendOp = canvasCompositeForBlend(ov.clip.transform.blendMode);
+          const hasBlendColorWashes =
+            !rawBefore &&
+            clipBlendOp !== 'source-over' &&
+            ov.clip.color.enabled &&
+            (Math.abs(ov.clip.color.temperature || 0) > 0.02 ||
+              Math.abs(ov.clip.color.tint || 0) > 0.02 ||
+              (ov.clip.color.fadedFilm || 0) > 0.02 ||
+              (ov.clip.color.vignette || 0) > 0.02 ||
+              ov.clip.color.look === 'teal_orange' ||
+              (ov.clip.color.gradientOverlay && ov.clip.color.gradientOverlay !== 'none') ||
+              Math.abs(ov.clip.color.liftR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.liftG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.liftB || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaB || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainB || 0) > 0.005);
+          const useScratch = hasMask || hasBlendColorWashes;
+          const maskLayer = useScratch ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
+          const mctx = useScratch && maskLayer ? maskLayer.getContext('2d') : null;
           if (mctx) mctx.clearRect(0, 0, width, height);
+          const scratchMeta = mctx ? { op: clipBlendOp as GlobalCompositeOperation, alpha: 1 } : undefined;
           const r = drawVisualClip(
             mctx || ctx,
             width,
@@ -1693,14 +2024,24 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.effTimeMs,
             rawBefore,
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
-            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id)
+            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id),
+            scratchMeta
           );
-          if (mctx && maskLayer && ov.clip.mask) {
-            applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+          if (mctx && maskLayer && scratchMeta) {
+            if (hasMask && ov.clip.mask) {
+              applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            }
+            ctx.save();
+            ctx.globalCompositeOperation = scratchMeta.op;
+            ctx.globalAlpha = scratchMeta.alpha;
             ctx.drawImage(maskLayer, 0, 0, width, height);
+            ctx.restore();
           }
           if (!rawBefore && ov.clip.videoFx) {
-            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
+            const clipAlpha =
+              Math.max(0, Math.min(1, evaluateClipTransform(ov.clip, ov.effTimeMs).opacity)) *
+              computeClipFadeAlpha(ov.clip, ov.effTimeMs);
+            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, clipAlpha);
           }
           if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
@@ -1711,9 +2052,31 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ? { clip, effTimeMs: timeMs, forceNoAdjacent: false }
             : applyHoverVisualOverride(clip);
           const hasMask = !rawBefore && Boolean(ov.clip.mask && ov.clip.mask.shape !== 'none');
-          const maskLayer = hasMask ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
-          const mctx = hasMask && maskLayer ? maskLayer.getContext('2d') : null;
+          const clipBlendOp = canvasCompositeForBlend(ov.clip.transform.blendMode);
+          const hasBlendColorWashes =
+            !rawBefore &&
+            clipBlendOp !== 'source-over' &&
+            ov.clip.color.enabled &&
+            (Math.abs(ov.clip.color.temperature || 0) > 0.02 ||
+              Math.abs(ov.clip.color.tint || 0) > 0.02 ||
+              (ov.clip.color.fadedFilm || 0) > 0.02 ||
+              (ov.clip.color.vignette || 0) > 0.02 ||
+              ov.clip.color.look === 'teal_orange' ||
+              (ov.clip.color.gradientOverlay && ov.clip.color.gradientOverlay !== 'none') ||
+              Math.abs(ov.clip.color.liftR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.liftG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.liftB || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gammaB || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainR || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainG || 0) > 0.005 ||
+              Math.abs(ov.clip.color.gainB || 0) > 0.005);
+          const useScratch = hasMask || hasBlendColorWashes;
+          const maskLayer = useScratch ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
+          const mctx = useScratch && maskLayer ? maskLayer.getContext('2d') : null;
           if (mctx) mctx.clearRect(0, 0, width, height);
+          const scratchMeta = mctx ? { op: clipBlendOp as GlobalCompositeOperation, alpha: 1 } : undefined;
           const r = drawVisualClip(
             mctx || ctx,
             width,
@@ -1723,14 +2086,24 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             ov.effTimeMs,
             rawBefore,
             ov.forceNoAdjacent ? null : outgoingTailMap.get(clip.id) ?? null,
-            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id)
+            ov.forceNoAdjacent ? false : adjacentPrevSet.has(clip.id),
+            scratchMeta
           );
-          if (mctx && maskLayer && ov.clip.mask) {
-            applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+          if (mctx && maskLayer && scratchMeta) {
+            if (hasMask && ov.clip.mask) {
+              applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            }
+            ctx.save();
+            ctx.globalCompositeOperation = scratchMeta.op;
+            ctx.globalAlpha = scratchMeta.alpha;
             ctx.drawImage(maskLayer, 0, 0, width, height);
+            ctx.restore();
           }
           if (!rawBefore && ov.clip.videoFx) {
-            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, computeClipFadeAlpha(ov.clip, ov.effTimeMs));
+            const clipAlpha =
+              Math.max(0, Math.min(1, evaluateClipTransform(ov.clip, ov.effTimeMs).opacity)) *
+              computeClipFadeAlpha(ov.clip, ov.effTimeMs);
+            applyCreativeVideoFxToCanvas(ctx, width, height, ov.clip.videoFx, nowMs, clipAlpha);
           }
           if (r && !rawBefore) drawnRects.set(clip.id, r);
         }
@@ -1821,6 +2194,39 @@ export function renderCompositeFrame(params: RenderFrameParams): {
         const elapsed = Math.max(0, (nowMs - hoverPreview.startedAt) % (dur + 450));
         textClipToDraw = { ...clip, fadeInMs: 0, fadeOutMs: 0, animation: anim };
         textTimeMs = clip.timelineStartMs + elapsed;
+      } else if (
+        hoverPreview?.kind === 'musicTheme' &&
+        hoverPreview.styleLyrics !== false &&
+        clip.textStyle &&
+        !clip.textStyle.titleTemplate
+      ) {
+        const spec = getMusicTheme(hoverPreview.themeId);
+        const pal = spec.palettes.find((p) => p.id === spec.defaultPaletteId) ?? spec.palettes[0];
+        const previewPreset = spec.pairedLyricPreset;
+        textClipToDraw = {
+          ...clip,
+          textStyle: {
+            ...clip.textStyle,
+            preset: previewPreset,
+            accentColor: previewPreset === 'apple_live' ? '#FFFFFF' : pal.accent,
+            color: previewPreset === 'poetry_serif' ? '#FFF8EC' : '#FFFFFF',
+            bgColor: 'transparent',
+            uppercase: previewPreset === 'beat_pop',
+            bold: previewPreset !== 'poetry_serif',
+            fontFamily:
+              previewPreset === 'poetry_serif'
+                ? 'Georgia'
+                : previewPreset === 'active_pill' || previewPreset === 'beat_pop'
+                  ? 'Space Grotesk'
+                  : 'Plus Jakarta Sans',
+            letterSpacing: previewPreset === 'poetry_serif' ? 0.08 : 0,
+            backdropEnabled: previewPreset === 'glass_card',
+            backdropColor: '#0C101A',
+            backdropOpacity: 0.58,
+            backdropRadius: 22,
+            backdropPadding: 24,
+          },
+        };
       }
       const rect = textClipToDraw.textStyle?.titleTemplate
         ? drawTitleClip(ctx, width, height, textClipToDraw, textTimeMs)

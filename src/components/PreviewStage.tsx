@@ -1,3 +1,4 @@
+import { AudioFollower, PreviewTransport } from '../engine/previewTiming';
 import {PlaybackMeter} from '../engine/playbackMeter';
 import {PlaybackStats} from './PlaybackStats';
 import { currentProjectRef } from '../engine/projectRef';
@@ -102,6 +103,8 @@ function buildMediaPoolKeyMap(clips: TimelineClip[]): Map<string, string> {
         noCurve &&
         !c.disabled &&
         !prev.disabled &&
+        Math.abs(prev.timelineStartMs + prev.durationMs - c.timelineStartMs) <= 1 &&
+        Math.abs(prev.sourceStartMs + prev.durationMs * prev.speed - c.sourceStartMs) <= 2 &&
         isContinuousBladeSeam(prev, c)
       ) {
         keyMap.set(c.id, chainKey);
@@ -215,13 +218,14 @@ export const PreviewStage: React.FC = () => {
   const hoverVideoRef = useRef<HTMLVideoElement | null>(null);
   const hoverImageRef = useRef<HTMLImageElement | null>(null);
   const hoverMediaActiveRef = useRef<HTMLVideoElement | HTMLImageElement | null>(null);
-  const lastMasterVidTimeRef = useRef<{ poolKey: string; vidSec: number; wallMs: number } | null>(null);
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 });
   const [hoverBadge, setHoverBadge] = useState<string | null>(null);
   const [decodeNotice, setDecodeNotice] = useState<{ kind: 'loading' | 'error'; text: string } | null>(null);
   const [selectedRect, setSelectedRect] = useState<ClipOverlayRect | null>(null);
   const [masterMuted, setMasterMuted] = useState(false);
+  const monitorMute = useRef(masterMuted);
+  useEffect(() => { monitorMute.current = masterMuted; }, [masterMuted]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [inlineEditClipId, setInlineEditClipId] = useState<string | null>(null);
 
@@ -819,7 +823,10 @@ export const PreviewStage: React.FC = () => {
   // Master zero-lag 60fps compositor + hardware-locked playback loop
   useEffect(() => {
     let rafId = 0;
-    let lastTs = performance.now();
+    const transport = new PreviewTransport();
+    const followers = new WeakMap<HTMLAudioElement, AudioFollower>();
+    const parameters = new WeakMap<AudioParam, number>();
+    let blankFrameKey = "";
     let lastCacheSnapshotTs = 0;
     let lastOverlaySync = 0;
     let cachedAssetsRef: typeof assets | null = null;
@@ -827,7 +834,6 @@ export const PreviewStage: React.FC = () => {
     let cachedClipsRef: typeof clips | null = null;
     let cachedTracksRef: ReturnType<typeof useEditorStore.getState>['tracks'] | null = null;
     let cachedTrackMap = new Map<string, ReturnType<typeof useEditorStore.getState>['tracks'][number]>();
-    let cachedTrackOrderMap = new Map<string, number>();
     let cachedOutgoingTailMap = new Map<string, ReturnType<typeof findOutgoingTransitionTail>>();
     let cachedAdjacentPrevMap = new Map<string, TimelineClip | null>();
     let cachedAudioCrossfades = detectAudioCrossfades([], []);
@@ -835,6 +841,8 @@ export const PreviewStage: React.FC = () => {
     const lastCorrectionAt = new WeakMap<HTMLVideoElement, number>();
 
     const setSmoothParam = (param: AudioParam, target: number, tau = 0.012) => {
+      if (parameters.get(param) === target) return;
+      parameters.set(param, target);
       const ctx = audioCtxRef.current;
       if (ctx && ctx.state === 'running') {
         param.setTargetAtTime(target, ctx.currentTime, tau);
@@ -871,37 +879,42 @@ export const PreviewStage: React.FC = () => {
       if (vc === 'radio') {
         setSmoothParam(chain.vcFilter.frequency, 1350, 0.015);
         setSmoothParam(chain.vcFilter.Q, 1.6, 0.015);
+        setSmoothParam(chain.vcFilter.gain, 0, 0.015);
         setSmoothParam(chain.delayGain.gain, 0, 0.015);
       } else if (vc === 'lofi') {
         setSmoothParam(chain.vcFilter.frequency, 2200, 0.015);
         setSmoothParam(chain.vcFilter.Q, 0.8, 0.015);
+        setSmoothParam(chain.vcFilter.gain, 0, 0.015);
         setSmoothParam(chain.delayGain.gain, 0, 0.015);
       } else if (vc === 'robot') {
         setSmoothParam(chain.vcFilter.frequency, 900, 0.015);
         setSmoothParam(chain.vcFilter.Q, 4, 0.015);
+        setSmoothParam(chain.vcFilter.gain, 10, 0.015);
         setSmoothParam(chain.delay.delayTime, 0.018, 0.015);
         setSmoothParam(chain.delayGain.gain, 0.65, 0.015);
       } else if (vc === 'echo_hall') {
+        setSmoothParam(chain.vcFilter.gain, 0, 0.015);
         setSmoothParam(chain.delay.delayTime, 0.24, 0.015);
         setSmoothParam(chain.delayGain.gain, 0.45, 0.015);
       } else {
+        setSmoothParam(chain.vcFilter.gain, 0, 0.015);
         setSmoothParam(chain.delayGain.gain, 0, 0.015);
       }
 
       setSmoothParam(chain.panner.pan, Math.max(-1, Math.min(1, (fx.pan || 0) + trackPan)), 0.012);
       const wantCompRatio = fx.compressor || clip.voiceEnhance || vc === 'radio' ? 4 : 1;
-      if (Math.abs(chain.compressor.ratio.value - wantCompRatio) > 0.05) {
-        setSmoothParam(chain.compressor.ratio, wantCompRatio, 0.02);
-      }
+      setSmoothParam(chain.compressor.ratio, wantCompRatio, 0.02);
       const liveVol = evaluateClipVolume(clip, getPlayheadMs());
       const targetGain = muted ? 0 : Math.max(0, Math.min(4, liveVol * trackVol * fadeGain));
       setSmoothParam(chain.gain.gain, targetGain, 0.01);
     };
 
     const tick = (now: number) => {
-      const dt = Math.min(60, now - lastTs);
-      lastTs = now;
-      const st = useEditorStore.getState();
+      // rAF's timestamp may predate other expensive frame callbacks.
+      now = performance.now();
+      const masterMuted = monitorMute.current;
+      let st = useEditorStore.getState();
+      let jumped = false;
 
       const meter = st.isPlaying && !st.isExporting ? meterRef.current : null;
       if (meter) meter.begin(now);
@@ -909,6 +922,7 @@ export const PreviewStage: React.FC = () => {
 
       // Skip all preview GPU compositor work while an export is rendering!
       if (st.isExporting) {
+        transport.reset();
         rafId = requestAnimationFrame(tick);
         return;
       }
@@ -922,7 +936,6 @@ export const PreviewStage: React.FC = () => {
       if (cachedTracksRef !== st.tracks) {
         cachedTracksRef = st.tracks;
         cachedTrackMap = new Map(st.tracks.map((tr) => [tr.id, tr]));
-        cachedTrackOrderMap = new Map(st.tracks.map((tr, idx) => [tr.id, idx]));
         cachedAudioCrossfades = detectAudioCrossfades(st.clips, st.tracks);
       }
       if (cachedClipsRef !== st.clips) {
@@ -942,7 +955,6 @@ export const PreviewStage: React.FC = () => {
         cachedAudioCrossfades = detectAudioCrossfades(st.clips, st.tracks);
       }
       const trackMap = cachedTrackMap;
-      const trackOrderMap = cachedTrackOrderMap;
       const assetMap = cachedAssetMap;
       const audioCrossfades = cachedAudioCrossfades;
       const poolKeyMap = mediaPoolKeyRef.current;
@@ -951,79 +963,33 @@ export const PreviewStage: React.FC = () => {
         if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
           audioCtxRef.current.resume().catch(() => {});
         }
-        const dur = st.getTimelineDurationMs();
-
-        // Advance smoothly at monitor refresh rate (60/120/144Hz) so titles, keyframes, and playhead never staircase at 30fps!
-        tMs += dt * st.playbackRate;
-
-        // Soft hardware-clock phase nudge ONLY for forward playback on visible uninterrupted video tracks
-        if (st.playbackRate > 0) {
-          const primaryCandidates = st.clips
-            .filter((c) => {
-              if (c.kind !== 'video' || c.disabled || (c.speedCurve && c.speedCurve !== 'none')) return false;
-              const tr = trackMap.get(c.trackId);
-              if (tr?.hidden) return false;
-              return tMs >= c.timelineStartMs && tMs < c.timelineStartMs + c.durationMs;
-            })
-            .sort((a, b) => (trackOrderMap.get(b.trackId) ?? 0) - (trackOrderMap.get(a.trackId) ?? 0));
-
-          for (const primaryClip of primaryCandidates) {
-            const pKey = poolKeyMap.get(primaryClip.id) ?? primaryClip.id;
-            const pv = videoPoolRef.current.get(pKey);
-            if (pv && !pv.paused && !pv.ended && !pv.seeking && pv.readyState >= 3) {
-              const vidTlMs =
-                primaryClip.timelineStartMs +
-                (pv.currentTime * 1000 - primaryClip.sourceStartMs) / primaryClip.speed;
-              const prevMark = lastMasterVidTimeRef.current;
-              const vidMoved =
-                !prevMark || prevMark.poolKey !== pKey || Math.abs(pv.currentTime - prevMark.vidSec) > 0.0005;
-              if (vidMoved) {
-                lastMasterVidTimeRef.current = { poolKey: pKey, vidSec: pv.currentTime, wallMs: now };
-                // Gently phase-nudge only when the video decoder actually ticked forward (zero 30fps staircase!)
-                const errMs = vidTlMs - tMs;
-                if (
-                  Math.abs(errMs) < 350 &&
-                  vidTlMs >= primaryClip.timelineStartMs &&
-                  vidTlMs <= primaryClip.timelineStartMs + primaryClip.durationMs
-                ) {
-                  tMs += errMs * 0.25;
-                }
-              }
-              break;
-            }
-          }
-        } else {
-          lastMasterVidTimeRef.current = null;
-        }
-
-        if (st.loopInOut && st.inPointMs !== null && st.outPointMs !== null && st.outPointMs > st.inPointMs) {
-          if (tMs >= st.outPointMs) tMs = st.inPointMs;
-        } else if (dur > 0 && tMs >= dur) {
-          tMs = dur;
-          st.setIsPlaying(false);
-        } else if (tMs < 0) {
-          tMs = 0;
-          st.setIsPlaying(false);
-        }
+        const loop: [number, number] | undefined = st.loopInOut && st.inPointMs !== null && st.outPointMs !== null
+          ? [st.inPointMs, st.outPointMs] : undefined;
+        const step = transport.advance(now, tMs, st.playbackRate, st.getTimelineDurationMs(), loop);
+        tMs = step.time;
+        jumped = step.jump;
         setPlayheadClock(tMs);
+        if (step.stop) {
+          st.setIsPlaying(false);
+          st = useEditorStore.getState();
+        }
       } else {
-        lastMasterVidTimeRef.current = null;
+        transport.reset();
       }
 
-      syncPreviewWindowRef.current?.(tMs);
+      syncPreviewWindowRef.current?.(tMs, jumped);
       const anySoloAudio = st.tracks.some((tr) => tr.type !== 'text' && tr.solo);
 
-      // Update Master Mastering Bus EQ, Limiter, and Gain in real time
+      // Update the master bus only when a control changes.
       if (masterBusRef.current) {
         const mb = masterBusRef.current;
         const ma = st.masterAudio;
         const activeMaster = ma && ma.enabled;
-        mb.input.gain.value = masterMuted ? 0 : Math.max(0, Math.min(2, activeMaster ? ma.masterVolume : 1));
-        mb.subBass.gain.value = activeMaster ? ma.eqSubBass : 0;
-        mb.presence.gain.value = activeMaster ? ma.eqPresence : 0;
-        mb.air.gain.value = activeMaster ? ma.eqAir : 0;
-        mb.limiter.ratio.value = activeMaster && ma.truePeakLimiter ? 20 : 1;
-        mb.limiter.threshold.value = -1;
+        setSmoothParam(mb.input.gain, masterMuted ? 0 : Math.max(0, Math.min(2, activeMaster ? ma.masterVolume : 1)));
+        setSmoothParam(mb.subBass.gain, activeMaster ? ma.eqSubBass : 0);
+        setSmoothParam(mb.presence.gain, activeMaster ? ma.eqPresence : 0);
+        setSmoothParam(mb.air.gain, activeMaster ? ma.eqAir : 0);
+        setSmoothParam(mb.limiter.ratio, activeMaster && ma.truePeakLimiter ? 20 : 1);
       }
 
       // Compute smooth sidechain speech envelope for any track with autoDuck enabled
@@ -1073,6 +1039,7 @@ export const PreviewStage: React.FC = () => {
           }
         }
 
+        if (!inRange && !beforeVideoPoolRef.current.has(clip.id)) continue;
         const bladeSeamOut = Boolean(outTail && isContinuousBladeSeam(clip, outTail.nextClip));
         const prevClip = cachedAdjacentPrevMap.get(clip.id) ?? null;
         const bladeSeamIn = Boolean(prevClip && isContinuousBladeSeam(prevClip, clip));
@@ -1086,8 +1053,15 @@ export const PreviewStage: React.FC = () => {
         const curveRateMul = hasSpeedCurve
           ? getSpeedCurveRate(clipU, clip.speedCurve, clip.curveWindow, clip.speedCurvePoints)
           : 1;
-        const expectedSrcSec = Math.max(0, (clip.sourceStartMs + mappedPosMs * clip.speed) / 1000);
-        let fadeGain = computeFadeGain(clipPosMs, clip.durationMs, clip.fadeInMs, clip.fadeOutMs);
+        const rawSrcMs = clip.sourceStartMs + mappedPosMs * clip.speed;
+        const loopSpanMs = Math.max(100, clip.sourceDurationMs || 1000);
+        const expectedSrcSec = Math.max(
+          0,
+          (clip.loop && (clip.kind === 'video' || clip.kind === 'audio') ? rawSrcMs % loopSpanMs : rawSrcMs) / 1000
+        );
+        const autoIn = clip.kind === 'audio' && audioCrossfades.some(x => x.inClipId === clip.id);
+        const autoOut = clip.kind === 'audio' && audioCrossfades.some(x => x.outClipId === clip.id);
+        let fadeGain = computeFadeGain(clipPosMs, clip.durationMs, autoIn ? 0 : clip.fadeInMs, autoOut ? 0 : clip.fadeOutMs);
         // Smooth constant-power audio crossfade ONLY between two DIFFERENT clips —
         // on a continuous blade-split seam, hand off audio cleanly with zero overlap/echo/delay!
         if (inVisualOnlyTail && outTail) {
@@ -1122,7 +1096,7 @@ export const PreviewStage: React.FC = () => {
         const trackPan = track?.pan ?? 0;
         const soloBlocked = anySoloAudio && !track?.solo;
         const muted = masterMuted || Boolean(track?.muted || clip.muted || clip.disabled || soloBlocked);
-        const targetRate = Math.max(0.25, Math.min(4, clip.speed * curveRateMul * Math.abs(st.playbackRate)));
+        const targetRate = Math.max(0.25, Math.min(8, clip.speed * curveRateMul * Math.abs(st.playbackRate)));
 
         if (clip.kind === 'video') {
           if (inRange && !track?.hidden) {
@@ -1208,6 +1182,8 @@ export const PreviewStage: React.FC = () => {
           if ('preservesPitch' in vid && (vid as HTMLVideoElement & { preservesPitch?: boolean }).preservesPitch !== wantPitchLock) {
             (vid as HTMLVideoElement & { preservesPitch?: boolean }).preservesPitch = wantPitchLock;
           }
+          const wantLoop = Boolean(drive.clip.loop);
+          if (vid.loop !== wantLoop) vid.loop = wantLoop;
           vid.muted = !hasWebAudio && !audible;
           if (!hasWebAudio) vid.volume = Math.max(0, Math.min(1, volume));
           else applyAudioNodes(poolKey, drive.clip, !st.isPlaying || drive.muted, drive.fadeGain, drive.trackVol, drive.trackPan);
@@ -1220,7 +1196,7 @@ export const PreviewStage: React.FC = () => {
             const signedDrift = clampedSec - vid.currentTime;
             const absDrift = Math.abs(signedDrift);
 
-            if (!st.isPlaying || st.playbackRate <= 0) {
+            if (!st.isPlaying || st.playbackRate <= 0 || jumped) {
               startupSeeks.delete(vid);
               lastCorrectionAt.delete(vid);
               // 4ms paused tolerance guarantees instant 1-frame stepping at 24/30/60/120fps
@@ -1291,19 +1267,19 @@ export const PreviewStage: React.FC = () => {
         }
       }
 
-      // Drive each unique pooled <audio> element ONCE per tick with matching PLL phase-lock
+      // Keep audio playing continuously across slow renders and blade seams.
       for (const [poolKey, aud] of audioPoolRef.current.entries()) {
         const drive = activeAudByPool.get(poolKey);
         const hasWebAudio = audioNodesRef.current.has(poolKey);
         if (drive) {
           const clampedSec =
             aud.readyState >= 1 && Number.isFinite(aud.duration)
-              ? Math.min(Math.max(0, aud.duration - 0.03), drive.expectedSrcSec)
+              ? Math.min(Math.max(0, aud.duration - 0.001), drive.expectedSrcSec)
               : drive.expectedSrcSec;
-          const signedDrift = clampedSec - aud.currentTime;
-          const absDrift = Math.abs(signedDrift);
+          const absDrift = Math.abs(clampedSec - aud.currentTime);
 
-          if (!st.isPlaying || st.playbackRate < 0) {
+          if (!st.isPlaying || st.playbackRate <= 0) {
+            followers.delete(aud);
             if (!aud.paused) aud.pause();
             if (hasWebAudio) {
               const chain = audioNodesRef.current.get(poolKey);
@@ -1324,43 +1300,21 @@ export const PreviewStage: React.FC = () => {
             if ('preservesPitch' in aud && (aud as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch !== wantPitchLock) {
               (aud as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = wantPitchLock;
             }
+            const wantAudLoop = Boolean(drive.clip.loop);
+            if (aud.loop !== wantAudLoop) aud.loop = wantAudLoop;
             aud.muted = hasWebAudio ? false : drive.muted;
-            if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, drive.clip.volume * drive.trackVol * drive.fadeGain));
+            if (!hasWebAudio) aud.volume = Math.max(0, Math.min(1, evaluateClipVolume(drive.clip, tMs) * drive.trackVol * drive.fadeGain));
             else applyAudioNodes(poolKey, drive.clip, drive.muted, drive.fadeGain, drive.trackVol, drive.trackPan);
 
-            let effectiveRate = drive.targetRate;
-            if (aud.readyState >= 1) {
-              if (aud.paused) {
-                // Only seek before play() if > 120ms off — avoids 15ms seek-loop deadlock when starting from middle!
-                if (absDrift > 0.12 && !aud.seeking) {
-                  try {
-                    aud.currentTime = clampedSec;
-                  } catch {
-                    // ignore
-                  }
-                }
-              } else if (!aud.seeking) {
-                if (absDrift > 0.14) {
-                  try {
-                    aud.currentTime = clampedSec;
-                  } catch {
-                    // ignore
-                  }
-                } else if (absDrift > 0.02) {
-                  const pllNudge = Math.max(-0.06, Math.min(0.06, signedDrift * 0.75));
-                  effectiveRate = Math.max(0.25, Math.min(4, drive.targetRate * (1 + pllNudge)));
-                }
-              }
+            let follower = followers.get(aud);
+            if (!follower) {
+              follower = new AudioFollower();
+              followers.set(aud, follower);
             }
-            if (Math.abs(aud.playbackRate - effectiveRate) > 0.008) {
-              aud.playbackRate = effectiveRate;
-            }
-            const audNearEnd = Number.isFinite(aud.duration) && drive.expectedSrcSec >= aud.duration - 0.03;
-            if (aud.paused && !aud.ended && !audNearEnd && aud.readyState >= 2 && !aud.seeking) {
-              aud.play().catch(() => {});
-            }
+            follower.drive(aud, clampedSec, drive.targetRate, now, jumped);
           }
         } else {
+          followers.delete(aud);
           if (!aud.paused) aud.pause();
           if (hasWebAudio) {
             const chain = audioNodesRef.current.get(poolKey);
@@ -1405,7 +1359,12 @@ export const PreviewStage: React.FC = () => {
       }
 
       const canvas = canvasRef.current;
-      if (canvas) {
+      // A music-only timeline has a static monitor. Repaint on changes or hover.
+      const blankKey = canvas && st.isPlaying && !getHoverPreview() && st.clips.every(c => c.kind === 'audio')
+        ? [canvas.width, canvas.height, st.bgColor, st.showSafeZones, st.showGrid, st.aspectRatio].join('|') : '';
+      const skipDraw = blankKey && blankKey === blankFrameKey;
+      blankFrameKey = blankKey;
+      if (canvas && !skipDraw) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           // Only update anti-flicker frame cache while paused or every 300ms (eliminates 60fps double-draw!)
@@ -1421,6 +1380,7 @@ export const PreviewStage: React.FC = () => {
             timeMs: tMs,
             tracks: st.tracks,
             clips: st.clips,
+            assets: st.assets,
             selectedClipId: st.selectedClipId,
             showSafeZones: st.showSafeZones,
             showGrid: st.showGrid,
@@ -1470,7 +1430,7 @@ export const PreviewStage: React.FC = () => {
       for (const bv of beforeVideoPoolRef.current.values()) bv.pause();
       for (const a of audioPoolRef.current.values()) a.pause();
     };
-  }, [masterMuted]);
+  }, []);
 
   const startMoveOverlay = (e: React.PointerEvent) => {
     if (!selectedClip || selectedClip.kind === 'audio') return;
@@ -1527,7 +1487,7 @@ export const PreviewStage: React.FC = () => {
           snapY = true;
         }
         snapCrossRef.current = { x: snapX, y: snapY };
-        updateClipTransform(selectedClip.id, { x: nx, y: ny });
+        updateSelectedTransform({ x: nx, y: ny });
       }
     };
 
@@ -1561,13 +1521,13 @@ export const PreviewStage: React.FC = () => {
       if (origBoxX !== undefined || origBoxY !== undefined) {
         const baseX = origBoxX ?? origScale;
         const baseY = origBoxY ?? origScale;
-        updateClipTransform(selectedClip.id, {
+        updateSelectedTransform({
           scale: nextScale,
           boxScaleX: Math.max(0.1, Math.min(2.5, Math.round(baseX * factor * 100) / 100)),
           boxScaleY: Math.max(0.1, Math.min(2.5, Math.round(baseY * factor * 100) / 100)),
         });
       } else {
-        updateClipTransform(selectedClip.id, { scale: nextScale });
+        updateSelectedTransform({ scale: nextScale });
       }
     };
     const onUp = () => {
@@ -1762,6 +1722,7 @@ export const PreviewStage: React.FC = () => {
           timeMs: targetMs,
           tracks: st.tracks,
           clips: st.clips,
+          assets: st.assets,
           selectedClipId: null,
           showSafeZones: false,
           showGrid: false,
@@ -1880,16 +1841,37 @@ export const PreviewStage: React.FC = () => {
     ? assets.find((a) => a.id === compareTargetClip.originalAssetId) ?? null
     : null;
   const compareHasAi = Boolean(compareTargetClip?.aiEnhancedTag && compareOrigAsset && compareEnhAsset);
+  const hasActiveAdjustment = clips.some(
+    (c) => !c.disabled && c.kind === 'adjustment' && (c.color.enabled || Boolean(c.videoFx))
+  );
   const compareHasColor = Boolean(
-    compareTargetClip?.color.enabled &&
-      (compareTargetClip.color.look !== 'none' ||
-        Math.abs(compareTargetClip.color.brightness) > 0.005 ||
-        Math.abs(compareTargetClip.color.contrast) > 0.005 ||
-        Math.abs(compareTargetClip.color.saturation) > 0.005 ||
-        Math.abs(compareTargetClip.color.temperature) > 0.01 ||
-        Math.abs(compareTargetClip.color.tint || 0) > 0.01 ||
-        (compareTargetClip.color.vignette || 0) > 0.01 ||
-        (compareTargetClip.color.gradientOverlay && compareTargetClip.color.gradientOverlay !== 'none'))
+    hasActiveAdjustment ||
+      (compareTargetClip?.color.enabled &&
+        (compareTargetClip.color.look !== 'none' ||
+          Boolean(compareTargetClip.color.lutPath) ||
+          Math.abs(compareTargetClip.color.brightness) > 0.005 ||
+          Math.abs(compareTargetClip.color.contrast) > 0.005 ||
+          Math.abs(compareTargetClip.color.saturation) > 0.005 ||
+          Math.abs(compareTargetClip.color.temperature) > 0.01 ||
+          Math.abs(compareTargetClip.color.tint || 0) > 0.01 ||
+          Math.abs(compareTargetClip.color.fadedFilm || 0) > 0.01 ||
+          Math.abs(compareTargetClip.color.liftR || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.liftG || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.liftB || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gammaR || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gammaG || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gammaB || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gainR || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gainG || 0) > 0.005 ||
+          Math.abs(compareTargetClip.color.gainB || 0) > 0.005 ||
+          (compareTargetClip.color.vignette || 0) > 0.01 ||
+          (compareTargetClip.color.gradientOverlay && compareTargetClip.color.gradientOverlay !== 'none'))) ||
+      Boolean(compareTargetClip?.mask && compareTargetClip.mask.shape !== 'none') ||
+      Boolean(compareTargetClip?.chromaKey?.enabled) ||
+      Boolean(
+        compareTargetClip?.videoFx &&
+          Object.values(compareTargetClip.videoFx).some((v) => (typeof v === 'number' ? v > 0.01 : Boolean(v)))
+      )
   );
   const beforeBadge = compareHasAi
     ? `Before · Original (${compareOrigAsset!.width}×${compareOrigAsset!.height})`

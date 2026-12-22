@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { BeatDetectRequest, BeatDetectResult } from '../shared/types';
 import { resolveFfmpegPath } from './mediaProbe';
 
-const execFileAsync = promisify(execFile);
 
 /**
  * Fast, 100% local Musical Beat / Onset Detector powered by bundled FFmpeg.
@@ -22,16 +20,17 @@ export async function detectAudioBeats(req: BeatDetectRequest): Promise<BeatDete
     const ffmpeg = resolveFfmpegPath();
     const sampleRate = 8000;
     const startSec = Math.max(0, req.startSec ?? 0);
-    const maxDurSec = Math.min(180, Math.max(0.5, req.durationSec ?? 120));
+    if (req.durationSec !== undefined && (!Number.isFinite(req.durationSec) || req.durationSec <= 0)) {
+      throw new Error('Invalid beat detection duration');
+    }
     const sensitivity = Math.max(0.15, Math.min(1, req.sensitivity ?? 0.55));
 
     const args: string[] = ['-hide_banner', '-loglevel', 'error'];
-    if (startSec > 0.01) args.push('-ss', startSec.toFixed(3));
+    if (startSec > 0) args.push('-ss', startSec.toFixed(3));
     args.push(
       '-i',
       resolved,
-      '-t',
-      maxDurSec.toFixed(3),
+      ...(req.durationSec === undefined ? [] : ['-t', req.durationSec.toFixed(6)]),
       '-vn',
       '-ac',
       '1',
@@ -42,44 +41,41 @@ export async function detectAudioBeats(req: BeatDetectRequest): Promise<BeatDete
       'pipe:1'
     );
 
-    const { stdout } = await execFileAsync(ffmpeg, args, {
-      encoding: 'buffer',
-      maxBuffer: 48 * 1024 * 1024,
-      timeout: 30_000,
+    // Retain one value per 10ms rather than buffering the whole PCM stream.
+    // Combine adjacent hops into a 20ms window without filtering samples twice.
+    const hop = 80;
+    const energy: number[] = [];
+    let lp = 0, sum = 0, previous = 0, samples = 0;
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let tail = Buffer.alloc(0), error = '';
+    await new Promise<void>((resolve, reject) => {
+      const idle = setTimeout(() => proc.kill(), 30_000);
+      proc.stderr.on('data', chunk => { error = (error + chunk).slice(-1024); });
+      proc.stdout.on('data', (chunk: Buffer) => {
+        idle.refresh();
+        const data = tail.length ? Buffer.concat([tail, chunk]) : chunk;
+        let i = 0;
+        for (; i + 4 <= data.length; i += 4) {
+          const value = data.readFloatLE(i);
+          lp += 0.16 * (value - lp);
+          sum += 0.7 * lp * lp + 0.3 * value * value;
+          if (++samples % hop === 0) {
+            if (samples > hop) energy.push(Math.sqrt((previous + sum) / (2 * hop)));
+            previous = sum;
+            sum = 0;
+          }
+        }
+        tail = Buffer.from(data.subarray(i));
+      });
+      proc.once('error', err => { clearTimeout(idle); reject(err); });
+      proc.once('close', code => {
+        clearTimeout(idle);
+        if (code === 0) resolve();
+        else reject(new Error(error.trim() || 'Beat detection stopped before audio finished decoding'));
+      });
     });
-
-    const buf = stdout as unknown as Buffer;
-    const sampleCount = Math.floor(buf.byteLength / 4);
-    if (sampleCount < sampleRate * 0.4) {
-      return { ok: false, bpm: 0, beatTimesMs: [], error: 'Audio stream too short or silent' };
-    }
-    const samples = new Float32Array(buf.buffer, buf.byteOffset, sampleCount);
-
-    // 1-pole low-pass (~220Hz) to emphasize kick/bass punch alongside full-band percussive energy
-    const lpAlpha = 0.16;
-    let lpState = 0;
-
-    const hop = 80; // 10ms hop at 8kHz
-    const win = 160; // 20ms window
-    const numFrames = Math.max(0, Math.floor((sampleCount - win) / hop));
-    if (numFrames < 10) {
-      return { ok: true, bpm: 0, beatTimesMs: [] };
-    }
-
-    const energy = new Float32Array(numFrames);
-    for (let f = 0; f < numFrames; f++) {
-      const base = f * hop;
-      let bassSum = 0;
-      let fullSum = 0;
-      for (let i = 0; i < win; i++) {
-        const s = samples[base + i];
-        lpState += lpAlpha * (s - lpState);
-        bassSum += lpState * lpState;
-        fullSum += s * s;
-      }
-      // Weight bass kick strongly (70%) + full-band snare/clap (30%)
-      energy[f] = Math.sqrt((bassSum * 0.7 + fullSum * 0.3) / win);
-    }
+    if (samples < sampleRate * 0.4) throw new Error('Audio stream too short');
+    const numFrames = energy.length;
 
     // Half-wave rectified onset flux (positive energy jumps only)
     const flux = new Float32Array(numFrames);
@@ -116,7 +112,7 @@ export async function detectAudioBeats(req: BeatDetectRequest): Promise<BeatDete
       const localMean = sum / (hi - lo + 1);
 
       if (v > localMean * threshMul && f - lastBeatFrame >= minGapFrames) {
-        beatTimesMs.push(Math.round(((f * hop) / sampleRate) * 1000));
+        beatTimesMs.push(Math.round((((f + 1) * hop) / sampleRate) * 1000));
         lastBeatFrame = f;
       }
     }

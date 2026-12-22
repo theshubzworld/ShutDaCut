@@ -3,6 +3,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { importMediaPathsBatched } from '../engine/batchImport';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   AudioWaveform,
   Bookmark,
   Camera,
@@ -17,8 +19,11 @@ import {
   Minus,
   MousePointer2,
   MoveHorizontal,
+  Pencil,
   Plus,
   Redo2,
+  Repeat,
+  RotateCcw,
   Scissors,
   Sliders,
   Sparkles,
@@ -34,7 +39,16 @@ import {
 import { detectAudioCrossfades } from '../../shared/audioMix';
 import { getAllKeyframeTimes } from '../../shared/keyframes';
 import { findAdjacentPrevClip, getTransitionMeta } from '../../shared/transitions';
-import type { MediaAsset, TimelineClip, Track, TrackType } from '../../shared/types';
+import type {
+  BlendModeId,
+  ClipVideoFx,
+  LocalEffectCategory,
+  MediaAsset,
+  TimelineClip,
+  Track,
+  TrackType,
+  TransitionTypeId,
+} from '../../shared/types';
 import {
   clearPendingFrameRequests,
   getCachedTimelineFrame,
@@ -153,6 +167,14 @@ function sliceWaveformPeaks(asset: MediaAsset | null, clip: TimelineClip, maxBar
 }
 
 function clipTheme(clip: TimelineClip): { bg: string; border: string; wave: string; label: string } {
+  if (clip.kind === 'backdrop') {
+    return {
+      bg: 'bg-[#162338]',
+      border: 'border-cyan-400/65',
+      wave: '',
+      label: 'text-cyan-200',
+    };
+  }
   if (clip.kind === 'adjustment') {
     return {
       bg: 'bg-[#261B3B]',
@@ -257,6 +279,16 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     deleteMarker,
     moveClip,
     moveClipsBatch,
+    finalizeClipDrop,
+    renameClip,
+    moveClipTrackByDelta,
+    fitClipToTimeline,
+    resetClipAttributes,
+    applyCubeLutToClip,
+    applyVideoFxToClip,
+    setClipTransition,
+    addAdjustmentLayer,
+    addEffectAssetToTimeline,
     trimClipLeft,
     trimClipRight,
     slipClipSource,
@@ -301,6 +333,9 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
   const [bladeHover, setBladeHover] = useState<{ clipId: string; ms: number } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [effectDropClipId, setEffectDropClipId] = useState<string | null>(null);
   const [syncingAudio, setSyncingAudio] = useState(false);
   const [dragTrackIdx, setDragTrackIdx] = useState<number | null>(null);
   const [dropTrackIdx, setDropTrackIdx] = useState<number | null>(null);
@@ -874,10 +909,10 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         }
       } else if (d.mode === 'trim-left') {
         const snapped = snapMsFresh(d.origStartMs + dxMs, ignoreSet);
-        trimClipLeft(d.clipId, snapped, false);
+        trimClipLeft(d.clipId, snapped, false, stAfter);
       } else if (d.mode === 'trim-right') {
         const snappedEnd = snapMsFresh(d.origStartMs + d.origDurMs + dxMs, ignoreSet);
-        trimClipRight(d.clipId, Math.max(35, snappedEnd - d.origStartMs), false);
+        trimClipRight(d.clipId, Math.max(35, snappedEnd - d.origStartMs), false, stAfter);
       } else if (d.mode === 'fade-in') {
         const nextFade = Math.max(0, Math.min(d.origDurMs * 0.5, Math.round(d.origFadeInMs + dxMs)));
         updateClip(d.clipId, { fadeInMs: nextFade }, false);
@@ -887,10 +922,10 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       } else if (d.mode === 'slip') {
         // Dragging right shifts source earlier (like pulling film reel under a fixed window)
         const nextSrcStart = d.origSourceStartMs - dxMs * d.origSpeed;
-        slipClipSource(d.clipId, nextSrcStart, false);
+        slipClipSource(d.clipId, nextSrcStart, false, stAfter);
       } else if (d.mode === 'slide') {
         const snapped = snapMsFresh(Math.max(0, d.origStartMs + dxMs), ignoreSet);
-        slideClipBetweenNeighbors(d.clipId, snapped, false);
+        slideClipBetweenNeighbors(d.clipId, snapped, false, stAfter);
       }
     };
 
@@ -933,6 +968,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       // Plain click (no drag) on an item inside a multi-selection narrows to that single clip
       if (d && d.wasAlreadyMultiSelected && !d.snapshotCommitted) {
         selectClip(d.clipId, 'replace');
+      } else if (d && d.mode === 'move' && d.snapshotCommitted) {
+        finalizeClipDrop(d.groupItems.map((g) => g.clipId));
       }
       dragRef.current = null;
       cancelAnimationFrame(dragRafId);
@@ -1045,25 +1082,149 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
     window.addEventListener('pointercancel', onUp);
   };
 
+  const handleClipEffectDrop = async (e: React.DragEvent, targetClip: TimelineClip) => {
+    const raw = e.dataTransfer.getData('application/x-shutdacut-effect');
+    if (!raw) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setEffectDropClipId(null);
+    try {
+      const payload = JSON.parse(raw) as
+        | { kind: 'lut'; lutPath: string; lutName: string }
+        | { kind: 'videoFx'; fxKey: keyof ClipVideoFx; fxVal: number; label: string }
+        | { kind: 'transition'; transitionType: TransitionTypeId; durationMs: number }
+        | { kind: 'packItem'; filePath: string; category: LocalEffectCategory; blendMode?: BlendModeId; name: string }
+        | { kind: 'adjustment' };
+      if (payload.kind === 'lut') {
+        if (targetClip.kind === 'video' || targetClip.kind === 'image' || targetClip.kind === 'adjustment') {
+          applyCubeLutToClip(targetClip.id, payload.lutPath, payload.lutName);
+        } else {
+          pushToast('Drop LUTs onto a video, image, or Adjustment Layer clip', 'info');
+        }
+        return;
+      }
+      if (payload.kind === 'videoFx') {
+        if (targetClip.kind === 'video' || targetClip.kind === 'image' || targetClip.kind === 'adjustment') {
+          applyVideoFxToClip(targetClip.id, { [payload.fxKey]: payload.fxVal });
+        } else {
+          pushToast('Drop Video FX onto a video, image, or Adjustment Layer clip', 'info');
+        }
+        return;
+      }
+      if (payload.kind === 'transition') {
+        setClipTransition(targetClip.id, payload.transitionType, payload.durationMs);
+        return;
+      }
+      if (payload.kind === 'packItem' && payload.category === 'lut') {
+        if (targetClip.kind === 'video' || targetClip.kind === 'image' || targetClip.kind === 'adjustment') {
+          applyCubeLutToClip(targetClip.id, payload.filePath, payload.name);
+        }
+        return;
+      }
+    } catch {
+      // ignore malformed drag payload
+    }
+  };
+
   const handleTrackDrop = async (e: React.DragEvent, track: Track) => {
     e.preventDefault();
+    setEffectDropClipId(null);
     const st = useEditorStore.getState();
+    const dropCursorMs = snapMsFresh(clientXToMs(e.clientX), new Set());
+    setSnapGuideMs(null);
+
+    const effectRaw = e.dataTransfer.getData('application/x-shutdacut-effect');
+    if (effectRaw) {
+      try {
+        const payload = JSON.parse(effectRaw) as
+          | { kind: 'adjustment' }
+          | { kind: 'musicTheme'; themeId: import('../../shared/types').MusicBackdropThemeId; styleLyrics?: boolean }
+          | { kind: 'lut'; lutPath: string; lutName: string }
+          | { kind: 'videoFx'; fxKey: keyof ClipVideoFx; fxVal: number; label: string }
+          | { kind: 'transition'; transitionType: TransitionTypeId; durationMs: number }
+          | { kind: 'packItem'; filePath: string; category: LocalEffectCategory; blendMode?: BlendModeId; name: string };
+        if (payload.kind === 'adjustment') {
+          const targetTrackId = track.type === 'video' && !track.locked ? track.id : undefined;
+          addAdjustmentLayer(dropCursorMs, 5000, targetTrackId);
+          return;
+        }
+        if (payload.kind === 'musicTheme') {
+          useEditorStore.getState().applyMusicTheme(payload.themeId, {
+            atMs: dropCursorMs,
+            styleLyrics: payload.styleLyrics !== false,
+            forceNew: true,
+          });
+          return;
+        }
+        if (payload.kind === 'packItem') {
+          if (payload.category === 'lut') {
+            pushToast('Drop 3D LUTs directly onto a clip or Adjustment Layer', 'info');
+            return;
+          }
+          if (!window.shutdacut) return;
+          const probed = await window.shutdacut.probeMediaFile(payload.filePath);
+          const isShortAnim = probed.kind === 'video' && (probed.durationMs || 0) <= 6500;
+          if (payload.category === 'overlay') {
+            addEffectAssetToTimeline(probed, {
+              trackId: track.type === 'video' && !track.locked ? track.id : 'track-v2',
+              blendMode: payload.blendMode || 'screen',
+              scale: 1,
+              fit: 'cover',
+              atMs: dropCursorMs,
+              loop: isShortAnim,
+            });
+          } else if (payload.category === 'sticker') {
+            addEffectAssetToTimeline(probed, {
+              trackId: track.type === 'video' && !track.locked ? track.id : 'track-v2',
+              blendMode: 'normal',
+              scale: 0.55,
+              fit: 'contain',
+              atMs: dropCursorMs,
+              loop: isShortAnim,
+            });
+          } else {
+            addEffectAssetToTimeline(probed, {
+              trackId: track.type === 'audio' && !track.locked ? track.id : 'track-a2',
+              atMs: dropCursorMs,
+            });
+          }
+          return;
+        }
+        if (payload.kind === 'lut' || payload.kind === 'videoFx' || payload.kind === 'transition') {
+          const hit = st.clips.find(
+            (c) =>
+              c.trackId === track.id &&
+              dropCursorMs >= c.timelineStartMs &&
+              dropCursorMs <= c.timelineStartMs + c.durationMs
+          );
+          if (hit) {
+            if (payload.kind === 'lut') applyCubeLutToClip(hit.id, payload.lutPath, payload.lutName);
+            else if (payload.kind === 'videoFx') applyVideoFxToClip(hit.id, { [payload.fxKey]: payload.fxVal });
+            else setClipTransition(hit.id, payload.transitionType, payload.durationMs);
+          } else {
+            pushToast('Drop LUTs, Video FX, or Transitions directly onto a clip', 'info');
+          }
+          return;
+        }
+      } catch {
+        // ignore
+      }
+      return;
+    }
 
     const resolveCompatibleTrackId = (kind: MediaAsset['kind']): string => {
-      if (kind === 'audio' && track.type === 'audio') return track.id;
-      if ((kind === 'video' || kind === 'image') && track.type === 'video') return track.id;
-      if (kind === 'audio') return st.tracks.find((t) => t.type === 'audio')?.id || 'track-a2';
-      return st.tracks.find((t) => t.type === 'video')?.id || 'track-v1';
+      if (kind === 'audio' && track.type === 'audio' && !track.locked) return track.id;
+      if ((kind === 'video' || kind === 'image') && track.type === 'video' && !track.locked) return track.id;
+      if (kind === 'audio') return st.tracks.find((t) => t.type === 'audio' && !t.locked)?.id || 'track-a2';
+      return st.tracks.find((t) => t.type === 'video' && !t.locked)?.id || 'track-v1';
     };
 
-    // Any clip dragged & dropped onto an empty track starts cleanly at 0:00 (beginning);
-    // if the track already has clips, append cleanly after the last clip if 0:00 is occupied!
-    const resolveDropStartMs = (targetTrackId: string): number => {
+    // Place at exact cursor drop position (or 0:00 if dropped near start on an empty lane)
+    const resolveDropStartMs = (targetTrackId: string, offsetCursorMs?: number): number => {
+      if (offsetCursorMs !== undefined) return Math.max(0, Math.round(offsetCursorMs));
       const existing = useEditorStore.getState().clips.filter((c) => c.trackId === targetTrackId);
-      if (existing.length === 0) return 0;
-      const occupiedAtZero = existing.some((c) => c.timelineStartMs < 150);
-      if (!occupiedAtZero) return 0;
-      return existing.reduce((acc, c) => Math.max(acc, c.timelineStartMs + c.durationMs), 0);
+      if (existing.length === 0 && dropCursorMs < 250) return 0;
+      return Math.max(0, Math.round(dropCursorMs));
     };
 
     const assetId = e.dataTransfer.getData('application/x-shutdacut-asset');
@@ -1071,7 +1232,13 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
       const asset = st.assets.find((a) => a.id === assetId);
       if (!asset) return;
       const targetTrackId = resolveCompatibleTrackId(asset.kind);
+      const beforeIds = new Set(useEditorStore.getState().clips.map((c) => c.id));
       addAssetToTimeline(assetId, targetTrackId, resolveDropStartMs(targetTrackId));
+      const addedIds = useEditorStore
+        .getState()
+        .clips.filter((c) => !beforeIds.has(c.id))
+        .map((c) => c.id);
+      if (addedIds.length > 0) finalizeClipDrop(addedIds);
       return;
     }
     if (e.dataTransfer.files.length > 0 && window.shutdacut) {
@@ -1082,12 +1249,19 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
         if (paths.length > 12) {
           useEditorStore.getState().pushToast(`Importing ${paths.length} dropped files safely in batches…`, 'info');
         }
+        let batchCursorMs = dropCursorMs;
         const res = await importMediaPathsBatched(paths, {
           concurrency: 3,
           onBatchImported: (batch) => {
             batch.forEach((a) => {
               const targetTrackId = resolveCompatibleTrackId(a.kind);
-              addAssetToTimeline(a.id, targetTrackId, resolveDropStartMs(targetTrackId));
+              const beforeIds = new Set(useEditorStore.getState().clips.map((c) => c.id));
+              addAssetToTimeline(a.id, targetTrackId, resolveDropStartMs(targetTrackId, batchCursorMs));
+              const added = useEditorStore.getState().clips.filter((c) => !beforeIds.has(c.id));
+              if (added.length > 0) {
+                finalizeClipDrop(added.map((c) => c.id));
+                batchCursorMs += added[0].durationMs;
+              }
             });
           },
         });
@@ -1283,7 +1457,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                       }
                     }}
                     className="h-6 px-2 rounded bg-carbon-800 hover:bg-carbon-750 border border-signal-500/50 text-[10px] font-semibold text-signal-400 hover:text-signal-300 flex items-center gap-1 disabled:opacity-50"
-                    title="Auto-align selected clips peak-for-peak using their shared audio/music waveform"
+                    title="Align by shared audio. The first selected audio clip is the reference, followed by V1 if only videos are selected."
                   >
                     <AudioWaveform className="w-3 h-3" />
                     <span>{syncingAudio ? 'Syncing…' : 'Sync Audio'}</span>
@@ -1488,7 +1662,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
 
                 {/* Named Chapter Markers & Compact Emerald Auto-Beat Diamonds */}
                 {markers.map((mk) => {
-                  const isBeat = mk.color === '#22C55E';
+                  const isBeat = Boolean(mk.beatSourceId || mk.id.startsWith('beat-'));
                   if (isBeat) {
                     return (
                       <button
@@ -1850,12 +2024,32 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                             onPointerDown={(e) => {
                               if (e.button === 0) startClipInteraction(e, clip, trackIdx, 'move');
                             }}
+                            onDragOver={(e) => {
+                              if (
+                                Array.from(e.dataTransfer?.types || []).includes('application/x-shutdacut-effect') &&
+                                (clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'adjustment')
+                              ) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.dataTransfer.dropEffect = 'copy';
+                                if (effectDropClipId !== clip.id) setEffectDropClipId(clip.id);
+                              }
+                            }}
+                            onDragLeave={() => {
+                              if (effectDropClipId === clip.id) setEffectDropClipId(null);
+                            }}
+                            onDrop={(e) => {
+                              if (Array.from(e.dataTransfer?.types || []).includes('application/x-shutdacut-effect')) {
+                                void handleClipEffectDrop(e, clip);
+                              }
+                            }}
                             onContextMenu={(e) => {
                               e.preventDefault();
                               e.stopPropagation();
                               if (!selectedSet.has(clip.id)) selectClip(clip.id, 'replace');
-                              const menuW = 228;
-                              const menuH = 460;
+                              setRenamingId(null);
+                              const menuW = 240;
+                              const menuH = 520;
                               const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
                               const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
                               setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), clipId: clip.id });
@@ -1873,11 +2067,13 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                             } ${
                               activeTool === 'blade' ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
                             } ${
-                              isSelected
-                                ? isPrimary
-                                  ? 'border-2 shadow-md z-10'
-                                  : 'border-[1.5px] z-10'
-                                : `border ${theme.border}`
+                              effectDropClipId === clip.id
+                                ? 'ring-2 ring-signal-400 brightness-115 z-30'
+                                : isSelected
+                                  ? isPrimary
+                                    ? 'border-2 shadow-md z-20'
+                                    : 'border-[1.5px] z-20'
+                                  : `border ${theme.border}`
                             }`}
                             style={{
                               left: leftPx,
@@ -2101,6 +2297,36 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                                       KEY
                                     </span>
                                   )}
+                                  {clip.loop && (
+                                    <span className="px-1 rounded-sm bg-cyan-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      LOOP
+                                    </span>
+                                  )}
+                                  {clip.kind === 'backdrop' && (
+                                    <span className="px-1 rounded-sm bg-cyan-400/90 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      {clip.backdrop?.audioReactive ? 'PULSE' : 'THEME'}
+                                    </span>
+                                  )}
+                                  {clip.kind === 'adjustment' && clip.color.enabled && (clip.color.lutPath || clip.color.look !== 'none') && (
+                                    <span className="px-1 rounded-sm bg-amber-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      {clip.color.lutPath ? 'LUT' : 'LOOK'}
+                                    </span>
+                                  )}
+                                  {clip.kind === 'adjustment' && clip.videoFx && Object.values(clip.videoFx).some((v) => (typeof v === 'number' ? v > 0.01 : Boolean(v))) && (
+                                    <span className="px-1 rounded-sm bg-fuchsia-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] shrink-0">
+                                      FX
+                                    </span>
+                                  )}
+                                  {clip.kind === 'adjustment' && clip.transform.blendMode && clip.transform.blendMode !== 'normal' && (
+                                    <span className="px-1 rounded-sm bg-sky-400/85 text-[8px] font-mono font-bold text-[#0C0D0F] uppercase shrink-0">
+                                      {clip.transform.blendMode}
+                                    </span>
+                                  )}
+                                  {clip.kind === 'adjustment' && clip.transform.opacity < 0.99 && (
+                                    <span className="px-1 rounded-sm bg-white/20 text-[8px] font-mono text-white shrink-0">
+                                      {Math.round(clip.transform.opacity * 100)}%
+                                    </span>
+                                  )}
                                   <span className="truncate">
                                     {clip.kind === 'text'
                                       ? clip.textStyle?.titleTemplate
@@ -2128,8 +2354,8 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                               />
                             )}
 
-                            {/* Interactive Top-Corner Fade Handles (on Video & Audio) */}
-                            {activeTool === 'select' && clip.kind !== 'text' && widthPx > 44 && (
+                            {/* Interactive Top-Corner Fade Handles (on Video, Image, Adjustment, Audio & Text) */}
+                            {activeTool === 'select' && widthPx > 44 && (
                               <>
                                 <div
                                   onPointerDown={(e) => startClipInteraction(e, clip, trackIdx, 'fade-in')}
@@ -2552,40 +2778,202 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
               <span className="text-[9px] font-mono text-[#636976]">C</span>
             </button>
 
-            <button
-              onClick={() => {
-                setContextMenu(null);
-                rippleTrimStartToPlayhead();
-              }}
-              className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
-            >
-              <span className="pl-5">Ripple Trim Start to Playhead</span>
-              <span className="text-[9px] font-mono text-[#636976]">Q</span>
-            </button>
+            {(() => {
+              const ph = getPlayheadMs();
+              const phInside = ph > ctxClip.timelineStartMs + 35 && ph < ctxClip.timelineStartMs + ctxClip.durationMs - 35;
+              return (
+                <>
+                  <button
+                    disabled={!phInside}
+                    onClick={() => {
+                      setContextMenu(null);
+                      rippleTrimStartToPlayhead();
+                    }}
+                    className="w-full px-2.5 py-1.5 hover:bg-carbon-750 disabled:opacity-35 flex items-center justify-between gap-2 text-left"
+                    title={phInside ? 'Trim start to playhead and ripple shift left (Q)' : 'Move playhead inside this clip first'}
+                  >
+                    <span className="pl-5">Ripple Trim Start to Playhead</span>
+                    <span className="text-[9px] font-mono text-[#636976]">Q</span>
+                  </button>
 
-            <button
-              onClick={() => {
-                setContextMenu(null);
-                rippleTrimEndToPlayhead();
-              }}
-              className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
-            >
-              <span className="pl-5">Ripple Trim End to Playhead</span>
-              <span className="text-[9px] font-mono text-[#636976]">W</span>
-            </button>
+                  <button
+                    disabled={!phInside}
+                    onClick={() => {
+                      setContextMenu(null);
+                      rippleTrimEndToPlayhead();
+                    }}
+                    className="w-full px-2.5 py-1.5 hover:bg-carbon-750 disabled:opacity-35 flex items-center justify-between gap-2 text-left"
+                    title={phInside ? 'Trim end to playhead and ripple shift following clips (W)' : 'Move playhead inside this clip first'}
+                  >
+                    <span className="pl-5">Ripple Trim End to Playhead</span>
+                    <span className="text-[9px] font-mono text-[#636976]">W</span>
+                  </button>
+                </>
+              );
+            })()}
 
-            {(ctxClip.kind === 'audio' || (ctxClip.kind === 'video' && ctxAsset?.hasAudio)) && (
+            <div className="my-1 border-t border-[var(--hairline)]" />
+
+            {renamingId === ctxClip.id ? (
+              <div className="px-2 py-1 flex items-center gap-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') {
+                      renameClip(ctxClip.id, renameDraft);
+                      setRenamingId(null);
+                      setContextMenu(null);
+                    } else if (e.key === 'Escape') {
+                      setRenamingId(null);
+                    }
+                  }}
+                  className="flex-1 min-w-0 h-6 px-1.5 rounded bg-carbon-950 border border-signal-500/70 text-[10.5px] text-[#F1F3F5] outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    renameClip(ctxClip.id, renameDraft);
+                    setRenamingId(null);
+                    setContextMenu(null);
+                  }}
+                  className="h-6 px-2 rounded bg-signal-500 text-[#0C0D0F] text-[10px] font-bold shrink-0"
+                >
+                  Save
+                </button>
+              </div>
+            ) : (
               <button
                 onClick={() => {
-                  setContextMenu(null);
-                  void detectBeatsOnClip(ctxClip.id);
+                  setRenameDraft(ctxClip.name);
+                  setRenamingId(ctxClip.id);
                 }}
                 className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
               >
-                <span className="flex items-center gap-2 font-medium text-emerald-400">
-                  <AudioWaveform className="w-3.5 h-3.5" /> Detect Beats (Auto Markers)
+                <span className="flex items-center gap-2">
+                  <Pencil className="w-3.5 h-3.5 text-[#9AA0AC]" /> Rename Clip…
                 </span>
               </button>
+            )}
+
+            <div className="grid grid-cols-2 gap-1 px-2 py-1">
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  moveClipTrackByDelta(ctxClip.id, -1);
+                }}
+                className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] flex items-center justify-center gap-1"
+                title="Move clip one track up (higher visual layer)"
+              >
+                <ArrowUp className="w-3 h-3 text-signal-400" /> Track Up
+              </button>
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  moveClipTrackByDelta(ctxClip.id, 1);
+                }}
+                className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline)] text-[10px] flex items-center justify-center gap-1"
+                title="Move clip one track down"
+              >
+                <ArrowDown className="w-3 h-3 text-[#9AA0AC]" /> Track Down
+              </button>
+            </div>
+
+            {(ctxClip.kind === 'video' || ctxClip.kind === 'audio') && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  updateClip(ctxClip.id, { loop: !ctxClip.loop }, true);
+                  pushToast(
+                    !ctxClip.loop
+                      ? `Enabled seamless Loop on "${ctxClip.name}" — drag right edge to extend`
+                      : `Disabled Loop on "${ctxClip.name}"`,
+                    'info'
+                  );
+                }}
+                className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <Repeat className={`w-3.5 h-3.5 ${ctxClip.loop ? 'text-cyan-400' : 'text-[#9AA0AC]'}`} />
+                  {ctxClip.loop ? 'Disable Seamless Loop' : 'Enable Seamless Loop'}
+                </span>
+                {ctxClip.loop && <span className="text-[9px] font-mono text-cyan-400">ON</span>}
+              </button>
+            )}
+
+            {(ctxClip.kind === 'adjustment' || ctxClip.kind === 'image' || ctxClip.kind === 'video' || ctxClip.kind === 'backdrop') && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  fitClipToTimeline(ctxClip.id);
+                }}
+                className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+              >
+                <span className="flex items-center gap-2">
+                  <Maximize2 className="w-3.5 h-3.5 text-[#9AA0AC]" /> Fit Duration to Timeline
+                </span>
+              </button>
+            )}
+
+            {(ctxClip.kind === 'video' || ctxClip.kind === 'image' || ctxClip.kind === 'adjustment') && (
+              <div className="grid grid-cols-2 gap-1 px-2 py-1">
+                <button
+                  onClick={() => {
+                    setContextMenu(null);
+                    resetClipAttributes(ctxClip.id, 'transform');
+                  }}
+                  className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] flex items-center justify-center gap-1"
+                  title="Reset scale, position, rotation, opacity, mask & fades"
+                >
+                  <RotateCcw className="w-2.5 h-2.5 text-[#9AA0AC]" /> Reset Motion
+                </button>
+                <button
+                  onClick={() => {
+                    setContextMenu(null);
+                    resetClipAttributes(ctxClip.id, 'color');
+                  }}
+                  className="h-6 px-1.5 rounded bg-carbon-900 hover:bg-carbon-750 border border-[var(--hairline)] text-[9.5px] flex items-center justify-center gap-1"
+                  title="Reset color grade, LUT & Video FX"
+                >
+                  <RotateCcw className="w-2.5 h-2.5 text-[#9AA0AC]" /> Reset Color/FX
+                </button>
+              </div>
+            )}
+
+            {(ctxClip.kind === 'audio' || (ctxClip.kind === 'video' && ctxAsset?.hasAudio)) && (
+              <>
+                <button
+                  onClick={() => {
+                    setContextMenu(null);
+                    useEditorStore.getState().setWorkspaceMode('script');
+                    window.dispatchEvent(
+                      new CustomEvent('shutdacut:open-lyrics', {
+                        detail: { mode: ctxClip.kind === 'audio' ? 'lyrics' : 'speech' },
+                      })
+                    );
+                  }}
+                  className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-2 font-medium text-signal-400">
+                    <Sparkles className="w-3.5 h-3.5" />{' '}
+                    {ctxClip.kind === 'audio' ? 'Generate Song Lyrics…' : 'Generate Subtitles…'}
+                  </span>
+                </button>
+                <button
+                  onClick={() => {
+                    setContextMenu(null);
+                    void detectBeatsOnClip(ctxClip.id);
+                  }}
+                  className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-2 font-medium text-emerald-400">
+                    <AudioWaveform className="w-3.5 h-3.5" /> Detect Beats (Auto Markers)
+                  </span>
+                </button>
+              </>
             )}
 
             {ctxClip.kind === 'video' && ctxAsset && (
@@ -2741,7 +3129,7 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             <button
               onClick={() => {
                 setContextMenu(null);
-                deleteSelectedClips();
+                deleteSelectedClips(false);
               }}
               className="w-full px-2.5 py-1.5 hover:bg-rose-500/20 text-rose-400 flex items-center justify-between gap-2 text-left"
             >
@@ -2749,6 +3137,17 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                 <Trash2 className="w-3.5 h-3.5" /> Delete{selectedClipIds.length > 1 ? ` (${selectedClipIds.length})` : ''}
               </span>
               <span className="text-[9px] font-mono opacity-70">Del</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                deleteSelectedClips(true);
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-rose-500/20 text-rose-300 flex items-center justify-between gap-2 text-left"
+            >
+              <span className="pl-5">Ripple Delete (Close Gap)</span>
+              <span className="text-[9px] font-mono opacity-70">Shift+Del</span>
             </button>
           </div>
         );

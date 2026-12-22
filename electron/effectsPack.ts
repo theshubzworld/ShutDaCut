@@ -334,8 +334,9 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
 
       if (ext === '.cube') {
         category = 'lut';
-      } else if (ext === '.webm') {
+      } else if (ext === '.webm' || ext === '.gif') {
         category = 'sticker';
+        if (ext === '.gif') subLabel = 'GIF';
       } else if (ext === '.mp3' || ext === '.wav' || ext === '.m4a' || ext === '.ogg') {
         category = 'audio';
         const dirLower = path.basename(dir).toLowerCase();
@@ -345,23 +346,25 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
         category = 'overlay';
         blendMode = detectBlendModeFromDir(dir, base);
         subLabel = blendMode;
-      } else if (ext === '.png') {
-        // Standalone transparent PNG overlays/frames/stickers (skip sibling thumbnails & preview snapshots!)
+      } else if (ext === '.png' || ext === '.webp') {
+        // Standalone transparent PNG/WEBP overlays/frames/stickers (skip sibling thumbnails & preview snapshots!)
         const lowerBase = base.toLowerCase();
         const isSiblingThumb =
           fileNames.has(`${lowerBase}.cube`) ||
           fileNames.has(`${lowerBase}.mp4`) ||
           fileNames.has(`${lowerBase}.mov`) ||
           fileNames.has(`${lowerBase}.webm`) ||
+          fileNames.has(`${lowerBase}.gif`) ||
           /^(?:snap|thumb|preview)/i.test(lowerBase);
         if (isSiblingThumb) continue;
         const relLower = path.relative(rootResolved, dir).toLowerCase();
         if (relLower.includes('sticker')) {
           category = 'sticker';
+          if (ext === '.webp') subLabel = 'WEBP';
         } else {
           category = 'overlay';
           blendMode = detectBlendModeFromDir(dir, base);
-          subLabel = blendMode === 'normal' ? 'PNG' : blendMode;
+          subLabel = blendMode === 'normal' ? ext.slice(1).toUpperCase() : blendMode;
         }
       }
 
@@ -391,7 +394,7 @@ export function scanLocalEffectsFolder(folderPath: string): LocalEffectsScanResu
       const thumbnailUrl =
         category === 'audio'
           ? null
-          : ext === '.png'
+          : ext === '.png' || ext === '.webp' || ext === '.gif'
             ? toMediaUrl(full)
             : findThumbnailForAsset(dir, base, rootResolved);
       const group = deriveGroupFromPath(dir, rootResolved, category);

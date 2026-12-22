@@ -22,7 +22,8 @@ function FileRow({row,play,unlink,report}:{row:ProjectFile;play:()=>void;unlink:
   const [info,setInfo] = useState<ExportInfo>();
   const [copied,setCopied] = useState(false);
   const video = /\.(mp4|mov|webm|m4v|mkv|avi)$/i.test(row.filePath);
-  const preview = row.group==='exports' && !row.missing;
+  const audioOnly = /\.(mp3|wav|flac|opus|m4a|aac|ogg)$/i.test(row.filePath);
+  const preview = row.group==='exports' && !row.missing && video;
   useEffect(()=>{
     let alive = true;
     if (preview) window.shutdacut?.exportInfo(row.filePath).then(data=>{if(alive)setInfo(data);}).catch(()=>{if(alive)setInfo({});});
@@ -40,12 +41,17 @@ function FileRow({row,play,unlink,report}:{row:ProjectFile;play:()=>void;unlink:
       {info?.thumbnail && <img className="w-full h-full object-contain" src={info.thumbnail} alt="" />}
       <span className="absolute p-2 rounded-full bg-black/70 text-white group-hover:bg-signal-500"><Play size={14} fill="currentColor"/></span>
     </button>}
+    {!preview && audioOnly && row.group === 'exports' && !row.missing && <button type="button" aria-label={'Play '+basename(row.filePath)} title="Play audio" onClick={play}
+      className="group relative shrink-0 w-10 h-10 rounded-md bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 hover:bg-emerald-500 hover:text-[#0C0D0F]">
+      <Play size={14} fill="currentColor"/>
+    </button>}
     <div className="min-w-0 flex-1">
       <p className="truncate text-ink text-[13px] font-semibold" title={row.filePath}>{basename(row.filePath)}</p>
       <div className="flex items-center flex-wrap gap-x-2 text-[11px] text-ink-2 mt-1 tabular-nums">
         {row.missing ? <span className="text-amber-400">File unavailable</span> : <>
           {preview && <span className="text-signal-500 font-mono">{!info ? 'Reading video…' : info.width ?
             [info.width+'×'+info.height,info.fps ? Number(info.fps.toFixed(3))+' fps' : ''].filter(Boolean).join(' · ') : 'Details unavailable'}</span>}
+          {!preview && audioOnly && row.group === 'exports' && <span className="text-emerald-400 font-mono uppercase">{row.filePath.split('.').pop()} Audio</span>}
           <span>{sizeLabel(row.size)}</span>
         </>}
         {!!row.updatedAt && <time>{new Date(row.updatedAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})}</time>}

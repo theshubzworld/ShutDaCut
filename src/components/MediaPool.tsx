@@ -171,6 +171,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
     return () => {
       window.removeEventListener('shutdacut:open-titles-tab', onOpenTitles);
       window.removeEventListener('shutdacut:open-assets-tab', onOpenAssets);
+      importAbortRef.current?.abort();
     };
   }, []);
   const [filter, setFilter] = useState<'all' | MediaKind>('all');
@@ -211,6 +212,7 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
     importAbortRef.current?.abort();
     const ac = new AbortController();
     importAbortRef.current = ac;
+    const startProjectId = useEditorStore.getState().projectId;
     setImporting(true);
     let addedFirstToTimeline = false;
     try {
@@ -219,7 +221,12 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
         signal: ac.signal,
         onProgress: setImportProgress,
         onBatchImported: (batch) => {
-          if (!addedFirstToTimeline && useEditorStore.getState().clips.length === 0 && batch[0]) {
+          const cur = useEditorStore.getState();
+          if (cur.projectId !== startProjectId) {
+            ac.abort();
+            return;
+          }
+          if (!addedFirstToTimeline && cur.clips.length === 0 && batch[0]) {
             addedFirstToTimeline = true;
             addAssetToTimeline(batch[0].id);
           }
@@ -633,28 +640,35 @@ export const MediaPool: React.FC<{ width: number }> = ({ width }) => {
                         e.stopPropagation();
                         handleRelinkSingle(asset);
                       }}
-                      className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-rose-600/95 hover:bg-rose-500 text-[8px] font-mono font-bold text-white uppercase flex items-center gap-0.5 shadow"
+                      className="absolute top-1 left-1 z-20 px-1.5 py-0.5 rounded bg-rose-600/95 hover:bg-rose-500 text-[8px] font-mono font-bold text-white uppercase flex items-center gap-0.5 shadow"
                       title="File moved or missing — click to relink"
                     >
                       <Link2 className="w-2.5 h-2.5" /> Offline
                     </button>
                   ) : asset.isProxied ? (
-                    <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/80 text-[8px] font-mono text-signal-400 uppercase">
+                    <span className="absolute top-1 left-1 z-20 px-1 py-0.5 rounded bg-black/80 text-[8px] font-mono text-signal-400 uppercase pointer-events-none">
                       {autoProxy4k ? 'Proxy' : 'Orig'}
                     </span>
                   ) : null}
 
-                  <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-white tabular-nums">
+                  <span className="absolute bottom-1 right-1 z-20 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-white tabular-nums pointer-events-none">
                     {formatDur(asset.durationMs)}
                   </span>
 
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1.5">
+                  <div className="absolute inset-0 z-10 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-1.5">
                     <button
-                      onClick={() => addAssetToTimeline(asset.id)}
+                      onClick={() => {
+                        if (missingPaths.has(asset.filePath)) {
+                          handleRelinkSingle(asset);
+                        } else {
+                          addAssetToTimeline(asset.id);
+                        }
+                      }}
                       className="h-6 px-2 rounded bg-signal-500 hover:bg-signal-400 text-[#0C0D0F] text-[10px] font-bold flex items-center gap-0.5"
-                      title="Append to timeline"
+                      title={missingPaths.has(asset.filePath) ? 'Relink missing file first' : 'Append to timeline'}
                     >
-                      <Plus className="w-3 h-3" /> Add
+                      {missingPaths.has(asset.filePath) ? <Link2 className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                      {missingPaths.has(asset.filePath) ? 'Relink' : 'Add'}
                     </button>
                     <button
                       onClick={() => removeAsset(asset.id)}

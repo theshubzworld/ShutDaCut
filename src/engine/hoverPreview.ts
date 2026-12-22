@@ -3,6 +3,7 @@ import type {
   ClipAnimation,
   ClipVideoFx,
   ColorLookId,
+  MusicBackdropThemeId,
   TitleTemplateId,
   TransitionTypeId,
 } from '../../shared/types';
@@ -62,6 +63,13 @@ export type HoverPreviewPayload =
       label: string;
       templateId: TitleTemplateId;
       startedAt: number;
+    }
+  | {
+      kind: 'musicTheme';
+      label: string;
+      themeId: MusicBackdropThemeId;
+      styleLyrics?: boolean;
+      startedAt: number;
     };
 
 type HoverPreviewInput =
@@ -72,7 +80,8 @@ type HoverPreviewInput =
   | Omit<Extract<HoverPreviewPayload, { kind: 'transition' }>, 'startedAt'>
   | Omit<Extract<HoverPreviewPayload, { kind: 'animation' }>, 'startedAt'>
   | Omit<Extract<HoverPreviewPayload, { kind: 'videoFx' }>, 'startedAt'>
-  | Omit<Extract<HoverPreviewPayload, { kind: 'title' }>, 'startedAt'>;
+  | Omit<Extract<HoverPreviewPayload, { kind: 'title' }>, 'startedAt'>
+  | Omit<Extract<HoverPreviewPayload, { kind: 'musicTheme' }>, 'startedAt'>;
 
 type Listener = (preview: HoverPreviewPayload | null) => void;
 

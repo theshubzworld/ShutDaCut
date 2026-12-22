@@ -20,10 +20,12 @@ const bundle = await build({
       export * from './shared/speedCurves';
       export * from './shared/titles';
       export * from './src/engine/titleRenderer';
+      export { drawTextClip } from './src/engine/compositor';
       export * from './src/engine/exportPresets';
       export * from './src/engine/playbackMeter';
       export * from './electron/dialogue';
       export * from './src/engine/mcpHandler';
+      export * from './src/engine/transcription';
       export * from './electron/workspace';
       export * from './electron/projectFiles';
       export * from './electron/projectCatalog';
@@ -35,6 +37,15 @@ const bundle = await build({
       export * from './electron/renderTiming';
       export * from './shared/exportAi';
       export * from './electron/mediaProbe';
+      export * from './electron/audioSyncWorker';
+      export * from './electron/beatDetect';
+      export * from './electron/lyricReview';
+      export * from './electron/lyricAlign';
+      export * from './src/engine/subtitleImport';
+      export * from './src/engine/previewTiming';
+      export * from './src/engine/syncPlacement';
+      export * from './shared/audioMix';
+      export * from './shared/musicThemes';
       export * from './electron/groqWhisper';`,
     resolveDir: process.cwd(),
   },
@@ -50,7 +61,7 @@ const bundle = await build({
     b.onLoad({ filter: /groqWhisper\.ts$/ }, input => ({
       loader: 'ts',
       contents: fs.readFileSync(input.path, 'utf8').replace(
-        'await transcribeLocalWhisperFallback(mp3Path, req, t0)',
+        'await transcribeLocalWhisperFallback(audioPath, req, t0)',
         '{ok:true, words:[], fullText:"local fixture"}'),
     }));
   } }],
@@ -75,6 +86,59 @@ function begin() {
 function speak(id, word) {
   get().setTranscriptWordsFromGroq(id, [{word, startMs: 100, endMs: 600}]);
 }
+test('Audio sync finds a late short overlap in either direction and rejects silence and repeated material', () => {
+  let seed = 47;
+  const rand = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32;
+  function audio(seconds) {
+    const pcm = new Int16Array(seconds * 4000);
+    let gain;
+    for (let i = 0; i < pcm.length; i++) {
+      if (i % 120 === 0) gain = 20000 * rand();
+      pcm[i] = gain * (rand() - 0.5);
+    }
+    return pcm;
+  }
+  const a = audio(120), b = audio(96);
+  assert.equal(api.matchAudio(a, b).ok, false);
+  const offset = 109078 * 4 + 1;
+  b.set(a.subarray(offset));
+  assert.equal(api.matchAudio(a, b).offsetMs, 109078);
+  assert.equal(api.matchAudio(b, a).offsetMs, -109078);
+  assert.equal(api.matchAudio(a, b, 2).offsetMs, 54539);
+  assert.equal(api.matchAudio(a, new Int16Array(40000)).ok, false);
+  const sparse = new Int16Array(60 * 4000);
+  sparse.set(audio(3), 8 * 4000);
+  sparse.set(audio(3), 39 * 4000);
+  assert.equal(api.matchAudio(sparse, sparse.slice(3 * 4000)).offsetMs, 3000);
+  const short = audio(45);
+  short.set(a.subarray(117 * 4000));
+  assert.equal(api.matchAudio(a, short).offsetMs, 117000);
+  const loop = audio(6), repeated = new Int16Array(loop.length * 2);
+  repeated.set(loop); repeated.set(loop, loop.length);
+  assert.equal(api.matchAudio(repeated, loop).ok, false);
+});
+
+test('Audio sync leaves weak or stale results untouched and applies timeline offsets once', async () => {
+  begin();
+  const clip = { ...get().clips[0], kind: 'audio', speed: 2 };
+  const ref = { ...clip, id: 'ref', timelineStartMs: 1000 };
+  const prev = window.shutdacut;
+  store.setState({ clips: [clip, ref], selectedClipIds: [ref.id, clip.id] });
+  try {
+    window.shutdacut = { syncAudioClips: async () => ({ ok: true, offsetMs: 250, confidence: 0.42 }) };
+    assert.equal(await get().syncSelectedClipsByAudio(), false);
+    assert.equal(get().clips[0].timelineStartMs, 0);
+    window.shutdacut.syncAudioClips = async () => ({ ok: true, offsetMs: 250, confidence: 0.91 });
+    const pending = get().syncSelectedClipsByAudio();
+    store.setState({ clips: [{ ...clip, timelineStartMs: 200 }, ref] });
+    assert.equal(await pending, false);
+    assert.equal(get().clips[0].timelineStartMs, 200);
+    assert.equal(await get().syncSelectedClipsByAudio(), true);
+    assert.equal(get().clips[0].timelineStartMs, 1250);
+    get().undo();
+    assert.equal(get().clips[0].timelineStartMs, 200);
+  } finally { window.shutdacut = prev; }
+});
 test('Undo and Redo restore media records with their clips', () => {
   begin();
   get().removeAsset('media');
@@ -111,6 +175,178 @@ test('portrait reframe survives a save and reopen', () => {
   get().loadProjectJson(JSON.stringify(get().getProjectPayload()));
   assert.deepEqual([get().nativeWidth, get().nativeHeight], [1080, 1350]);
 });
+function lyricFixture(audio = true) {
+  const id = begin();
+  get().trimClipRight(id,4000);
+  if (audio) store.setState({clips:[{...get().clips[0],trackId:'track-a1',kind:'audio'}]});
+  get().setTranscriptWordsFromGroq(id,[
+    {word:'ONE',startMs:500,endMs:900},{word:'TWO',startMs:1200,endMs:1800}
+  ],'hormozi',4);
+  return id;
+}
+const lyrics = () => get().clips.filter(c => c.captionSourceId).sort((a,b)=>a.timelineStartMs-b.timelineStartMs);
+const timings = words => words.map(w=>[w.startMs,w.endMs]);
+
+test('moving audio or a group shifts cues, transcript, word highlights and SRT exactly once', () => {
+  const id=lyricFixture();
+  get().moveClip(id,2000,undefined,true);
+  const cue = lyrics()[0];
+  assert.equal(cue.timelineStartMs,2500);
+  assert.deepEqual(timings(cue.textStyle.words),[[2500,2900],[3200,3800]]);
+  assert.deepEqual(timings(get().transcriptWords),timings(cue.textStyle.words));
+  assert.match(get().buildSrtContent(),/00:00:02,500 --> 00:00:03,800/);
+  get().undo();
+  assert.equal(lyrics()[0].timelineStartMs,500);
+  get().moveClipsBatch([{clipId:id,newStartMs:2000},{clipId:cue.id,newStartMs:2500}]);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[2500,2900],[3200,3800]]);
+  get().moveClip(cue.id,3000);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[3000,3400],[3700,4300]]);
+  get().loadProjectJson(JSON.stringify(get().getProjectPayload()));
+  get().generateCaptionsFromTranscript();
+  assert.equal(lyrics()[0].textStyle.preset,'hormozi');
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[2500,2900],[3200,3800]]);
+});
+
+test('source trims can reverse during a drag and deletion removes only linked words', () => {
+  const id=lyricFixture();
+  const initial=get();
+  get().trimClipLeft(id,2000,false,initial);
+  assert.equal(lyrics().length,0);
+  assert.equal(get().transcriptWords.length,0);
+  get().trimClipLeft(id,1000,false,initial);
+  assert.equal(lyrics()[0].textStyle.text,'TWO');
+  assert.equal(lyrics()[0].timelineStartMs,1200);
+  get().trimClipLeft(id,0,false,initial);
+  assert.equal(lyrics()[0].textStyle.text,'ONE TWO');
+  get().trimClipRight(id,800,true);
+  assert.equal(lyrics()[0].textStyle.text,'ONE');
+  assert.deepEqual(timings(get().transcriptWords),[[500,800]]);
+  get().deleteClip(id,false);
+  assert.equal(lyrics().length,0);
+  assert.equal(get().buildSrtContent(),'');
+  get().undo();
+  get().selectClip(id);
+  get().deleteSelectedClips(false);
+  assert.equal(lyrics().length,0);
+  assert.equal(get().transcriptWords.length,0);
+});
+
+test('blade and playhead splits assign each line and word to its own source', () => {
+  for (const all of [false,true]) {
+    const id=lyricFixture();
+    if (all) {
+      get().clearSelection();
+      get().setPlayheadMs(1000);
+      get().splitAtPlayhead();
+    } else get().splitClipAtTime(id,1000);
+    const second = get().clips.find(c=>c.kind==='audio' && c.id!==id);
+    assert.ok(second);
+    assert.deepEqual(lyrics().map(c=>[c.captionSourceId,c.textStyle.text]),[[id,'ONE'],[second.id,'TWO']]);
+    assert.deepEqual(get().transcriptWords.map(w=>w.clipId),[id,second.id]);
+    get().moveClip(second.id,3000);
+    assert.deepEqual(lyrics().map(c=>c.timelineStartMs),[500,3200]);
+    get().deleteClip(id,false);
+    assert.deepEqual(lyrics().map(c=>c.textStyle.text),['TWO']);
+  }
+});
+
+test('corrections and translations use the original word edges across edits and re-sync', () => {
+  lyricFixture();
+  const id=lyrics()[0].id;
+  get().updateClipTextStyle(id,{text:''});
+  get().updateClipTextStyle(id,{text:'WON TWO'});
+  const original=[[500,900],[1200,1800]];
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),original);
+  get().applyTranslatedCaptions([{id,text:'A B C D'}],'example');
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[500,700],[700,900],[1200,1500],[1500,1800]]);
+  get().applyTranslatedCaptions([{id,text:'First second'}],'example');
+  get().generateCaptionsFromTranscript();
+  assert.equal(lyrics().length,1);
+  assert.equal(lyrics()[0].textStyle.text,'First second');
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),original);
+});
+
+test('speed ramps and slips project the source timestamps without double retiming', () => {
+  const id=lyricFixture();
+  get().updateClip(id,{speed:2});
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[250,450],[600,900]]);
+  get().slipClipSource(id,200);
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[150,350],[500,800]]);
+  get().updateClip(id,{speedCurve:'montage'});
+  const source=get().clips.find(c=>c.id===id);
+  const at = ms=>Math.round(api.timelineOffsetMs(source,ms-200));
+  assert.deepEqual(timings(lyrics()[0].textStyle.words),[[at(500),at(900)],[at(1200),at(1800)]]);
+  get().generateCaptionsFromTranscript();
+  assert.deepEqual(timings(get().transcriptWords),[[at(500),at(900)],[at(1200),at(1800)]]);
+});
+
+test('duplicated and pasted lyrics bind to the copy, with independent words and timing', () => {
+  for (const mode of ['cut','duplicate']) {
+    const id=lyricFixture();
+    get().selectClip(id);
+    if (mode==='cut') {
+      get().cutSelectedClips();
+      get().setPlayheadMs(4000);
+      get().pasteClipsAtPlayhead();
+    } else {
+      get().duplicateSelectedClip();
+      get().deleteClip(id,false);
+    }
+    const copy=get().clips.find(c=>c.kind==='audio');
+    assert.notEqual(copy.id,id);
+    assert.deepEqual(lyrics().map(c=>c.captionSourceId),[copy.id]);
+    assert.deepEqual(timings(lyrics()[0].textStyle.words),[[4500,4900],[5200,5800]]);
+    assert.deepEqual(timings(get().transcriptWords),timings(lyrics()[0].textStyle.words));
+  }
+});
+
+test('a locked caption prevents a partial edit, and overlapping songs get separate lyric rows', () => {
+  const id=lyricFixture();
+  const row=lyrics()[0].trackId;
+  get().toggleTrackFlag(row,'locked');
+  get().moveClip(id,2000);
+  get().deleteClip(id,false);
+  assert.equal(get().clips.find(c=>c.id===id).timelineStartMs,0);
+  assert.equal(lyrics()[0].timelineStartMs,500);
+  get().toggleTrackFlag(row,'locked');
+  const other={...get().clips.find(c=>c.id===id),id:'other',trackId:'track-a2',timelineStartMs:4000};
+  store.setState({clips:[...get().clips,other]});
+  get().setTranscriptWordsFromGroq('other',[{word:'other',startMs:500,endMs:900}],'hormozi');
+  get().moveClip('other',0);
+  assert.equal(lyrics().length,2);
+  assert.deepEqual(lyrics().map(c=>c.timelineStartMs),[500,500]);
+  assert.notEqual(lyrics()[0].trackId,lyrics()[1].trackId);
+  assert.notEqual(lyrics()[0].textStyle.yPos,lyrics()[1].textStyle.yPos);
+});
+
+test('lyric preview and actual x264 exports light only the current word, including mid-cue In points', async () => {
+  lyricFixture(false);
+  const cue=lyrics()[0];
+  const payload=get().getProjectPayload();
+  for (const offset of [0,600]) {
+    const result=await api.runProjectExport({...payload,inPointMs:offset,outPointMs:2000},
+      {...opts,width:640,height:360,useInOutRange:true},()=>{});
+    assert.ok(result.ok,result.error);
+    for(const [ms,expected] of [[700,[true,false]],[1050,[false,false]],[1450,[false,true]]]){
+      const preview=[];
+      const ctx=new Proxy({measureText:()=>({width:60}),fillText(){preview.push(this.fillStyle==='#F28C28');}},
+        {get:(obj,k)=>obj[k]??(()=>{})});
+      api.drawTextClip(ctx,640,360,cue,ms);
+      assert.deepEqual(preview,expected);
+      const rgb=execFileSync(bin,['-v','error','-ss',String((ms-offset)/1000),'-i',opts.outputPath,
+        '-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-']);
+      const orange=[0,0],white=[0,0];
+      for(let i=0;i<rgb.length;i+=3){
+        const side=(i/3)%640<320?0:1;
+        if(rgb[i]>160 && rgb[i]-rgb[i+1]>55 && rgb[i+1]-rgb[i+2]>35) orange[side]++;
+        if(rgb[i]>175 && rgb[i+1]>175 && rgb[i+2]>175) white[side]++;
+      }
+      assert.deepEqual(orange.map(x=>x>60),expected,JSON.stringify({ms,offset,orange}));
+      assert.deepEqual(white.map(x=>x>60),expected.map(x=>!x),JSON.stringify({ms,offset,white}));
+    }
+  }
+});
+
 test('independent captions retain titles and manual corrections', () => {
   const id = begin();
   get().addTitleClip(api.TITLE_TEMPLATES[0].id, 0);
@@ -720,6 +956,472 @@ test('saved credentials never opt into the cloud and explicit cloud sends only t
   assert.ok(sizes[0] > 7000 && sizes[0] < 11000, String(sizes));
 });
 
+test('Groq lyrics recover uncovered lines, reject weak non-vocal segments and preserve confident singing', async t => {
+  const request = { filePath:src, mode:'lyrics', sourceStartMs:0, sourceDurationMs:4000,
+    provider:'groq', apiKey:'dummy', language:'hi' };
+  t.mock.method(globalThis, 'fetch', async (_url, req) => {
+    const audio = req.body.get('file');
+    assert.equal(Buffer.from(await audio.arrayBuffer()).subarray(0,4).toString(), 'fLaC');
+    assert.equal(req.body.get('model'), 'whisper-large-v3');
+    assert.equal(req.body.get('language'), 'hi');
+    return Response.json({
+      text:'unfiltered text',
+      words:[{word:'♪',start:0,end:0.2},{word:'invented',start:0.3,end:0.7},
+        {word:'गाना',start:0.85,end:1.6},{word:'outside',start:4.2,end:5}],
+      segments:[
+        {start:0,end:0.25,text:'[Music]'},
+        {start:0.25,end:1,text:'invented',no_speech_prob:0.92,avg_logprob:-1.5},
+        {start:1.1,end:1.7,text:'गाना',no_speech_prob:0.91,avg_logprob:-0.2},
+        {start:2,end:2.5,text:'(instrumental)'},
+        {start:3,end:4,text:'तेरा मेरा'},
+      ],
+    });
+  });
+  const res = await api.transcribeWithGroq(request);
+  assert.ok(res.ok, res.error);
+  assert.equal(res.fullText, 'गाना तेरा मेरा');
+  assert.deepEqual(res.words.map(w => [w.startMs,w.endMs]),[[1100,1600],[3000,3500],[3500,4000]]);
+});
+
+test('lyrics reject split credits and review only the end of the selected range', async t => {
+  const song = path.join(dir,'सुन रहा है क्या तू.wav');
+  execFileSync(bin,['-v','error','-f','lavfi','-i','sine=f=400:r=16000:d=96','-ac','2',song]);
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async (_url, req) => {
+    calls.push(req.body.get('language'));
+    if (calls.length === 1) return Response.json({language:'Turkish', words:[
+      {word:'İzlediğiniz',start:0,end:3.42},{word:'için',start:3.42,end:3.5},
+      {word:'teşekkür',start:3.44,end:3.52},{word:'ederim.',start:3.46,end:29.14},
+      {word:'Altyazı',start:57.4,end:57.48},{word:'M.K.',start:57.42,end:57.5},
+      {word:'Altyazı',start:60,end:72.92},{word:'M.K.',start:72.92,end:73.38},
+    ]});
+    const bytes = Buffer.from(await req.body.get('file').arrayBuffer());
+    const pcm = execFileSync(bin,['-v','error','-i','pipe:0','-f','s16le','-'],{input:bytes});
+    assert.ok(Math.abs(pcm.length/32000 - 28) < 0.05);
+    return Response.json({language:'Hindi',segments:[{start:1.4,end:5.4,text:'सुन रहा है क्या तू'}]});
+  });
+  const request = {filePath:song, provider:'groq',mode:'lyrics',language:'auto',apiKey:'fixture',
+    sourceStartMs:10000,sourceDurationMs:83108};
+  const res = await api.transcribeWithGroq(request);
+  assert.equal(res.ok,true,res.error);
+  assert.deepEqual(calls,[null,'hi']);
+  assert.equal(res.fullText,'सुन रहा है क्या तू');
+  assert.equal(res.words[0].startMs,56508);
+  assert.equal(res.language,'Hindi');
+  calls.length=0;
+  const off = await api.transcribeWithGroq({...request,reviewLyrics:false});
+  assert.equal(off.ok,false);
+  assert.deepEqual(calls,[null]);
+  assert.equal(api.reviewLanguage({...request,language:'pa'}),'pa');
+});
+
+test('lyric review recovers a confirmed refrain once without copying it across instrumental gaps', () => {
+  const w = (word,startMs,endMs)=>({word,startMs,endMs});
+  const original=[w('साजन',70820,75040),w('आजा,',75040,76640),w('करते',92000,93540),w('हैं',93540,93620)];
+  const plan=api.planReview(original,96240,false);
+  assert.deepEqual(plan.window,{startMs:68240,endMs:96240});
+  assert.deepEqual(plan.words,original.slice(0,2));
+  const recovered=api.mergeReview(plan.words,[w('साजन',5500,7100),w('आजा',7100,10160),
+    w('साजन',10900,12100),w('आजा',12100,17100),w('करते',24000,25400),w('हैं',25400,25600)],plan.window);
+  assert.equal(recovered.map(v=>v.word).join(' '),'साजन आजा, साजन आजा');
+  assert.equal(recovered[2].startMs,79140);
+  assert.equal(recovered[0].startMs,73740);
+  assert.equal(recovered[1].endMs,78400);
+  assert.deepEqual(api.mergeReview(plan.words,[],plan.window),plan.words);
+  assert.equal(api.planReview([w('प्रस्तुति',0,3500),w('प्रस्तुति',3500,3580),
+    w('आउ',30000,33740),w('आउ',33760,35100),w('आउ',35100,37020),
+    w('खो',59980,62160)],83108,false).words[0].word,'खो');
+});
+
+test('lyricAlign builds clean Hindi prompt hints, splits at acoustic valleys, drops prompt echoes and snaps vocal onsets', () => {
+  // 1. Prompt cleaning, humming strip, script detection & proportional trim
+  const rawLyrics = '[Verse]\nहम्म हम्म हम्म हम्म\n[Chorus]\nसुन रहा है क्या तू\nखो रही हूँ मैं\nदिल क्या दिया\nरो रही हूँ मैं\n[Bridge]\nतुझको पाने की ज़िद से अड़े\nदिल मेरा संभलता नहीं\nखोए रहने का है अब नशा\nतेरी नादानियाँ बेवजह';
+  assert.equal(api.detectLanguageFromText(rawLyrics), 'hi');
+  const trimmedHint = api.buildLyricsPromptHint(rawLyrics, 0, 60_000, 140_000);
+  assert.ok(!trimmedHint.includes('हम्म'), 'humming lines should be excluded');
+  assert.ok(!trimmedHint.includes('[Chorus]'), 'section headers should be excluded');
+  assert.ok(trimmedHint.includes('सुन रहा है क्या तू'));
+  assert.ok(!trimmedHint.includes('बेवजह'), 'trimmed-off bridge should not pollute early clip prompt');
+
+  // 2. Valley chunking trims quiet intro/outro and splits at quiet valley
+  const env = new Float32Array(3000); // 60s @ 20ms/frame
+  env.fill(-12);
+  for (let i = 0; i < 300; i++) env[i] = -32;       // 0-6s quiet intro
+  for (let i = 1150; i < 1250; i++) env[i] = -30;  // 23-25s quiet valley
+  for (let i = 2650; i < 3000; i++) env[i] = -32;  // 53-60s quiet outro
+  const chunks = api.planVocalChunks(env, 60_000);
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].startMs >= 5000 && chunks[0].startMs <= 6200, 'intro trimmed: ' + chunks[0].startMs);
+  assert.ok(chunks[0].endMs >= 23000 && chunks[0].endMs <= 25200, 'split inside valley: ' + chunks[0].endMs);
+  assert.ok(chunks[1].endMs <= 54500, 'outro trimmed: ' + chunks[1].endMs);
+
+  // 3. Prompt-echo burst & >8s stretched collapse rejection
+  const echoed = api.filterPromptEchoWords([
+    { word: 'अब', startMs: 1200, endMs: 19200, rawDurMs: 18000 },
+    { word: 'नशा', startMs: 19200, endMs: 19280, rawDurMs: 0 },
+    { word: 'तेरी', startMs: 19220, endMs: 19300, rawDurMs: 0 },
+  ], 25000);
+  assert.equal(echoed.length, 0);
+  const edgeEcho = api.filterPromptEchoWords([
+    { word: 'है', startMs: 16500, endMs: 16900, rawDurMs: 400 },
+    { word: 'अब', startMs: 17000, endMs: 18200, rawDurMs: 1200 },
+    { word: 'तेरे', startMs: 18280, endMs: 18360, rawDurMs: 0 },
+    { word: 'ना', startMs: 18300, endMs: 18380, rawDurMs: 0 },
+  ], 18350);
+  assert.deepEqual(edgeEcho.map(w => w.word), ['है', 'अब']);
+
+  // 4. Vocal-onset & offset refinement tightens leading/trailing silence and drops quiet intro hallucinations
+  const songEnv = new Float32Array(500); // 10s @ 20ms
+  songEnv.fill(-28); // quiet floor
+  for (let i = 200; i < 240; i++) songEnv[i] = -12; // vocal 1: 4.0s - 4.8s
+  for (let i = 310; i < 360; i++) songEnv[i] = -12; // vocal 2: 6.2s - 7.2s
+  const refined = api.refineLyricTimings([
+    { word: 'प्रच्ट', startMs: 200, endMs: 1200 },    // quiet intro hallucination
+    { word: 'सुन', startMs: 2000, endMs: 4800 },      // 2.0s early before 4.0s onset
+    { word: 'खो', startMs: 6200, endMs: 9200 },       // 2.0s trailing silence after 7.2s
+  ], songEnv);
+  assert.deepEqual(refined.map(w => w.word), ['सुन', 'खो']);
+  assert.ok(refined[0].startMs >= 3880 && refined[0].startMs <= 4040, 'leading silence trimmed: ' + refined[0].startMs);
+  assert.ok(refined[1].startMs === 6200, 'held vocal start preserved: ' + refined[1].startMs);
+  assert.ok(refined[1].endMs >= 7200 && refined[1].endMs <= 7400, 'trailing silence trimmed: ' + refined[1].endMs);
+});
+
+test('SRT/LRC import, in-place style all, global timing nudge, and merge with next preserve word timing and undo cleanly', () => {
+  begin();
+  // 1. Parse and import .LRC with offset and multi-timestamp lines
+  const lrc = '[ti:Test]\n[offset:100]\n[00:01.10]सुन रहा है\n[00:03.60]खो रही हूँ\n[00:06.10]\n';
+  const imported = get().importSubtitlesText(lrc, 'hormozi', 'song.lrc');
+  assert.equal(imported, 2);
+  let cues = get().clips.filter(c => c.kind === 'text').sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(cues[0].timelineStartMs, 1000);
+  assert.equal(cues[0].durationMs, 2500);
+  assert.equal(cues[1].timelineStartMs, 3500);
+
+  // 2. Apply style to all in-place without losing text or word timings
+  const wordsBefore = cues[0].textStyle.words.map(w => [w.startMs, w.endMs]);
+  assert.equal(get().applyCaptionStyleToAll('karaoke'), 2);
+  cues = get().clips.filter(c => c.kind === 'text').sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(cues[0].textStyle.preset, 'karaoke');
+  assert.deepEqual(cues[0].textStyle.words.map(w => [w.startMs, w.endMs]), wordsBefore);
+
+  // 3. Global timing nudge shifts both clip start and word timestamps
+  assert.equal(get().nudgeAllCaptionsMs(-200), 2);
+  cues = get().clips.filter(c => c.kind === 'text').sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(cues[0].timelineStartMs, 800);
+  assert.equal(cues[0].textStyle.words[0].startMs, 800);
+  assert.equal(cues[1].timelineStartMs, 3300);
+
+  // 4. Merge with next combines text, duration, and words
+  assert.equal(get().mergeCaptionWithNext(cues[0].id), true);
+  cues = get().clips.filter(c => c.kind === 'text').sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].textStyle.text, 'सुन रहा है खो रही हूँ');
+  assert.equal(cues[0].textStyle.words.length, 6);
+
+  // 5. SRT parser check
+  const srtCues = api.parseSubtitleFile('1\n00:00:01,500 --> 00:00:03,000\nHello world\n');
+  assert.equal(srtCues.length, 1);
+  assert.equal(srtCues[0].startMs, 1500);
+  assert.equal(srtCues[0].endMs, 3000);
+});
+
+test('audio-only export renders real MP3, WAV, WAV24, FLAC, Opus, and M4A masters and probes real size', async () => {
+  const ffprobe = require('ffprobe-static').path;
+  begin();
+  const payload = get().getProjectPayload();
+  const formats = [
+    ['mp3', '.mp3', 'mp3'],
+    ['wav', '.wav', 'pcm_s16le'],
+    ['wav24', '.wav', 'pcm_s24le'],
+    ['flac', '.flac', 'flac'],
+    ['opus', '.opus', 'opus'],
+    ['m4a', '.m4a', 'aac'],
+  ];
+  for (const [audioFormat, ext, expectedCodec] of formats) {
+    const outPath = path.join(dir, `music-master-${audioFormat}${ext}`);
+    const cfg = {
+      outputPath: outPath,
+      audioOnly: true,
+      audioFormat,
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      preset: 'source',
+      encoder: 'auto',
+      quality: 'high',
+      audioSampleRate: 48000,
+      audioBitrateKbps: 256,
+      audioVoicePolish: false,
+      audioDuckMusic: false,
+    };
+    const res = await api.runProjectExport(payload, cfg, () => {});
+    assert.equal(res.ok, true, `${audioFormat} failed: ${res.error}`);
+    assert.ok(fs.existsSync(outPath) && fs.statSync(outPath).size > 500, `${audioFormat} output missing/empty`);
+    const probed = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_streams', '-of', 'json', outPath], { encoding: 'utf8' }));
+    assert.equal(probed.streams.length, 1, `${audioFormat} should have audio stream only`);
+    assert.equal(probed.streams[0].codec_type, 'audio');
+    assert.equal(probed.streams[0].codec_name, expectedCodec);
+  }
+  const sizeProbe = await api.probeRealExportSize(payload, {
+    outputPath: '',
+    audioOnly: true,
+    audioFormat: 'opus',
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    preset: 'source',
+    encoder: 'auto',
+    quality: 'high',
+    audioSampleRate: 48000,
+    audioBitrateKbps: 192,
+    audioVoicePolish: false,
+    audioDuckMusic: false,
+  });
+  assert.equal(sizeProbe.ok, true, sizeProbe.error);
+  assert.ok(sizeProbe.measuredTotalBytes > 500);
+  assert.equal(sizeProbe.encoderUsed, 'libopus');
+});
+
+test('sticker drop onto adjustment layer carves cleanly without teleporting, adjustment layers move tracks & export with blend/transform/loop parity', async () => {
+  begin();
+  // 1. Add full-length Adjustment Layer on V2 (0..8000ms)
+  const adjId = get().addAdjustmentLayer(0, 8000, 'track-v2');
+  // 2. Add a 2s sticker on V3 (2000..4000ms)
+  get().addAssets([{ id: 'stk-asset', kind: 'image', name: 'Star Sticker', durationMs: 2000,
+    width: 128, height: 128, fps: 30, codec: 'png', filePath: path.join(dir, 'star-sticker.png'), hasAudio: false }]);
+  get().addTrack('video', 'overlay');
+  const v3 = get().tracks.find((t) => t.type === 'video' && t.id !== 'track-v1' && t.id !== 'track-v2');
+  assert.ok(v3);
+  get().addAssetToTimeline('stk-asset', v3.id, 2000);
+  const stk = get().clips.find((c) => c.assetId === 'stk-asset');
+  assert.ok(stk);
+  // Drag sticker from V3 onto V2 at 2000ms (overlapping Adjustment Layer) and drop
+  get().moveClip(stk.id, 2000, 'track-v2', false);
+  const midDragStk = get().clips.find((c) => c.id === stk.id);
+  assert.equal(midDragStk.timelineStartMs, 2000, 'sticker must never teleport to end of Adjustment Layer');
+  assert.equal(midDragStk.trackId, 'track-v2');
+  get().finalizeClipDrop([stk.id]);
+  const v2Clips = get().clips
+    .filter((c) => c.trackId === 'track-v2')
+    .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(v2Clips.length, 3, 'Adjustment Layer should split cleanly around dropped sticker');
+  assert.equal(v2Clips[0].kind, 'adjustment');
+  assert.equal(v2Clips[0].timelineStartMs, 0);
+  assert.equal(v2Clips[0].durationMs, 2000);
+  assert.equal(v2Clips[1].id, stk.id);
+  assert.equal(v2Clips[1].timelineStartMs, 2000);
+  assert.equal(v2Clips[2].kind, 'adjustment');
+  assert.equal(v2Clips[2].timelineStartMs, 4000);
+  assert.equal(v2Clips[2].durationMs, 4000);
+
+  // 3. Adjustment Layer moves vertically across video tracks & spawns a new track
+  const spawnedId = get().spawnTrackAndMoveClip(v2Clips[0].id, 0, 'video', false);
+  assert.ok(spawnedId, 'Adjustment Layer must be able to spawn and move to a new video track');
+  assert.equal(get().clips.find((c) => c.id === v2Clips[0].id).trackId, spawnedId);
+
+  // 4. Adjustment Layer transform/opacity/blendMode updates & smart inspector tab switching
+  get().setInspectorTab('audio');
+  get().selectClip(v2Clips[0].id, 'replace');
+  assert.equal(get().inspectorTab, 'color', 'Selecting Adjustment Layer from Audio tab switches to Color');
+  get().updateSelectedTransform({ opacity: 0.65, scale: 1.15, blendMode: 'soft-light' });
+  const updatedAdj = get().clips.find((c) => c.id === v2Clips[0].id);
+  assert.equal(updatedAdj.transform.opacity, 0.65);
+  assert.equal(updatedAdj.transform.scale, 1.15);
+  assert.equal(updatedAdj.transform.blendMode, 'soft-light');
+
+  // 5. Trim right stops at neighbor on same track & Loop allows video clip extension past sourceDurationMs
+  get().trimClipRight(stk.id, 9000);
+  assert.equal(get().clips.find((c) => c.id === stk.id).durationMs, 2000, 'trimClipRight must stop at adjacent clip');
+  const v1Clip = get().clips.find((c) => c.trackId === 'track-v1');
+  get().updateClip(v1Clip.id, { loop: true }, false);
+  get().selectClip(v1Clip.id, 'replace');
+  get().setSelectedClipsDuration(12000, false);
+  assert.equal(get().clips.find((c) => c.id === v1Clip.id).durationMs, 12000, 'Looped video extends past sourceDurationMs');
+
+  // 6. Export parity: Adjustment Layer with soft-light + scale + opacity + fade exports cleanly via FFmpeg
+  get().startNewProject('AdjExport', '16:9', 30);
+  store.setState({ pushToast() {} });
+  get().addAssets([{ id: 'vid1', kind: 'video', name: 'Base', durationMs: 2000,
+    width: 320, height: 180, fps: 30, codec: 'h264', filePath: src, hasAudio: false }]);
+  get().addAssetToTimeline('vid1', 'track-v1', 0);
+  const v1 = get().clips[0];
+  get().updateClip(v1.id, { durationMs: 1500, loop: true }, false);
+  const adj2 = get().addAdjustmentLayer(0, 1500, 'track-v2');
+  get().selectClip(adj2, 'replace');
+  get().updateSelectedTransform({ opacity: 0.75, scale: 1.12, blendMode: 'soft-light' });
+  get().updateSelectedClips({ fadeInMs: 250 }, false);
+  const expOut = path.join(dir, 'adj-softlight-loop.mp4');
+  const payload = get().getProjectPayload();
+  const canGpu = await api.canUseNativeGpuExport(payload, { ...opts, outputPath: expOut, encoder: 'auto' });
+  assert.equal(canGpu, false, 'Soft-light/transformed Adjustment Layer + looped video must route to FFmpeg for 1:1 parity');
+  const expRes = await api.runProjectExport(payload, { ...opts, outputPath: expOut }, () => {});
+  assert.equal(expRes.ok, true, `Adjustment export failed: ${expRes.error}`);
+  assert.ok(fs.existsSync(expOut) && fs.statSync(expOut).size > 500);
+});
+
+test('Exact Duration handles multi-clip same-track ripple, non-ripple clamp, Retime Speed, fade/transition clamping, and auto-loop/unloop clamp', () => {
+  get().startNewProject('ExactDur', '16:9', 30);
+  store.setState({ pushToast() {} });
+  // 1. Short .webm sticker added from Media Pool auto-enables loop
+  get().addAssets([{ id: 'webm-stk', kind: 'video', name: 'Cyan.webm', durationMs: 1980,
+    width: 256, height: 256, fps: 30, codec: 'vp9', filePath: path.join(dir, '004191_Cyan.webm'), hasAudio: false }]);
+  get().addAssetToTimeline('webm-stk', 'track-v2', 0);
+  const stk = get().clips[0];
+  assert.equal(stk.loop, true, 'short .webm sticker from Media Pool should auto-enable Seamless Loop');
+  const applied5s = get().setSelectedClipsDuration(5000, false, 'trim');
+  assert.equal(applied5s, 5000);
+  assert.equal(get().clips[0].durationMs, 5000);
+
+  // Disabling loop clamps stretched duration back to 1980ms (no dead frozen tail)
+  get().updateSelectedClips({ loop: false });
+  assert.equal(get().clips[0].durationMs, 1980, 'disabling loop must clamp duration back to sourceDurationMs');
+
+  // Trying to extend unlooped clip returns clamped 1980ms and pushes no empty undo entry
+  const undoBefore = get().undoStack.length;
+  const clampedRet = get().setSelectedClipsDuration(5000, false, 'trim');
+  assert.equal(clampedRet, 1980);
+  assert.equal(get().undoStack.length, undoBefore, 'no-op clamped duration must not push an empty undo snapshot');
+
+  // 2. Retime Speed mode fits 1980ms clip into 3960ms at 0.5x
+  const retimed = get().setSelectedClipsDuration(3960, false, 'retime');
+  assert.equal(retimed, 3960);
+  assert.equal(get().clips[0].speed, 0.5);
+  assert.equal(get().clips[0].durationMs, 3960);
+
+  // 3. Shortening clamps fades and transitionIn
+  get().updateSelectedClips({ fadeInMs: 1500, fadeOutMs: 1500 }, false);
+  get().setSelectedClipTransition('dissolve', 1200);
+  get().setSelectedClipsDuration(600, false, 'trim');
+  const shortened = get().clips[0];
+  assert.equal(shortened.durationMs, 600);
+  assert.ok(shortened.fadeInMs <= 300 && shortened.fadeOutMs <= 300, 'fades must clamp to <= 50% of new duration');
+  assert.ok((shortened.transitionIn?.durationMs ?? 0) <= 480, 'transitionIn must clamp to <= 80% of new duration');
+
+  // 4. Multi-select consecutive clips on SAME track: Ripple ON shifts all following clips including selected ones cleanly
+  get().startNewProject('MultiDur', '16:9', 30);
+  store.setState({ pushToast() {} });
+  get().addAssets([
+    { id: 'imgA', kind: 'image', name: 'A.png', durationMs: 2000, width: 320, height: 180, fps: 30, codec: 'png', filePath: path.join(dir, 'a.png'), hasAudio: false },
+    { id: 'imgB', kind: 'image', name: 'B.png', durationMs: 2000, width: 320, height: 180, fps: 30, codec: 'png', filePath: path.join(dir, 'b.png'), hasAudio: false },
+    { id: 'imgC', kind: 'image', name: 'C.png', durationMs: 2000, width: 320, height: 180, fps: 30, codec: 'png', filePath: path.join(dir, 'c.png'), hasAudio: false },
+  ]);
+  get().addAssetToTimeline('imgA', 'track-v1', 0);
+  get().addAssetToTimeline('imgB', 'track-v1', 2000);
+  get().addAssetToTimeline('imgC', 'track-v1', 4000);
+  const [cA, cB, cC] = get().clips;
+
+  // Ripple OFF: extending A & B to 3000ms stops A at B (2000ms) and B at C (2000ms) — zero overlap!
+  get().selectClipIds([cA.id, cB.id]);
+  get().setSelectedClipsDuration(3000, false, 'trim');
+  assert.equal(get().clips.find((c) => c.id === cA.id).durationMs, 2000, 'non-ripple multi-select must not overlap next selected clip');
+  assert.equal(get().clips.find((c) => c.id === cB.id).durationMs, 2000);
+
+  // Ripple ON: extending A & B to 3000ms shifts B to 3000..6000 and C to 6000..8000!
+  get().setSelectedClipsDuration(3000, true, 'trim');
+  const afterA = get().clips.find((c) => c.id === cA.id);
+  const afterB = get().clips.find((c) => c.id === cB.id);
+  const afterC = get().clips.find((c) => c.id === cC.id);
+  assert.equal(afterA.timelineStartMs, 0);
+  assert.equal(afterA.durationMs, 3000);
+  assert.equal(afterB.timelineStartMs, 3000);
+  assert.equal(afterB.durationMs, 3000);
+  assert.equal(afterC.timelineStartMs, 6000);
+  assert.equal(afterC.durationMs, 2000);
+});
+
+test('song lines keep held notes, coincident and short captions use a single track', () => {
+  const clipId=begin();
+  const words=[{word:'साजन',startMs:0,endMs:1360},{word:'आजा',startMs:1360,endMs:5120},
+    {word:'one',startMs:5120,endMs:5200,lineStart:true},{word:'two',startMs:5160,endMs:5240,lineStart:true},
+    {word:'three',startMs:5160,endMs:5700,lineStart:true}];
+  get().setTranscriptBatch([{clipId,words,lyric:true}],'minimal',4);
+  for (let i=0;i<2;i++) {
+    const cues=lyrics();
+    assert.deepEqual(cues.map(c=>c.textStyle.text),['साजन आजा','one','two three']);
+    assert.equal(new Set(cues.map(c=>c.trackId)).size,1);
+    assert.equal(cues[1].durationMs,40);
+    assert.equal(cues[1].textStyle.words[0].endMs,5160);
+    get().generateCaptionsFromTranscript();
+  }
+});
+
+test('a Groq failure is reported instead of silently substituting the local model', async t => {
+  t.mock.method(globalThis,'fetch', async () => new Response('quota',{status:429}));
+  const res = await api.transcribeWithGroq({ filePath:src, mode:'lyrics', provider:'groq',apiKey:'dummy',sourceDurationMs:1000 });
+  assert.equal(res.ok,false);
+  assert.match(res.error,/429/);
+});
+
+function selectedSongs() {
+  begin();
+  const base = get().clips[0];
+  const first = {...base,id:'first',name:'Song A',kind:'audio',trackId:'track-a1',sourceStartMs:500,durationMs:4000};
+  const second = {...base,id:'second',name:'Song B',kind:'audio',trackId:'track-a2',assetId:'song',
+    sourceStartMs:2000,durationMs:2000,timelineStartMs:2000,speed:2};
+  store.setState({ clips:[base,second,first], assets:[...get().assets,{...get().assets[0],id:'song',filePath:'song.mp3'}],
+    selectedClipId:second.id,selectedClipIds:[second.id,first.id] });
+  return api.transcriptionTargets(get().clips,get().assets,get().selectedClipIds);
+}
+
+test('two selected songs use their own trims and speed, share a matching line and undo together', async t => {
+  const targets = selectedSongs();
+  assert.deepEqual(api.transcriptionTargets(get().clips,get().assets,[]),[]);
+  const calls = [];
+  const original = window.shutdacut;
+  t.after(() => {window.shutdacut = original;});
+  window.shutdacut = { getGroqKey:async () => 'dummy', transcribeGroq:async request => {
+    calls.push([request.filePath,request.sourceStartMs,request.sourceDurationMs,request.model]);
+    return {ok:true, words: request.filePath === src
+      ? [{word:'first',startMs:100,endMs:500},{word:'bridge',startMs:2100,endMs:2500}]
+      : [{word:'bridge',startMs:200,endMs:1000},{word:'last',startMs:3000,endMs:3800}]};
+  }};
+  const result = await api.executeMcpMethod('transcribe_and_caption',{provider:'groq',mode:'lyrics'});
+  assert.deepEqual(calls,[[src,500,4000,'whisper-large-v3'],['song.mp3',2000,4000,'whisper-large-v3']]);
+  assert.equal(result.data.processed,2);
+  assert.equal(result.data.captionCount,3);
+  assert.deepEqual(get().transcriptWords.map(w=>w.startMs),[100,2100,2100,3500]);
+  assert.equal(get().clips.find(c=>c.captionOriginalText==='last').captionSourceId,'second');
+  get().undo();
+  assert.equal(get().transcriptWords.length,0);
+  assert.equal(get().clips.length,3);
+  assert.deepEqual(get().selectedClipIds,targets.map(t=>t.clip.id).reverse());
+});
+
+test('different simultaneous lines occupy separate rows and stop at the source boundary', () => {
+  selectedSongs();
+  get().setTranscriptBatch([
+    {clipId:'first', words:[{word:'A',startMs:4400,endMs:4500}]},
+    {clipId:'second', words:[{word:'B',startMs:5800,endMs:6000}]},
+  ], 'hormozi', 4);
+  const cues = get().clips.filter(c=>c.captionSourceId);
+  assert.equal(cues.length,2);
+  assert.notEqual(cues[0].textStyle.yPos,cues[1].textStyle.yPos);
+  assert.notEqual(cues[0].trackId,cues[1].trackId);
+  assert.ok(cues.every(c=>c.timelineStartMs+c.durationMs===4000));
+});
+
+test('partial transcription keeps prior captions for a failed clip and ignores stale results', async t => {
+  const targets = selectedSongs();
+  speak('first','old');
+  const original = window.shutdacut;
+  t.after(() => {window.shutdacut = original;});
+  window.shutdacut = {transcribeGroq:async ({filePath}) => {
+    if (filePath === src) throw new Error('quota');
+    return {ok:true,words:[{word:'new',startMs:100,endMs:500}]};
+  }};
+  const result = await api.transcribeSelection(targets,{provider:'groq'},'minimal',4);
+  assert.equal(result.processed,1);
+  assert.match(result.issues[0],/Song A.*quota/);
+  assert.deepEqual(get().transcriptWords.map(w=>w.word),['old','new']);
+  window.shutdacut.transcribeGroq = async () => {
+    store.setState({clips:get().clips.map(c=>c.id==='second'?{...c,sourceStartMs:1000}:c)});
+    return {ok:true,words:[{word:'stale',startMs:100,endMs:500}]};
+  };
+  const stale = await api.transcribeSelection(targets.slice(1),{provider:'groq'},'minimal',4);
+  assert.equal(stale.processed,0);
+  assert.deepEqual(get().transcriptWords.map(w=>w.word),['old','new']);
+});
+
 test('MCP add_clip_to_timeline and edit_clip do not double-divide durationMs when speed != 1 and support up to 8x', async () => {
   begin();
   get().clearTimeline();
@@ -1275,4 +1977,346 @@ test('.sdctitle Zero-Skip RGBA RLE round-trip, static-hold compaction & Native D
     assert.ok(engines.includes('Hardware GPU'), `expected Hardware GPU for .sdctitle render, got: ${JSON.stringify(engines)}`);
     assert.ok(!engines.includes('Vulkan+NVENC'), `unexpected Vulkan fallback: ${JSON.stringify(engines)}`);
   }
+});
+
+test('Slow preview frames keep both music tracks continuous, with explicit seeks and loops still immediate', () => {
+  const clock = new api.PreviewTransport();
+  const tracks = [0, 82935].map(start => ({
+    start, follower: new api.AudioFollower(), seeks: 0, time: (99641 - start) / 1000,
+    get currentTime() { return this.time; }, set currentTime(v) { this.time = v; this.seeks++; },
+    paused: false, playbackRate: 1, readyState: 4, duration: 150,
+  }));
+  let t = 99641, now = 0;
+  function frame(dt, loop) {
+    now += dt;
+    const step = clock.advance(now, t, 1, 179175, loop);
+    t = step.time;
+    for (const track of tracks) {
+      track.time += dt / 1000 * track.playbackRate;
+      track.follower.drive(track, (t - track.start) / 1000, 1, now, step.jump);
+      assert.equal(track.playbackRate, 1);
+    }
+  }
+  frame(0);
+  for (let i = 1; i <= 160; i++) frame(i % 20 === 0 ? 245 : 16);
+  assert.equal(t, 99641 + 4392);
+  assert.deepEqual(tracks.map(x => x.seeks), [0, 0]);
+  t = 89000;
+  frame(16);
+  assert.deepEqual(tracks.map(x => x.seeks), [1, 1]);
+  frame(1050, [88000, 90000]);
+  assert.equal(t, 88050);
+  assert.deepEqual(tracks.map(x => x.seeks), [2, 2]);
+  clock.reset();
+  assert.equal(clock.advance(now + 10000, t, 1, 179175).time, t);
+  assert.equal(clock.advance(now + 10001, 100, -1, 200, [50, 150]).time, 100);
+  assert.equal(clock.advance(now + 10065, 100, -1, 200, [50, 150]).time, 136);
+});
+
+test('Slow decoder startup is allowed to finish and repeated corrections are bounded', () => {
+  const follower = new api.AudioFollower();
+  let seeks = 0;
+  const audio = { paused: true, seeking: false, readyState: 2, playbackRate: 1, duration: 120,
+    get currentTime() { return 0; }, set currentTime(v) { this.seeking = true; seeks++; },
+    async play() { this.paused = false; },
+  };
+  follower.drive(audio, 20, 1, 0, false);
+  follower.drive(audio, 20.3, 1, 300, false);
+  audio.seeking = false;
+  follower.drive(audio, 20.4, 1, 400, false);
+  assert.equal(audio.paused, false);
+  for (let now = 420; now < 1200; now += 20) follower.drive(audio, 20 + now / 1000, 1, now, false);
+  assert.equal(seeks, 1);
+  follower.drive(audio, 21.3, 1, 1300, false);
+  assert.equal(seeks, 2);
+});
+
+test('Beat detection reads beyond three minutes and respects trims', async () => {
+  const wav = path.join(dir, 'late-beats.wav');
+  execFileSync(require('ffmpeg-static'), ['-v','error','-f','lavfi','-i',
+    'aevalsrc=if(lt(mod(t\\,0.5)\\,0.05)\\,0.75*sin(2*PI*100*t)\\,0):s=8000:d=184', wav]);
+  const full = await api.detectAudioBeats({ filePath: wav, durationSec: 184 });
+  assert.equal(full.ok, true, full.error);
+  assert.equal(full.bpm, 120);
+  assert.ok(full.beatTimesMs.at(-1) > 183000);
+  const slice = await api.detectAudioBeats({ filePath: wav, startSec: 181, durationSec: 1.2 });
+  assert.deepEqual(slice.beatTimesMs, [500, 1000]);
+});
+
+test('Beat refresh preserves green chapters, other clips and maps a speed ramp in both entry points', async () => {
+  const id = begin();
+  const clip = { ...get().clips[0], speedCurve: 'hero', sourceStartMs: 1000, timelineStartMs: 600, durationMs: 4000 };
+  const markers = [{ id: 'green', label: 'Chapter', color: '#22C55E', timeMs: 0 },
+    { id: 'beat-other', beatSourceId: 'elsewhere', label: 'Other', color: '#22C55E', timeMs: 25 }];
+  store.setState({ clips: [clip], markers });
+  const prev = window.shutdacut;
+  window.shutdacut = {
+    detectBeats: async () => ({ ok: true, bpm: 120, beatTimesMs: [1000, 2000, 4300] }),
+    detectSilence: async () => ({ ranges: [{ startMs: 500, endMs: 2000 }, {startMs: 6000, endMs: 7000}] }),
+  };
+  try {
+    assert.equal(await get().detectBeatsOnClip('missing'), 0);
+    assert.equal(await get().detectBeatsOnClip(id), 2);
+    assert.equal(await get().detectBeatsOnClip(id), 2);
+    assert.deepEqual(get().markers.slice(0, 2), markers);
+    const expected = [1000, 2000].map(t => Math.round(600 + api.timelineOffsetMs(clip, t)));
+    assert.deepEqual(get().markers.slice(2).map(m => m.timeMs), expected);
+    const { data } = await api.executeMcpMethod('analyze_audio', {clipId: id});
+    assert.deepEqual(data.beatTimesMs, expected);
+    assert.deepEqual(data.silenceRanges, [{startMs: 600, endMs: expected[0]}]);
+    const pending = get().detectBeatsOnClip(id);
+    get().updateClip(id, { timelineStartMs: 850 });
+    assert.equal(await pending, 0);
+  } finally { window.shutdacut = prev; }
+});
+
+test('Extracted audio inherits ramp, volume automation and pitch settings, and respects locks', () => {
+  const id = begin();
+  const patch = { speedCurve:'custom', speedCurvePoints:[[0,1],[1,2]], curveWindow:[0.2,0.9],
+    pitchLock:false, keyframes:{volume:[{timeMs:0,value:0.4}] } };
+  get().updateClip(id, patch);
+  get().toggleTrackFlag('track-v1','locked');
+  assert.equal(get().extractAudioFromClips([id]), 0);
+  get().toggleTrackFlag('track-v1','locked');
+  assert.equal(get().extractAudioFromClips([id]), 1);
+  const audio = get().clips.find(c => c.kind === 'audio');
+  for (const key of Object.keys(patch)) assert.deepEqual(audio[key],patch[key]);
+  assert.equal(get().extractAudioFromClips([id]), 0);
+  get().undo();
+  assert.equal(get().clips.length,1);
+});
+
+test('Sync moves captions, words, linked clips and beats together and rejects conflicts', () => {
+  const word = { startMs: 4200, endMs: 4650, clipId: 'a' };
+  const state = { tracks: [], clips: [
+    {id:'a', timelineStartMs:4000, groupId:'g', kind:'audio'},
+    {id:'v', timelineStartMs:3950, groupId:'g', trackId:'v1', durationMs:3000},
+    {id:'cap', timelineStartMs:4200, captionSourceId:'a', trackId:'t1', durationMs:500, textStyle:{words:[word]}},
+    {id:'ref', timelineStartMs:0, kind:'audio'}],
+    transcriptWords:[word], markers:[{beatSourceId:'a',timeMs:4250},{timeMs:600}] };
+  const starts = new Map([['a',-250],['ref',0]]);
+  const moved = api.planSyncPlacement(state,starts);
+  assert.deepEqual(moved.clips.map(c => c.timelineStartMs), [50,0,250,300]);
+  assert.equal(moved.clips[2].textStyle.words[0].startMs,250);
+  assert.equal(moved.transcriptWords[0].endMs,700);
+  assert.deepEqual(moved.markers.map(m => m.timeMs),[300,600]);
+  assert.throws(()=>api.planSyncPlacement(state,new Map([...starts,['v',1000]])), /Ungroup/);
+  state.tracks.push({id:'t1',locked:true});
+  assert.throws(()=>api.planSyncPlacement(state,starts), /locked/);
+});
+
+test('Crossfade planning validates audible overlap before editing and respects solo', async () => {
+  begin();
+  const a = {...get().clips[0], id:'left',kind:'audio',trackId:'track-a2',muted:false};
+  const b = {...a,id:'right',timelineStartMs:8000,muted:true};
+  store.setState({clips:[a,b]});
+  const args = {outClipId:a.id, inClipId:b.id, durationMs:1000};
+  await assert.rejects(api.executeMcpMethod('apply_audio_crossfade',args), /audible/);
+  assert.equal(get().clips[1].timelineStartMs,8000);
+  get().updateClip(b.id,{muted:false});
+  const { data } = await api.executeMcpMethod('apply_audio_crossfade',args);
+  assert.equal(data.crossfade.durationMs,1000);
+  const gains = [a,b].map(c => api.evaluateAudioCrossfadeGain(c.id,7500,[data.crossfade]));
+  assert.ok(Math.abs(gains[0]**2 + gains[1]**2 - 1) < 1e-6);
+  get().toggleTrackFlag('track-a1','solo');
+  assert.equal(api.detectAudioCrossfades(get().clips,get().tracks).length,0);
+});
+
+test('Audit Phase A-D store invariants: aspect/history/undo, safe paste, deleted-track drop, 4_grid scale=1, silence cuts', () => {
+  const id = begin();
+  const origW = get().nativeWidth;
+  const origH = get().nativeHeight;
+  // 1. setAspectRatio updates nativeWidth/nativeHeight and pushes undo
+  get().setAspectRatio('9:16');
+  assert.equal(get().nativeWidth, 1080);
+  assert.equal(get().nativeHeight, 1920);
+  get().undo();
+  assert.equal(get().aspectRatio, '16:9');
+  assert.equal(get().nativeWidth, origW);
+  assert.equal(get().nativeHeight, origH);
+
+  // 2. masterAudio and fps survive undo/redo via HistorySnapshot
+  get().updateMasterAudio({ normalizeLufs: true, targetLufs: -12 }, true);
+  assert.equal(get().masterAudio.targetLufs, -12);
+  get().undo();
+  assert.equal(get().masterAudio.normalizeLufs, false);
+  assert.equal(get().masterAudio.targetLufs, -14);
+
+  // 3. 4_grid uses scale=1 (no 0.25x GPU double-scale) and smartReframe clears boxScaleX/Y
+  get().selectClip(id);
+  get().applySplitScreenLayout('4_grid');
+  const gridded = get().clips.find((c) => c.id === id);
+  assert.equal(gridded.transform.scale, 1);
+  assert.equal(gridded.transform.boxScaleX, 0.5);
+  assert.equal(gridded.transform.boxScaleY, 0.5);
+  get().smartReframeProject('9:16', false);
+  const reframed = get().clips.find((c) => c.id === id);
+  assert.equal(reframed.transform.boxScaleX, undefined);
+  assert.equal(reframed.transform.boxScaleY, undefined);
+
+  // 4. applySilenceCutsToClip strips transitionIn on tail segments and clamps fades/keyframes
+  get().updateClip(id, {
+    timelineStartMs: 0,
+    durationMs: 4000,
+    sourceStartMs: 0,
+    sourceDurationMs: 4000,
+    transitionIn: { type: 'dissolve', durationMs: 500 },
+    fadeInMs: 400,
+    fadeOutMs: 400,
+  });
+  const removed = get().applySilenceCutsToClip(id, [{ startMs: 1200, endMs: 2200 }]);
+  assert.ok(removed >= 900, `expected >=900ms silence cut, got ${removed}`);
+  const segs = get().clips.filter((c) => c.kind === 'video').sort((a, b) => a.timelineStartMs - b.timelineStartMs);
+  assert.equal(segs.length, 2);
+  assert.ok(segs[0].transitionIn, 'first segment keeps transitionIn');
+  assert.equal(segs[1].transitionIn, undefined, 'tail segment must not duplicate transitionIn');
+  assert.equal(segs[0].fadeOutMs, 0);
+  assert.equal(segs[1].fadeInMs, 0);
+
+  // 5. pasteClipsAtPlayhead handles deleted assets without throwing & spawns a track when all tracks are locked
+  const assetId = segs[0].assetId;
+  get().selectClipIds([segs[0].id, segs[1].id]);
+  get().copySelectedClips();
+  // Lock all video tracks, delete second segment, paste -> should spawn new unlocked video track cleanly
+  for (const tr of get().tracks.filter((t) => t.type === 'video')) {
+    if (!tr.locked) get().toggleTrackFlag(tr.id, 'locked');
+  }
+  get().pasteClipsAtPlayhead();
+  assert.ok(get().tracks.some((t) => t.type === 'video' && !t.locked), 'paste must spawn unlocked track when all locked');
+
+  // 6. addAssetToTimeline recovers when requested trackId does not exist
+  const beforeCount = get().clips.length;
+  get().addAssetToTimeline(assetId, 'track-nonexistent-99', 5000);
+  assert.equal(get().clips.length, beforeCount + 1);
+  const dropped = get().clips[get().clips.length - 1];
+  assert.ok(get().tracks.some((t) => t.id === dropped.trackId), 'clip must land on a real track');
+});
+
+test('Audit Phase B-D real FFmpeg export: rgba minimal caption, soft-light+pop_in, borderRadius+mask+lumakey, varispeed+voiceFX', async () => {
+  const p = project();
+  const vClip = p.clips[0];
+  vClip.durationMs = 1200;
+  vClip.speed = 1.25;
+  vClip.pitchLock = false;
+  vClip.audioFx = { ...vClip.audioFx, voiceChanger: 'deep' };
+  vClip.transform = {
+    ...vClip.transform,
+    blendMode: 'soft-light',
+    borderRadius: 80,
+    opacity: 0.85,
+  };
+  vClip.animation = { inType: 'pop_in', inDurMs: 350, outType: 'none', outDurMs: 300, comboType: 'none', comboIntensity: 0.5 };
+  vClip.mask = { shape: 'circle', x: 0, y: 0, width: 0.8, height: 0.8, feather: 0, rotation: 0, invert: false };
+  vClip.chromaKey = { enabled: true, mode: 'luma_dark', keyColor: '#000000', similarity: 0.08, smoothness: 0.05, spillSuppress: 0 };
+  vClip.videoFx = { impactShake: 0.5, whipBlur: 0.4, mosaic: 0.25 };
+
+  // Add default minimal caption (rgba bgColor) + fadeIn/fadeOut
+  p.tracks.push({ id: 'track-t1', name: 'T1', shortLabel: 'T1', type: 'text', muted: false, solo: false, locked: false, hidden: false, volume: 1 });
+  p.clips.push({
+    id: 'cap-minimal-rgba',
+    trackId: 'track-t1',
+    assetId: null,
+    kind: 'text',
+    name: 'Minimal',
+    timelineStartMs: 0,
+    durationMs: 1000,
+    sourceStartMs: 0,
+    sourceDurationMs: 1000,
+    speed: 1,
+    volume: 1,
+    muted: true,
+    fadeInMs: 150,
+    fadeOutMs: 150,
+    voiceEnhance: false,
+    audioFx: { pan: 0, eqBass: 0, eqMid: 0, eqTreble: 0, denoiseStrength: 0, compressor: false },
+    transform: { ...vClip.transform, blendMode: 'normal', borderRadius: 0, opacity: 1, x: 0, y: 0, scale: 1 },
+    color: { ...vClip.color, enabled: false },
+    textStyle: {
+      text: 'Hello World',
+      preset: 'minimal',
+      fontSize: 44,
+      color: '#F1F3F5',
+      accentColor: '#F28C28',
+      bgColor: 'rgba(11,12,14,0.78)',
+      bold: false,
+      uppercase: false,
+      yPos: 0.82,
+      align: 'center',
+    },
+  });
+
+  const outMp4 = path.join(dir, 'audit-parity-export.mp4');
+  const canGpu = await api.canUseNativeGpuExport(p, { ...opts, outputPath: outMp4, encoder: 'auto' });
+  assert.equal(canGpu, false, 'soft-light + chromaKey + borderRadius + rgba caption must route to FFmpeg');
+  const res = await api.runProjectExport(p, { ...opts, outputPath: outMp4 }, () => {});
+  assert.equal(res.ok, true, `FFmpeg parity export failed: ${res.error}`);
+  assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
+});
+
+test('1-Click Music Themes: 8 animated backdrops, 6 music lyric styles, in-place swap, exportSafety & baked MP4 export', async () => {
+  assert.equal(api.MUSIC_THEMES.length, 8);
+  assert.equal(api.isRichLyricPreset('apple_live'), true);
+  assert.equal(api.isRichLyricPreset('active_pill'), true);
+  assert.equal(api.isRichLyricPreset('poetry_serif'), true);
+  assert.equal(api.isRichLyricPreset('glass_card'), true);
+  assert.equal(api.isRichLyricPreset('word_reveal'), true);
+  assert.equal(api.isRichLyricPreset('beat_pop'), true);
+  assert.equal(api.isRichLyricPreset('minimal'), false);
+
+  // Start fresh audio+lyrics timeline (music-only project)
+  get().resetProject();
+  store.setState({ pushToast() {} });
+  get().addAssets([{ id: 'song-1', kind: 'audio', name: 'Song', durationMs: 3000, filePath: src, hasAudio: true, waveformPeaks: [0.2, 0.8, 0.5, 0.9] }]);
+  get().addAssetToTimeline('song-1', 'track-a2', 0);
+  const capId = get().addTextClip('Dil Ki Baatein', 'minimal', 200, 2000);
+
+  // 1-click apply Apple Aurora -> adds backdrop matching full song & styles lyrics to apple_live
+  const bgId = get().applyMusicTheme('apple_aurora', { styleLyrics: true });
+  const bg1 = get().clips.find((c) => c.id === bgId);
+  assert.ok(bg1 && bg1.kind === 'backdrop');
+  assert.equal(bg1.durationMs, 3000);
+  assert.equal(bg1.backdrop.themeId, 'apple_aurora');
+  assert.equal(get().clips.find((c) => c.id === capId).textStyle.preset, 'apple_live');
+
+  // 1-click switch to Bass Halo -> swaps in-place (still 1 backdrop clip!) & updates lyrics to beat_pop
+  get().applyMusicTheme('bass_halo', { styleLyrics: true });
+  const backdrops = get().clips.filter((c) => c.kind === 'backdrop');
+  assert.equal(backdrops.length, 1);
+  assert.equal(backdrops[0].backdrop.themeId, 'bass_halo');
+  assert.equal(get().clips.find((c) => c.id === capId).textStyle.preset, 'beat_pop');
+
+  // Undo restores Apple Aurora + apple_live cleanly
+  get().undo();
+  assert.equal(get().clips.find((c) => c.id === bgId).backdrop.themeId, 'apple_aurora');
+  assert.equal(get().clips.find((c) => c.id === capId).textStyle.preset, 'apple_live');
+
+  // checkExportInputs accepts backdrop clip without false missing-asset error
+  const payload = get().getProjectPayload();
+  const outMp4 = path.join(dir, 'music-theme-export.mp4');
+  assert.equal(api.checkExportInputs(payload, { ...opts, outputPath: outMp4 }), undefined);
+
+  // Bake a tiny H.264 backdrop loop via beginTitleOverlayEncode(format: 'mp4') and export full video!
+  const enc = api.beginTitleOverlayEncode({ clipId: bgId, width: 160, height: 90, fps: 15, format: 'mp4' });
+  assert.equal(enc.ok, true, enc.error);
+  const rgbaFrame = new Uint8Array(160 * 90 * 4).fill(180);
+  const wf = await api.writeTitleOverlayFrame({ sessionId: enc.sessionId, rgba: rgbaFrame, repeat: 15 });
+  assert.equal(wf.ok, true, wf.error);
+  const done = await api.endTitleOverlayEncode({ sessionId: enc.sessionId });
+  assert.equal(done.ok, true, done.error);
+  assert.ok(fs.existsSync(done.filePath) && fs.statSync(done.filePath).size > 300);
+
+  const expRes = await api.runProjectExport(
+    payload,
+    {
+      ...opts,
+      outputPath: outMp4,
+      backdropMediaPaths: {
+        [bgId]: { filePath: done.filePath, width: 160, height: 90, fps: 15, durationMs: 1000, loop: true },
+      },
+    },
+    () => {}
+  );
+  assert.equal(expRes.ok, true, `Music theme export failed: ${expRes.error}`);
+  assert.ok(fs.existsSync(outMp4) && fs.statSync(outMp4).size > 1000);
+  api.cleanupTitleOverlays([done.filePath]);
 });

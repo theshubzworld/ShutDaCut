@@ -1,3 +1,5 @@
+import { evaluateClipVolume } from './keyframes';
+import { sourceOffsetMs } from './speedCurves';
 import type { MediaAsset, TimelineClip, Track } from './types';
 
 export interface AudioCrossfadeOverlap {
@@ -45,6 +47,7 @@ export function detectAudioCrossfades(
   tracks: Track[]
 ): AudioCrossfadeOverlap[] {
   const trackMap = new Map(tracks.map((t) => [t.id, t]));
+  const solo = tracks.some(t => t.type !== 'text' && t.solo);
   const audioClips = clips
     .filter((c) => c.kind === 'audio' && !c.disabled && !c.muted)
     .sort((a, b) => a.timelineStartMs - b.timelineStartMs);
@@ -55,28 +58,18 @@ export function detectAudioCrossfades(
   for (let i = 0; i < audioClips.length; i++) {
     const a = audioClips[i];
     const trA = trackMap.get(a.trackId);
-    if (!trA || trA.muted) continue;
+    if (!trA || trA.muted || (solo && !trA.solo)) continue;
     const aEnd = a.timelineStartMs + a.durationMs;
 
     for (let j = i + 1; j < audioClips.length; j++) {
       const b = audioClips[j];
       if (b.timelineStartMs >= aEnd - 25) break; // sorted by timelineStartMs
       const trB = trackMap.get(b.trackId);
-      if (!trB || trB.muted) continue;
+      if (!trB || trB.muted || (solo && !trB.solo)) continue;
 
       const sameTrack = a.trackId === b.trackId;
       const bothMusic = isMusicTrack(trA) && isMusicTrack(trB);
       if (!sameTrack && !bothMusic) continue;
-
-      // Skip identical continuous blade-split siblings
-      if (
-        sameTrack &&
-        a.assetId &&
-        a.assetId === b.assetId &&
-        Math.abs(a.sourceStartMs + a.durationMs * a.speed - b.sourceStartMs) < 50
-      ) {
-        continue;
-      }
 
       const bEnd = b.timelineStartMs + b.durationMs;
       const ovStart = Math.max(a.timelineStartMs, b.timelineStartMs);
@@ -143,13 +136,16 @@ export function evaluateSpeechActivityAt(
   assetMap: Map<string, MediaAsset>
 ): number {
   const trackMap = new Map(tracks.map((t) => [t.id, t]));
+  const solo = tracks.some(t => t.type !== 'text' && t.solo);
   let maxEnergy = 0;
 
   for (const clip of clips) {
-    if (clip.disabled || clip.muted || clip.volume <= 0.01) continue;
+    if (clip.disabled || clip.muted) continue;
     if (clip.kind !== 'audio' && clip.kind !== 'video') continue;
+    const dynVol = evaluateClipVolume(clip, timeMs);
+    if (dynVol <= 0.01) continue;
     const tr = trackMap.get(clip.trackId);
-    if (!tr || tr.muted || !isDialogueSourceTrack(tr)) continue;
+    if (!tr || tr.muted || (tr.type === 'video' && tr.hidden) || (solo && !tr.solo) || !isDialogueSourceTrack(tr)) continue;
     if (tr.volume !== undefined && tr.volume <= 0.01) continue;
     if (!clip.assetId) continue;
 
@@ -169,14 +165,14 @@ export function evaluateSpeechActivityAt(
       boundaryEnv = Math.max(0, 1 - (timeMs - (clip.timelineStartMs + clip.durationMs)) / padMs);
     }
 
-    if (asset.waveformPeaks.length === 0) {
+    if (!asset.waveformPeaks?.length) {
       maxEnergy = Math.max(maxEnergy, boundaryEnv);
       continue;
     }
 
     // Sample a ±160ms neighborhood of waveform peaks so ducking holds smoothly between syllables
     const clampedTl = Math.max(clip.timelineStartMs, Math.min(clip.timelineStartMs + clip.durationMs, timeMs));
-    const centerSrcMs = clip.sourceStartMs + (clampedTl - clip.timelineStartMs) * clip.speed;
+    const centerSrcMs = clip.sourceStartMs + sourceOffsetMs(clip, clampedTl - clip.timelineStartMs);
     const durMs = Math.max(1, asset.durationMs);
     const total = asset.waveformPeaks.length;
     const idxCenter = Math.floor((centerSrcMs / durMs) * total);
@@ -186,7 +182,7 @@ export function evaluateSpeechActivityAt(
       if (asset.waveformPeaks[i] > localPeak) localPeak = asset.waveformPeaks[i];
     }
 
-    const scaled = localPeak * clip.volume * (tr.volume ?? 1) * boundaryEnv;
+    const scaled = localPeak * dynVol * (tr.volume ?? 1) * boundaryEnv;
     if (scaled > maxEnergy) maxEnergy = scaled;
   }
 

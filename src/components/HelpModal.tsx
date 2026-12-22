@@ -85,7 +85,7 @@ const WORKFLOW_RECIPES: WorkflowRecipe[] = [
       {
         heading: '2. Generate Word-Synced Karaoke Captions (Groq Whisper)',
         detail:
-          'Switch top mode to Script, enter your free Groq API key once, and click Generate Subtitles (supports fast English speech and Hindi/Hinglish song lyrics). Synced captions land directly on T1.',
+          'Ctrl+Click the clips you want, then open Script and check the selection count. For songs, choose Song Lyrics and the sung language. Generate sends the selected audio ranges to Groq using your key. Choose Local only to use an installed Whisper model offline.',
       },
       {
         heading: '3. Open with a Scroll-Stopping Hook Title',

@@ -47,16 +47,16 @@ Edit and export on your PC, even offline. Use ShutDaCut for personal projects, m
 
 ## 🚀 Quick start
 
-1. [Download ShutDaCut v0.8.15 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.15/ShutDaCut.Setup.0.8.15.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
+1. [Download ShutDaCut v0.8.26 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.8.26/ShutDaCut.Setup.0.8.26.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
 2. Install the editor and open **Sample Kit** to try a ready-made timeline, or drag your clips into the **Media Pool**.
-3. Press `Space` to play, `C` to split a clip and `Ctrl+E` to export an MP4.
+3. Press `Space` to play, `C` to split a clip and `Ctrl+E` to export an MP4 or audio master (MP3, WAV, FLAC, Opus, M4A).
 
 <details>
-<summary>Verify the unsigned v0.8.15 installer</summary>
+<summary>Verify the unsigned v0.8.26 installer</summary>
 
-In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.8.15.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
+In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.8.26.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
 
-`4dd7993199ccd06342e66179c5ba6ed4247d21a4ab840c91bca7365b0ab815bf`
+`f406bdff6c4801742e07b860198567fa4cd90af85ae0bf143fc0f57b3481577a`
 
 </details>
 
@@ -69,7 +69,7 @@ In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.
 | ✂️ Cut a video | Stack video, audio and title tracks. Trim by frame, close gaps and add transitions. |
 | 🎙️ Clean up a recording | Remove long pauses with **Cut Da Silence** and compare the original voice with **Studio Voice Polish**. |
 | 🎵 Edit to music | Sync clips by their audio waveforms, detect beats and snap cuts to the music. |
-| 💬 Add captions | Transcribe with local Whisper, highlight words as they’re spoken and export an `.srt` file. [Set up captions](#-groq-whisper-subtitles--lyrics) |
+| 💬 Add captions | Transcribe with Groq Cloud or local Whisper, highlight words as they’re spoken and export an `.srt` file. [Set up captions](#-groq-whisper-subtitles--lyrics) |
 | 🔤 Animate titles | Choose from **100 motion titles**, load your own fonts and highlight key words on supported templates. |
 | 🎨 Match colors across shots | Preview `.cube` LUTs, compare before and after, or grade several clips with one adjustment layer. |
 | 🎬 Control motion | Use keyframes for zooms and fades, change speed with curves and stabilize shaky footage. |
@@ -193,9 +193,17 @@ The local bridge listens on `127.0.0.1`. You can pause it in the MCP panel.
 
 ## 🎤 Groq Whisper subtitles & lyrics
 
-Transcription defaults to **Local only** in the Script panel and in MCP. Install faster-whisper or openai-whisper and cache the model locally first. The default model is `base`. The environment variable `SHUTDACUT_LOCAL_WHISPER_MODEL` selects a different installed model.
+The Script panel opens with **Groq cloud** selected. Enter your [Groq key](https://console.groq.com/keys), then Ctrl+Click the audio or video clips you want. Check the clip count and total source duration. Choose **Song Lyrics** for music and set the sung language if known. Clicking **Generate** sends each selected clip’s audio range to Groq separately. This includes overlapping or muted clips. Translation sends caption text to Groq.
 
-To use cloud transcription, choose **Groq cloud** and enter your [Groq key](https://console.groq.com/keys). This sends the selected audio segment to Groq. Translation sends caption text to Groq. MCP callers must explicitly request `provider: "groq"` for cloud transcription. Remove the saved key in the Script panel. A key configured separately in the environment remains there.
+Song Lyrics uses Whisper large-v3 by default. It filters likely non-vocal sections and estimates word timings for lines that have only segment timestamps. Check instrumental breaks and overlapping vocals before export. Matching simultaneous lines appear once. Use Undo to revert the batch. If one clip fails, the panel reports it and preserves its previous captions.
+
+The default **Hormozi** preset highlights the current word and clears the highlight during pauses. **Karaoke** fills the line progressively. SRT files contain line timestamps and plain text.
+
+Moving, trimming, splitting or deleting the song also updates its linked lyrics. Unlock the caption track before making those edits. To adjust a single line, drag the caption itself. **Re-Sync Captions** rebuilds unedited lines from saved word timings and keeps the existing preset. It runs locally without another Groq request. Older projects that already have incorrect timings may need a new transcription if they lack the original source timestamps.
+
+Spelling corrections and translations with the same word count reuse the original word times. When the count changes, check the estimated timing against the vocals.
+
+Choose **Local only** for offline transcription. Install faster-whisper or openai-whisper and cache the model locally first. The default model is `base`. The environment variable `SHUTDACUT_LOCAL_WHISPER_MODEL` selects a different installed model. Cloud errors do not switch providers. MCP callers must explicitly request `provider: "groq"` for cloud transcription. Remove the saved key in the Script panel. A key configured separately in the environment remains there.
 
 ---
 

@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,19 @@ import type {
   GroqTranslateResult,
 } from '../shared/types';
 import { resolveFfmpegPath } from './mediaProbe';
+import { cleanLyrics, isCredit, mergeReview, musicTag, planReview, reviewLanguage } from './lyricReview';
+import {
+  buildLyricsPromptHint,
+  buildVocalEnvelope20ms,
+  buildVocalFocusFilter,
+  detectLanguageFromText,
+  filterPromptEchoWords,
+  isRepeatedWordLoop,
+  planVocalChunks,
+  probeMediaLyricsMeta,
+  refineLyricTimings,
+  type RawTimedWord,
+} from './lyricAlign';
 
 const execFileAsync = promisify(execFile);
 const GROQ_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
@@ -68,9 +82,10 @@ export function saveGroqKey(key: string): void {
   fs.writeFileSync(p, JSON.stringify(current, null, 2), 'utf8');
 }
 
-async function extractCompactMp3(req: GroqTranscribeRequest, bitrateKbps: number): Promise<string> {
+async function extractAudio(req: GroqTranscribeRequest, format: 'flac' | 64 | 32, focusVoice = false): Promise<string> {
   const ffmpeg = resolveFfmpegPath();
-  const outMp3 = path.join(os.tmpdir(), `shutdacut-groq-${Date.now()}-${bitrateKbps}k.mp3`);
+  const output = path.join(os.tmpdir(), 'shutdacut-groq-' + randomUUID() + (format === 'flac' ? '.flac' : '.mp3'));
+  const durSec = req.sourceDurationMs ? req.sourceDurationMs / 1000 : undefined;
   await execFileAsync(
     ffmpeg,
     [
@@ -78,32 +93,251 @@ async function extractCompactMp3(req: GroqTranscribeRequest, bitrateKbps: number
       '-hide_banner',
       '-loglevel',
       'error',
+      ...(req.sourceStartMs ? ['-ss', (req.sourceStartMs / 1000).toFixed(6)] : []),
       '-i',
       req.filePath,
-      ...(req.sourceStartMs ? ['-ss', (req.sourceStartMs / 1000).toFixed(6)] : []),
-      ...(req.sourceDurationMs ? ['-t', (req.sourceDurationMs / 1000).toFixed(6)] : []),
       '-vn',
+      // Emphasize centre vocal presence while compensating ~33ms dialoguenhance FFT latency.
+      ...(focusVoice ? ['-af', buildVocalFocusFilter()] : []),
       '-ac',
       '1',
       '-ar',
       '16000',
+      ...(durSec ? ['-t', durSec.toFixed(6)] : []),
       '-c:a',
-      'libmp3lame',
-      '-b:a',
-      `${bitrateKbps}k`,
-      outMp3,
+      ...(format === 'flac' ? ['flac', '-sample_fmt', 's16'] : ['libmp3lame', '-b:a', format + 'k']),
+      output,
     ],
-    { timeout: 60000 }
-  );
-  return outMp3;
+    { timeout: 60000, windowsHide: true }
+  ).catch(error => {
+    fs.rmSync(output, { force: true });
+    throw error;
+  });
+  return output;
+}
+
+function spawnFfmpegPcm(ffmpeg: string, args: string[]): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(ffmpeg, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const chunks: Buffer[] = [];
+    let errText = '';
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch { /* ignore */ }
+      reject(new Error('Audio decode timed out'));
+    }, 90_000);
+    proc.stdout.on('data', (c: Buffer) => chunks.push(c));
+    proc.stderr.on('data', (c: Buffer) => { errText = (errText + c.toString()).slice(-1024); });
+    proc.once('error', (err) => { clearTimeout(timer); reject(err); });
+    proc.once('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0 && chunks.length > 0) resolve(Buffer.concat(chunks));
+      else reject(new Error(errText.trim() || 'Could not extract audio stream'));
+    });
+  });
+}
+
+async function extractVocalPcm16k(filePath: string, sourceStartMs = 0, sourceDurationMs?: number): Promise<Buffer> {
+  const ffmpeg = resolveFfmpegPath();
+  const durSec = sourceDurationMs && sourceDurationMs > 0 ? sourceDurationMs / 1000 : undefined;
+  const inputArgs = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    ...(sourceStartMs > 0 ? ['-ss', (sourceStartMs / 1000).toFixed(6)] : []),
+    '-i',
+    filePath,
+    '-vn',
+  ];
+  try {
+    return await spawnFfmpegPcm(ffmpeg, [
+      ...inputArgs,
+      '-af',
+      buildVocalFocusFilter(),
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      ...(durSec ? ['-t', durSec.toFixed(6)] : []),
+      '-f',
+      's16le',
+      'pipe:1',
+    ]);
+  } catch {
+    // Fallback if stream fails dialoguenhance: clean vocal bandpass without changing timebase
+    return await spawnFfmpegPcm(ffmpeg, [
+      ...inputArgs,
+      '-af',
+      'highpass=f=125,lowpass=f=6800',
+      '-ac',
+      '1',
+      '-ar',
+      '16000',
+      ...(durSec ? ['-t', durSec.toFixed(6)] : []),
+      '-f',
+      's16le',
+      'pipe:1',
+    ]);
+  }
+}
+
+async function encodePcmSliceToFile(
+  pcmBuf: Buffer,
+  startMs: number,
+  endMs: number,
+  format: 'flac' | 64 | 32
+): Promise<string> {
+  const ffmpeg = resolveFfmpegPath();
+  const b0 = Math.max(0, Math.floor(startMs * 16) * 2);
+  const b1 = Math.min(pcmBuf.length, Math.floor(endMs * 16) * 2);
+  const slice = pcmBuf.subarray(b0, b1);
+  const output = path.join(os.tmpdir(), 'shutdacut-groq-' + randomUUID() + (format === 'flac' ? '.flac' : '.mp3'));
+
+  await new Promise<void>((resolve, reject) => {
+    const proc = spawn(
+      ffmpeg,
+      [
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        's16le',
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-i',
+        'pipe:0',
+        '-c:a',
+        ...(format === 'flac' ? ['flac', '-sample_fmt', 's16'] : ['libmp3lame', '-b:a', format + 'k']),
+        output,
+      ],
+      { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }
+    );
+    let errText = '';
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch { /* ignore */ }
+      reject(new Error('Audio encode timed out'));
+    }, 60_000);
+    proc.stderr.on('data', (c: Buffer) => { errText = (errText + c.toString()).slice(-1024); });
+    proc.once('error', (err) => { clearTimeout(timer); reject(err); });
+    proc.once('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(errText.trim() || 'Audio encode failed'));
+    });
+    proc.stdin.on('error', () => { /* ignore EPIPE if ffmpeg exits early */ });
+    proc.stdin.end(slice);
+  }).catch((err) => {
+    fs.rmSync(output, { force: true });
+    throw err;
+  });
+
+  return output;
 }
 
 interface GroqVerboseJson {
   text?: string;
   language?: string;
   words?: Array<{ word?: string; start?: number; end?: number }>;
-  segments?: Array<{ start?: number; end?: number; text?: string }>;
+  segments?: Array<{ start?: number; end?: number; text?: string; no_speech_prob?: number; avg_logprob?: number }>;
   error?: { message?: string };
+}
+
+function timedWords(data: GroqVerboseJson, req: GroqTranscribeRequest, chunkDurationMs?: number): GroqTranscribeWord[] {
+  const lyrics = req.mode === 'lyrics';
+  const limit = chunkDurationMs ?? req.sourceDurationMs ?? Infinity;
+  const segments = (data.segments ?? []).flatMap(seg => {
+    const start = Math.max(0, Math.round(Number(seg.start) * 1000));
+    const end = Math.round(Number(seg.end) * 1000);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+    const text = (seg.text || '').trim();
+    const lp = seg.avg_logprob ?? 0;
+    const nsp = seg.no_speech_prob ?? 0;
+    const loopHallucination =
+      lyrics &&
+      isRepeatedWordLoop(text) &&
+      (lp < -0.35 || /^\s*प्रश्न(?:\s+प्रश्न)+\s*$/u.test(text));
+    // Singing often scores poorly on one metric. Require both signals before dropping text,
+    // or clear repeated-word silence loops / music tags / credits.
+    const reject = lyrics && (musicTag.test(text) || isCredit(text) || loopHallucination ||
+      (nsp >= 0.6 && lp < -1) || (nsp >= 0.85 && lp < -0.5));
+    return [{ start, end, text, reject, covered: false }];
+  }).sort((a, b) => a.start - b.start);
+
+  const rawList: RawTimedWord[] = [];
+  const add = (word: string, startMs: number, endMs: number, rawDurMs: number, lineStart = false) => {
+    if (!word || (lyrics && musicTag.test(word)) || startMs >= limit || endMs <= startMs) return;
+    rawList.push({
+      word,
+      startMs,
+      endMs: Math.min(endMs, limit),
+      rawDurMs,
+      ...(lyrics && lineStart ? { lineStart: true } : {}),
+    });
+  };
+  let cursor = 0;
+  for (const w of [...(data.words ?? [])].sort((a, b) => Number(a.start) - Number(b.start))) {
+    const start = Math.max(0, Math.round(Number(w.start) * 1000));
+    const end = Math.round(Number(w.end) * 1000);
+    const rawDur = Math.max(0, end - start);
+    const word = w.word?.trim();
+    if (!word || !Number.isFinite(start) || !Number.isFinite(end) || end < start) continue;
+    while (cursor < segments.length && segments[cursor].end <= start) cursor++;
+    // Word boundaries can straddle a segment boundary. Use the greatest overlap.
+    let best: (typeof segments)[number] | undefined;
+    let overlap = 0;
+    for (let i = cursor; i < segments.length && segments[i].start < Math.max(start + 1, end); i++) {
+      const seg = segments[i];
+      const span = Math.min(seg.end, Math.max(start + 1, end)) - Math.max(seg.start, start);
+      if (span > overlap) { best = seg; overlap = span; }
+    }
+    if (best?.reject) continue;
+    const first = best && !best.covered;
+    if (best) best.covered = true;
+    // A first word can reach backwards into the preceding instrumental.
+    // Use the line boundaries when a lyric timestamp extends outside them.
+    if (lyrics && best) {
+      const onset = Math.max(start, best.start);
+      add(word, onset, Math.min(best.end, Math.max(onset + 80, end)), rawDur, first);
+    } else {
+      add(word, start, Math.max(start + 80, end), rawDur);
+    }
+  }
+  // Some responses have word timings for only part of the song. Interpolate
+  // within each uncovered line, never across a gap between lines.
+  for (const seg of segments) {
+    if (seg.reject || seg.covered || !seg.text) continue;
+    const parts = seg.text.split(/\s+/);
+    const step = (seg.end - seg.start) / parts.length;
+    parts.forEach((part, i) =>
+      add(part, Math.round(seg.start + i * step), Math.round(seg.start + (i + 1) * step), Math.max(80, Math.round(step)), i === 0)
+    );
+  }
+  rawList.sort((a, b) => a.startMs - b.startMs);
+  if (lyrics) {
+    // Strip multi-word credits (e.g. "İzlediğiniz için teşekkür ederim.") BEFORE dropping >8s stretched tokens,
+    // so credit phrases whose last token stretched over silence are still matched as a whole phrase.
+    const creditFree: RawTimedWord[] = [];
+    for (let i = 0; i < rawList.length; ) {
+      let skip = 0;
+      for (let n = 1; n <= 7 && i + n <= rawList.length; n++) {
+        if (n > 1 && rawList[i + n - 1].startMs - rawList[i + n - 2].endMs > 1500) break;
+        const phrase = rawList.slice(i, i + n).map((item) => item.word).join(' ');
+        if (isCredit(phrase)) {
+          skip = n;
+          break;
+        }
+      }
+      if (skip) {
+        i += skip;
+        continue;
+      }
+      creditFree.push(rawList[i++]);
+    }
+    return filterPromptEchoWords(creditFree, Number.isFinite(limit) ? limit : 0);
+  }
+  return rawList.map(({ word, startMs, endMs }) => ({ word, startMs, endMs }));
 }
 
 interface LocalWhisperJson {
@@ -287,7 +521,259 @@ async function transcribeLocalWhisperFallback(
   };
 }
 
+async function sendAudioFileToGroq(
+  audioPath: string,
+  req: GroqTranscribeRequest,
+  apiKey: string,
+  chunkDurationMs?: number
+): Promise<GroqTranscribeResult & { rejectedCredit?: boolean }> {
+  const t0 = Date.now();
+  const audioBuf = fs.readFileSync(audioPath);
+  const flac = audioPath.endsWith('.flac');
+  const form = new FormData();
+  const blob = new Blob([audioBuf], { type: flac ? 'audio/flac' : 'audio/mpeg' });
+  form.append('file', blob, flac ? 'audio.flac' : 'audio.mp3');
+  form.append('model', req.model || (req.mode === 'lyrics' ? 'whisper-large-v3' : 'whisper-large-v3-turbo'));
+  form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'word');
+  form.append('timestamp_granularities[]', 'segment');
+  form.append('temperature', '0');
+
+  if (req.language && req.language !== 'auto') {
+    form.append('language', req.language);
+  }
+  // Only send prompt when user supplies a hint or embedded lyrics exist so auto-detect never biases toward English
+  if (req.promptHint?.trim()) {
+    form.append('prompt', req.promptHint.trim().slice(0, 800));
+  }
+
+  const resp = await fetch(GROQ_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(180_000),
+  });
+
+  const rawText = await resp.text();
+  let data: GroqVerboseJson = {};
+  try {
+    data = JSON.parse(rawText) as GroqVerboseJson;
+  } catch {
+    // non-JSON response body
+  }
+
+  if (!resp.ok) {
+    const apiMsg = data?.error?.message || rawText.slice(0, 220) || `HTTP ${resp.status}`;
+    const groqError =
+      resp.status === 401
+        ? 'Invalid Groq API key (401).'
+        : resp.status === 429
+          ? `Groq rate limit reached (429): ${apiMsg}`
+          : `Groq API error (${resp.status}): ${apiMsg}`;
+    return { ok: false, words: [], elapsedMs: Date.now() - t0, error: groqError };
+  }
+
+  if (!Array.isArray(data.words) && !Array.isArray(data.segments)) {
+    return { ok: false, words: [], elapsedMs: Date.now() - t0, error: 'Groq returned no usable timestamps.' };
+  }
+
+  const words = timedWords(data, req, chunkDurationMs);
+  return {
+    ok: true,
+    words,
+    ...(req.mode === 'lyrics' ? { rejectedCredit: data.segments?.some(seg => isCredit(seg.text || '')) } : {}),
+    fullText: words.map((w) => w.word).join(' '),
+    language: data.language,
+    elapsedMs: Date.now() - t0,
+  };
+}
+
+async function transcribeLyricsGroq(req: GroqTranscribeRequest, started: number): Promise<GroqTranscribeResult> {
+  const apiKey = req.apiKey?.trim();
+  if (!apiKey) {
+    return { ok: false, words: [], elapsedMs: 0, error: 'Enter a Groq key or choose Local only.' };
+  }
+  if ((req.sourceStartMs !== undefined && !(Number.isFinite(req.sourceStartMs) && req.sourceStartMs >= 0)) ||
+      (req.sourceDurationMs !== undefined && !(Number.isFinite(req.sourceDurationMs) && req.sourceDurationMs > 0))) {
+    return { ok: false, words: [], elapsedMs: 0, error: 'Invalid transcription range.' };
+  }
+  if (!req.filePath || !fs.existsSync(req.filePath)) {
+    return { ok: false, words: [], elapsedMs: Date.now() - started, error: 'Source media file not found.' };
+  }
+
+  // Probe embedded ID3/MP4 lyrics metadata once so Whisper gets exact spelling/script hints
+  // and Auto Lang can detect Hindi/Punjabi/Urdu before Pass 1.
+  const meta = await probeMediaLyricsMeta(req.filePath);
+  const autoPrompt = !req.promptHint?.trim()
+    ? buildLyricsPromptHint(meta.lyrics, req.sourceStartMs ?? 0, req.sourceDurationMs ?? 0, meta.totalDurationMs)
+    : '';
+  const effectivePrompt = req.promptHint?.trim() || autoPrompt || undefined;
+  const inferredLang =
+    (!req.language || req.language === 'auto')
+      ? detectLanguageFromText(req.promptHint?.trim() || meta.lyrics)
+      : undefined;
+  const effectiveReq: GroqTranscribeRequest = {
+    ...req,
+    language: inferredLang || req.language,
+    promptHint: effectivePrompt,
+  };
+
+  let pcmBuf: Buffer;
+  try {
+    pcmBuf = await extractVocalPcm16k(req.filePath, req.sourceStartMs ?? 0, req.sourceDurationMs);
+  } catch (err) {
+    return {
+      ok: false,
+      words: [],
+      elapsedMs: Date.now() - started,
+      error: `Transcription failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (pcmBuf.length < 512) {
+    return { ok: false, words: [], elapsedMs: Date.now() - started, error: 'No audio track found in the selected clip.' };
+  }
+
+  const actualDurMs = Math.round((pcmBuf.length / 2 / 16000) * 1000);
+  const clipDurMs = req.sourceDurationMs ? Math.min(req.sourceDurationMs, actualDurMs + 100) : actualDurMs;
+  const env20ms = buildVocalEnvelope20ms(pcmBuf);
+  const chunks = planVocalChunks(env20ms, clipDurMs);
+
+  const normalizeWord = (s: string) => s.normalize().toLowerCase().replace(/[\p{P}\s]+/gu, '').trim();
+  const mergedWords: GroqTranscribeWord[] = [];
+  let language: string | undefined;
+  let rejectedCredit = false;
+  let lastError = '';
+
+  for (const ch of chunks) {
+    let chunkPath = '';
+    try {
+      const chDurMs = ch.endMs - ch.startMs;
+      // Pick FLAC by default for songs; only fall back to MP3 if chunk somehow exceeds 24 MB.
+      const initialFmt: 'flac' | 64 = chDurMs > 12 * 60 * 1000 ? 64 : 'flac';
+      chunkPath = await encodePcmSliceToFile(pcmBuf, ch.startMs, ch.endMs, initialFmt);
+      for (const bitrate of [64, 32] as const) {
+        if (fs.statSync(chunkPath).size <= MAX_UPLOAD_BYTES) break;
+        if (bitrate === 64 && !chunkPath.endsWith('.flac')) continue;
+        fs.rmSync(chunkPath, { force: true });
+        chunkPath = await encodePcmSliceToFile(pcmBuf, ch.startMs, ch.endMs, bitrate);
+      }
+      if (fs.statSync(chunkPath).size > MAX_UPLOAD_BYTES) {
+        return {
+          ok: false,
+          words: [],
+          elapsedMs: Date.now() - started,
+          error: 'Extracted audio exceeds the 24 MB upload budget. Select a shorter clip.',
+        };
+      }
+
+      const res = await sendAudioFileToGroq(chunkPath, effectiveReq, apiKey, chDurMs);
+      if (!res.ok) {
+        // Hard errors (auth / quota / single chunk) fail fast immediately.
+        if (chunks.length === 1 || /401|429/.test(res.error || '')) {
+          return { ok: false, words: [], elapsedMs: Date.now() - started, error: res.error };
+        }
+        lastError = res.error || 'Groq chunk failed';
+        continue;
+      }
+      if (!language && res.language) language = res.language;
+      if (res.rejectedCredit) rejectedCredit = true;
+
+      for (let i = 0; i < res.words.length; i++) {
+        const w = res.words[i];
+        const shifted: GroqTranscribeWord = {
+          ...w,
+          startMs: ch.startMs + w.startMs,
+          endMs: Math.min(clipDurMs, ch.startMs + w.endMs),
+          ...(i === 0 ? { lineStart: true } : {}),
+        };
+        if (shifted.endMs <= shifted.startMs) continue;
+        // Deduplicate identical word repeated right across a chunk boundary seam.
+        const prev = mergedWords.at(-1);
+        if (
+          i === 0 &&
+          prev &&
+          shifted.startMs - prev.endMs <= 350 &&
+          normalizeWord(prev.word) &&
+          normalizeWord(prev.word) === normalizeWord(shifted.word)
+        ) {
+          // Keep the cleaner, tighter word (usually the new chunk's onset rather than the previous chunk's stretched tail)
+          if (shifted.endMs - shifted.startMs < prev.endMs - prev.startMs) {
+            mergedWords[mergedWords.length - 1] = shifted;
+          }
+          continue;
+        }
+        mergedWords.push(shifted);
+      }
+    } catch (err) {
+      const msg = `Groq request failed: ${err instanceof Error ? err.message : String(err)}`;
+      if (chunks.length === 1) {
+        return { ok: false, words: [], elapsedMs: Date.now() - started, error: msg };
+      }
+      lastError = msg;
+    } finally {
+      if (chunkPath) fs.rmSync(chunkPath, { force: true });
+    }
+  }
+
+  let words = refineLyricTimings(cleanLyrics(mergedWords), env20ms);
+  let notice: string | undefined;
+
+  // Fallback bounded 28s recheck only when single-chunk auto-detection failed or returned empty/credit-only.
+  if (chunks.length === 1 || !words.length) {
+    const review = planReview(words, clipDurMs, rejectedCredit);
+    words = review.words;
+    if (review.suspicious) notice = 'Filtered suspect lyrics. Check the intro and outro.';
+    if (review.window && effectiveReq.reviewLyrics !== false && (!words.length || chunks.length === 1)) {
+      const { startMs, endMs } = review.window;
+      const retry = await transcribeRange(
+        {
+          ...effectiveReq,
+          sourceStartMs: (req.sourceStartMs ?? 0) + startMs,
+          sourceDurationMs: endMs - startMs,
+          language: reviewLanguage(effectiveReq, words.length ? language : undefined),
+        },
+        true
+      );
+      const where = (startMs / 1000).toFixed(1) + '–' + (endMs / 1000).toFixed(1) + 's';
+      if (retry.ok) {
+        const merged = refineLyricTimings(mergeReview(words, retry.words, review.window), env20ms);
+        const added = merged.length - words.length;
+        if (!words.length && added) language = retry.language;
+        words = merged;
+        notice = 'Rechecked ' + where + ' in source clip. ' + (added ? 'Recovered ' + added + ' words.' : 'No extra lines confirmed.');
+      } else {
+        notice = 'Could not recheck ' + where + '. ' + retry.error;
+      }
+    }
+  }
+
+  if (!words.length) {
+    return {
+      ok: false,
+      words: [],
+      elapsedMs: Date.now() - started,
+      error: lastError || ('No reliable lyrics detected. Choose the sung language or trim to a verse. ' + (notice ?? '')),
+    };
+  }
+  return {
+    ok: true,
+    words,
+    language,
+    fullText: words.map((w) => w.word).join(' '),
+    notice,
+    elapsedMs: Date.now() - started,
+  };
+}
+
 export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<GroqTranscribeResult> {
+  const started = Date.now();
+  if (req.mode === 'lyrics' && req.provider === 'groq') {
+    return transcribeLyricsGroq(req, started);
+  }
+  return transcribeRange(req);
+}
+
+async function transcribeRange(req: GroqTranscribeRequest, focusVoice = false): Promise<GroqTranscribeResult & { rejectedCredit?: boolean }> {
   const t0 = Date.now();
   const apiKey = req.provider === 'groq' ? req.apiKey?.trim() : undefined;
   if (req.provider === 'groq' && !apiKey) {
@@ -301,13 +787,12 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
     return { ok: false, words: [], elapsedMs: Date.now() - t0, error: 'Source media file not found.' };
   }
 
-  let mp3Path = '';
-  let groqError = !apiKey
-    ? 'No Groq API key configured.'
-    : '';
+  let audioPath = '';
+  let groqError = '';
   try {
-    mp3Path = await extractCompactMp3(req, 64);
-    if (!fs.existsSync(mp3Path) || fs.statSync(mp3Path).size < 256) {
+    // Avoid an extra lossy encode for songs. Fall back to compact audio for long selections.
+    audioPath = await extractAudio(req, apiKey && req.mode === 'lyrics' ? 'flac' : 64, focusVoice);
+    if (!fs.existsSync(audioPath) || fs.statSync(audioPath).size < 256) {
       return {
         ok: false,
         words: [],
@@ -318,113 +803,30 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
 
     if (apiKey) {
       try {
-        if (fs.statSync(mp3Path).size > MAX_UPLOAD_BYTES) {
-          fs.rmSync(mp3Path, { force: true });
-          mp3Path = await extractCompactMp3(req, 32);
+        for (const bitrate of [64, 32] as const) {
+          if (fs.statSync(audioPath).size <= MAX_UPLOAD_BYTES) break;
+          if (bitrate === 64 && !audioPath.endsWith('.flac')) continue;
+          fs.rmSync(audioPath, { force: true });
+          audioPath = await extractAudio(req, bitrate, focusVoice);
         }
-        const audioBuf = fs.readFileSync(mp3Path);
-        if (audioBuf.length > MAX_UPLOAD_BYTES) {
-          groqError = 'Extracted audio exceeds Groq 24 MB upload limit.';
+        if (fs.statSync(audioPath).size > MAX_UPLOAD_BYTES) {
+          groqError = 'Extracted audio exceeds the 24 MB upload budget. Select a shorter clip.';
         } else {
-          const form = new FormData();
-          const blob = new Blob([audioBuf], { type: 'audio/mpeg' });
-          form.append('file', blob, 'audio.mp3');
-          form.append('model', req.model || 'whisper-large-v3-turbo');
-          form.append('response_format', 'verbose_json');
-          form.append('timestamp_granularities[]', 'word');
-          form.append('timestamp_granularities[]', 'segment');
-          // Deterministic temperature=0 prevents timestamp drift and lyric hallucinations (Recordme pattern)
-          form.append('temperature', '0');
-
-          if (req.language && req.language !== 'auto') {
-            form.append('language', req.language);
-          }
-          // Only send prompt when user supplies a hint so auto-detect never biases toward English
-          if (req.promptHint?.trim()) {
-            form.append('prompt', req.promptHint.trim().slice(0, 800));
-          }
-
-          const resp = await fetch(GROQ_URL, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${apiKey}` },
-            body: form,
-          });
-
-          const rawText = await resp.text();
-          let data: GroqVerboseJson = {};
-          try {
-            data = JSON.parse(rawText) as GroqVerboseJson;
-          } catch {
-            // non-JSON response body
-          }
-
-          if (!resp.ok) {
-            const apiMsg = data?.error?.message || rawText.slice(0, 220) || `HTTP ${resp.status}`;
-            groqError =
-              resp.status === 401
-                ? 'Invalid Groq API key (401).'
-                : resp.status === 429
-                  ? `Groq rate limit reached (429): ${apiMsg}`
-                  : `Groq API error (${resp.status}): ${apiMsg}`;
-          } else {
-            let words: GroqTranscribeWord[] = (data.words || [])
-              .map((w) => {
-                const startMs = Math.max(0, Math.round(Number(w.start || 0) * 1000));
-                const endMs = Math.max(startMs + 80, Math.round(Number(w.end || 0) * 1000));
-                return {
-                  word: String(w.word || '').trim(),
-                  startMs,
-                  endMs,
-                };
-              })
-              .filter((w) => w.word.length > 0);
-
-            // Fallback to segments if Groq returned segment timings only
-            if (words.length === 0 && Array.isArray(data.segments)) {
-              const segWords: GroqTranscribeWord[] = [];
-              for (const seg of data.segments) {
-                const parts = String(seg.text || '')
-                  .trim()
-                  .split(/\s+/)
-                  .filter(Boolean);
-                if (parts.length === 0) continue;
-                const sMs = Math.max(0, Math.round(Number(seg.start || 0) * 1000));
-                const eMs = Math.max(sMs + 400, Math.round(Number(seg.end || 0) * 1000));
-                const step = (eMs - sMs) / parts.length;
-                parts.forEach((word, i) => {
-                  const ws = Math.round(sMs + i * step);
-                  const we = Math.max(ws + 80, Math.round(sMs + (i + 1) * step));
-                  segWords.push({ word, startMs: ws, endMs: we });
-                });
-              }
-              words = segWords;
-            }
-
-            return {
-              ok: true,
-              words,
-              fullText: data.text || words.map((w) => w.word).join(' '),
-              language: data.language,
-              elapsedMs: Date.now() - t0,
-            };
-          }
+          const sent = await sendAudioFileToGroq(audioPath, req, apiKey);
+          if (sent.ok) return sent;
+          groqError = sent.error || 'Groq transcription failed.';
         }
       } catch (err) {
         groqError = `Groq request failed: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
 
-    // Automatic Offline Local Whisper Fallback (faster-whisper / openai-whisper)
-    const localRes = await transcribeLocalWhisperFallback(mp3Path, req, t0);
-    if (localRes.ok) {
-      return localRes;
-    }
-
+    if (apiKey) return { ok: false, words: [], elapsedMs: Date.now() - t0, error: groqError };
+    const localRes = await transcribeLocalWhisperFallback(audioPath, req, t0);
+    if (localRes.ok) return localRes;
     return {
-      ok: false,
-      words: [],
-      elapsedMs: Date.now() - t0,
-      error: !apiKey ? `Local Whisper unavailable. Install a local model first. ${localRes.error || ''}` : `${groqError} Local offline fallback also failed: ${localRes.error}. Add a Groq key (console.groq.com/keys) or run "pip install faster-whisper" for offline captions.`,
+      ...localRes,
+      error: 'Local Whisper unavailable. Install a local model first. ' + (localRes.error || ''),
     };
   } catch (err) {
     return {
@@ -434,7 +836,7 @@ export async function transcribeWithGroq(req: GroqTranscribeRequest): Promise<Gr
       error: `Transcription failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   } finally {
-    if (mp3Path) fs.rmSync(mp3Path, { force: true });
+    if (audioPath) fs.rmSync(audioPath, { force: true });
   }
 }
 

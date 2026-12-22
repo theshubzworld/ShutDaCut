@@ -50,9 +50,12 @@ export function DialogueAudition({clip,file}:{clip:TimelineClip;file:string}) {
       const local=getPlayheadMs()-clip.timelineStartMs;
       const offset=sourceOffsetMs(clip,local>=0 && local<clip.durationMs ? local : 0);
       const length=sourceOffsetMs(clip,clip.durationMs)-offset;
-      const startMs=clip.sourceStartMs+offset;
+      const rawStartMs=clip.sourceStartMs+offset;
+      const srcDur=Math.max(1,clip.sourceDurationMs);
+      const startMs=clip.loop && srcDur>1 ? rawStartMs%srcDur : rawStartMs;
+      const availDur=clip.loop && srcDur>1 ? Math.max(250,Math.min(length,srcDur-startMs)) : length;
       const [bytes]=await Promise.all([
-        window.shutdacut.dialogueSample({filePath:file,startMs,durationMs:Math.min(length,6000),denoise}),
+        window.shutdacut.dialogueSample({filePath:file,startMs,durationMs:Math.min(availDur,6000),denoise}),
         context.resume()
       ]);
       if (session.current!==current) return;

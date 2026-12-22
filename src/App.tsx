@@ -109,24 +109,63 @@ export default function App() {
         return;
       }
 
-      // Command palette works even while focused inside an input
+      // Allow Escape to close ExportModal cleanly when not actively encoding
+      if (s.exportModalOpen) {
+        if (e.key === 'Escape' && !s.isExporting) {
+          e.preventDefault();
+          s.setExportModalOpen(false);
+        }
+        return;
+      }
+      if (s.isExporting) return;
+
+      // Command palette works even while focused inside an input (never during export!)
       if (ctrl && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         s.setCommandPaletteOpen(!s.commandPaletteOpen);
         return;
       }
 
-      if (s.exportModalOpen || s.isExporting || (s.commandPaletteOpen && e.key !== 'Escape')) return;
-      const target = e.target as HTMLElement | null;
-      const inInput =
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable);
-      if (inInput) return;
+      if (s.commandPaletteOpen && e.key !== 'Escape') return;
 
+      // Block destructive timeline shortcuts whenever a modal overlay is open (Escape still closes it!)
+      const anyModalOpen =
+        s.helpModalOpen ||
+        s.appearanceModalOpen ||
+        s.mcpModalOpen ||
+        s.pasteAttributesModalOpen;
+      if (anyModalOpen && e.key !== 'Escape') return;
+
+      const target = e.target as HTMLElement | null;
+      const inputType = target?.tagName === 'INPUT' ? ((target as HTMLInputElement).type || 'text').toLowerCase() : '';
+      const isNonTypingControl =
+        target?.tagName === 'INPUT' &&
+        ['range', 'checkbox', 'radio', 'button', 'submit', 'color'].includes(inputType);
+      const inTextInput =
+        Boolean(target) &&
+        !isNonTypingControl &&
+        (target!.tagName === 'INPUT' ||
+          target!.tagName === 'TEXTAREA' ||
+          target!.isContentEditable);
+      const inSelect = target?.tagName === 'SELECT';
       const key = e.key.toLowerCase();
+
+      // Always allow Ctrl+S / Ctrl+O / Ctrl+E inside text inputs; inside <select> allow all Ctrl shortcuts + Space (blurring the dropdown)
+      if (inTextInput && !(ctrl && (key === 's' || key === 'o' || key === 'e'))) {
+        if (e.key === 'Escape') {
+          target?.blur();
+        }
+        return;
+      }
+      if (inSelect && !ctrl && e.code !== 'Space') {
+        if (e.key === 'Escape') {
+          target?.blur();
+        }
+        return;
+      }
+      if ((isNonTypingControl || inSelect) && e.code === 'Space') {
+        target?.blur();
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         s.togglePlay();
@@ -269,13 +308,19 @@ export default function App() {
       } else if (ctrl && key === 'o') {
         e.preventDefault();
         if (window.shutdacut) {
-          window.shutdacut.openProjectFile().then((res) => {
-            if (res && s.loadProjectJson(res.json)) {
-              s.setCurrentProjectPath(res.filePath);
-              s.setLastSavedText('Opened');
-              s.pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
-            }
-          });
+          window.shutdacut
+            .openProjectFile()
+            .then((res) => {
+              if (!res) return;
+              if (s.loadProjectJson(res.json)) {
+                s.setCurrentProjectPath(res.filePath);
+                s.setLastSavedText('Opened');
+                s.pushToast(`Opened ${res.filePath.split(/[\\/]/).pop()}`, 'success');
+              } else {
+                s.pushToast('Could not open project — file is invalid or corrupted.', 'error');
+              }
+            })
+            .catch(() => s.pushToast('Could not read the selected project file.', 'error'));
         }
       } else if (e.key === 'Home') {
         e.preventDefault();
@@ -293,13 +338,13 @@ export default function App() {
         e.preventDefault();
         const frameMs = 1000 / Math.max(1, s.fps || 30);
         s.setPlayheadMs(getPlayheadMs() + (e.shiftKey ? frameMs * 5 : frameMs));
-      } else if (key === 'k') {
+      } else if (key === 'k' && !ctrl) {
         s.setIsPlaying(false);
         s.setPlaybackRate(1);
-      } else if (key === 'l') {
+      } else if (key === 'l' && !ctrl) {
         s.setIsPlaying(true);
         s.setPlaybackRate(s.isPlaying ? Math.min(4, s.playbackRate * 2) : 1);
-      } else if (key === 'j') {
+      } else if (key === 'j' && !ctrl) {
         s.setIsPlaying(false);
         s.setPlayheadMs(Math.max(0, getPlayheadMs() - 1000));
       }
@@ -327,18 +372,22 @@ export default function App() {
         .catch(() => s.pushToast('Recovery backup failed. Save a copy before closing.', 'error'));
     };
     const unsubscribe = useEditorStore.subscribe((next, prev) => {
-      if (next.projectId !== prev.projectId || (prev.appView === 'editor' && next.appView === 'hub')) backup(prev);
+      if (
+        next.projectId !== prev.projectId ||
+        next.currentProjectPath !== prev.currentProjectPath ||
+        (prev.appView === 'editor' && next.appView === 'hub')
+      ) {
+        backup(prev);
+      }
     });
-    const close = (event: BeforeUnloadEvent) => {
+    const close = () => {
       const s = useEditorStore.getState();
       const json = serialize(s);
       if (!json || json === lastSaved) return;
       try {
-        if (bridge.writeExitAutosave(json, s.currentProjectPath)) return;
-      } catch { /* leave the editor open if recovery could not be written */ }
-      if (!window.confirm('Recovery backup failed. Close and lose unsaved edits?')) {
-        event.preventDefault();
-        event.returnValue = false;
+        bridge.writeExitAutosave(json, s.currentProjectPath);
+      } catch {
+        // Never trap the Electron window unclosable via window.confirm inside beforeunload
       }
     };
     const timer = window.setInterval(() => backup(useEditorStore.getState()), 45_000);

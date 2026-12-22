@@ -728,13 +728,14 @@ server.tool(
 
 server.tool(
   'transcribe_and_caption',
-  'Transcribe the selected segment with installed local Whisper by default. Explicit groq mode sends audio to Groq.',
+  'Transcribe the specified clip or all selected audio/video clips with installed local Whisper by default. Explicit groq mode sends those ranges to Groq.',
   {
     provider: z.enum(['local', 'groq']).default('local'),
     clipId: z.string().optional().describe('Target video/audio clip ID'),
     preset: z.enum(['hormozi', 'karaoke', 'minimal', 'neon', 'cinema']).default('karaoke'),
     mode: z.enum(['speech', 'lyrics']).default('speech'),
-    model: z.enum(['whisper-large-v3-turbo', 'whisper-large-v3']).default('whisper-large-v3-turbo'),
+    reviewLyrics: z.boolean().optional().describe('Recheck a suspect section with Groq, up to 28 extra seconds per clip (default true for lyrics)'),
+    model: z.enum(['whisper-large-v3-turbo', 'whisper-large-v3']).optional().describe('Defaults to large-v3 for lyrics and turbo for speech'),
     language: z.string().default('auto').describe('Language code ("auto", "en", "hi", "ur", "pa", etc.)'),
     wordsPerLine: z.number().int().min(1).max(8).default(4),
   },
