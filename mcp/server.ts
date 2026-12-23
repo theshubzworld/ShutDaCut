@@ -263,6 +263,9 @@ const videoFxSchema = z.object({
   tiltShift: z.number().min(0).max(1).optional(),
   oldFilm: z.number().min(0).max(1).optional(),
   lightLeak: z.number().min(0).max(1).optional(),
+  halation: z.number().min(0).max(1).optional().describe('True ruby-orange thresholded film halation on extreme highlights (>0.82 luma)'),
+  prismEdge: z.number().min(0).max(1).optional().describe('Optical glass prism edge refraction & ghosting (preserves sharp center)'),
+  anamorphicFlare: z.number().min(0).max(1).optional().describe('Warm champagne horizontal anamorphic streak flares on bright lights'),
   impactShake: z.number().min(0).max(1).optional(),
   whipBlur: z.number().min(0).max(1).optional(),
   blurBg: z.boolean().optional(),
@@ -1504,16 +1507,59 @@ server.tool(
 
 server.tool(
   'analyze_audio',
-  'Analyze a clip’s audio to return BPM, beat timestamps, downbeats, silence ranges, and a loudness envelope curve.',
+  'Analyze a clip’s audio to return BPM, beat timestamps, downbeats, silence ranges, a loudness envelope curve, and optional mashup song-boundary transitions.',
   {
     clipId: z.string().optional().describe('Target audio or video clip ID'),
     sensitivity: z.number().min(0.2).max(1).default(0.55),
     thresholdDb: z.number().min(-60).max(-10).default(-35),
     minSilenceMs: z.number().min(150).max(5000).default(500),
+    detectBoundaries: z.boolean().optional().describe('Set true to scan long mashup mixes for song transition energy dips/gaps'),
+    minBoundaryGapSec: z.number().min(4).max(180).optional().describe('Minimum seconds between detected song boundaries (default 15)'),
+    boundaryDipDb: z.number().min(5).max(35).optional().describe('Minimum dB drop below local average to flag a song boundary (default 11)'),
   },
   async (args) => {
     try {
       return jsonText(await callBridge('analyze_audio', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'preview_audio_segment',
+  'Extract a short MP3 audition window (1..30s) at an exact source timestamp from a clip, asset, or file path and return its RMS loudness stats (meanDb, peakDb, silencePct, 16-bucket energyProfile) plus output file path to verify mashup cues before cutting.',
+  {
+    clipId: z.string().min(1).optional().describe('Timeline clip ID to audition (defaults startMs to clip.sourceStartMs)'),
+    assetId: z.string().min(1).optional().describe('Media pool asset ID to audition'),
+    filePath: z.string().min(1).optional().describe('Absolute path to an audio or video file'),
+    startMs: z.number().min(0).optional().describe('Source start offset in ms'),
+    durationMs: z.number().min(1000).max(30000).optional().describe('Audition clip duration in ms (1000..30000, default 8000)'),
+    savePath: z.string().min(1).optional().describe('Optional explicit MP3 output path (defaults to OS temp dir)'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('preview_audio_segment', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'add_photo_snap',
+  '1-click Wedding Photo Freeze Snap: applies a crisp dip_white flash transition, Ken Burns zoom motion, optional white photo border, and places a synchronized Camera Shutter Flash SFX on an SFX audio track in a single atomic Undo step.',
+  {
+    clipId: z.string().min(1).describe('Target video or image clip ID'),
+    flashMs: z.number().min(120).max(800).optional().describe('White flash transition duration in ms (default 220)'),
+    kenBurnsIntensity: z.number().min(0.15).max(1).optional().describe('Ken Burns zoom-in intensity (default 0.34)'),
+    addShutterSfx: z.boolean().optional().describe('Place synchronized Camera Shutter Flash SFX at cut seam (default true)'),
+    borderPx: z.number().min(0).max(24).optional().describe('Optional white hairline photo border width in px (default 0)'),
+    ...summaryResponseParams,
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('add_photo_snap', args));
     } catch (err) {
       return errorResult(err);
     }
@@ -1617,6 +1663,14 @@ server.tool(
       .array(z.string().min(1))
       .optional()
       .describe('Optional track IDs to leave completely untouched (excluded from sync-lock ripple)'),
+    autoTrimActMusic: z
+      .boolean()
+      .optional()
+      .describe('Automatically trim spanning Music tracks by -cutMs instead of splicing so downstream acts stay music-locked'),
+    preserveDownstreamMarkers: z
+      .boolean()
+      .optional()
+      .describe('Keep downstream chapter markers pinned at their existing timestamps instead of shifting left'),
     ...summaryResponseParams,
   },
   async (args) => {
@@ -1630,7 +1684,7 @@ server.tool(
 
 server.tool(
   'audit_timeline_health',
-  'One-call Mastering QC & Hardware GPU Readiness audit of the active timeline: detects double-stacked LUTs/looks/FX between clips and Adjustment Layers, invalid or overlong transitions, legacy split-screen double-scaling, choppy slow-mo missing smoothSlowMo, unmuted camera audio clashing with music, V1 gaps/overlaps, unresolved review flags, and any Native Direct3D 11 Hardware GPU render blockers.',
+  'One-call Mastering QC & Hardware GPU Readiness audit of the active timeline: detects double-stacked LUTs/looks/FX, contrast-stacking under Master LUTs, hot-glow bloom warnings, invalid or overlong transitions, legacy split-screen double-scaling, choppy slow-mo missing smoothSlowMo, unmuted camera audio clashing with music, V1 gaps/overlaps, unresolved review flags, and any Native Direct3D 11 Hardware GPU render blockers.',
   {
     minEffectiveFps: z
       .number()
@@ -1642,6 +1696,22 @@ server.tool(
   async (args) => {
     try {
       return jsonText(await callBridge('audit_timeline_health', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'analyze_clip_exposure',
+  'Measures real-time graded luma histogram metrics (meanLuma, p5, p50, p95, spread, pctClippedHigh >95%, pctCrushedLow <4%) directly from the live Cinema Monitor canvas for any clip or timestamp, plus a LUT-safe recommended Auto-Balance color patch.',
+  {
+    clipId: z.string().min(1).optional().describe('Optional clip ID to inspect at its midpoint'),
+    timeMs: z.number().min(0).optional().describe('Optional exact timeline timestamp in ms (overrides clip midpoint)'),
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('analyze_clip_exposure', args));
     } catch (err) {
       return errorResult(err);
     }

@@ -3100,6 +3100,43 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                     <AudioWaveform className="w-3.5 h-3.5" /> Detect Beats (Auto Markers)
                   </span>
                 </button>
+                {ctxClip.kind === 'audio' && ctxAsset && (
+                  <button
+                    onClick={async () => {
+                      setContextMenu(null);
+                      if (!window.shutdacut?.detectAudioBoundaries) return;
+                      pushToast('Scanning mashup for song transitions…', 'info');
+                      const res = await window.shutdacut.detectAudioBoundaries({
+                        filePath: ctxAsset.filePath,
+                        startSec: ctxClip.sourceStartMs / 1000,
+                        durationSec: (ctxClip.durationMs * ctxClip.speed) / 1000,
+                      });
+                      if (!res.ok) {
+                        pushToast(res.error || 'Boundary scan failed', 'error');
+                        return;
+                      }
+                      if (res.boundaries.length === 0) {
+                        pushToast('No song boundary dips found in this clip', 'info');
+                        return;
+                      }
+                      const st = useEditorStore.getState();
+                      for (let idx = 0; idx < res.boundaries.length; idx++) {
+                        const b = res.boundaries[idx];
+                        st.addMarker(
+                          `Track Change #${idx + 1} (${b.dipDb}dB)`,
+                          Math.round(ctxClip.timelineStartMs + b.timeMs / Math.max(0.25, ctxClip.speed)),
+                          '#38BDF8'
+                        );
+                      }
+                      pushToast(`Marked ${res.boundaries.length} song boundary transition(s)`, 'success');
+                    }}
+                    className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+                  >
+                    <span className="flex items-center gap-2 font-medium text-sky-400">
+                      <AudioWaveform className="w-3.5 h-3.5" /> Detect Song Boundaries (Mashup)
+                    </span>
+                  </button>
+                )}
               </>
             )}
 
@@ -3126,6 +3163,22 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
                 >
                   <span className="flex items-center gap-2">
                     <Camera className="w-3.5 h-3.5 text-[#9AA0AC]" /> Insert Freeze Frame (2s)
+                  </span>
+                </button>
+                <button
+                  onClick={async () => {
+                    setContextMenu(null);
+                    const res = await useEditorStore.getState().applyPhotoFreezeSnap(ctxClip.id);
+                    if (res.ok) {
+                      pushToast(`Applied Wedding Photo Freeze Snap (Flash + Ken Burns + Shutter SFX)`, 'success');
+                    } else {
+                      pushToast(res.error || 'Could not apply Photo Freeze Snap', 'error');
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 hover:bg-carbon-750 flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-2 font-medium text-amber-400">
+                    <Sparkles className="w-3.5 h-3.5" /> Wedding Photo Freeze Snap
                   </span>
                 </button>
               </>
@@ -3275,6 +3328,29 @@ export const TimelineDock: React.FC<{ height: number }> = ({ height }) => {
             >
               <span className="pl-5">Ripple Delete (Close Gap)</span>
               <span className="text-[9px] font-mono opacity-70">Shift+Del</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setContextMenu(null);
+                try {
+                  const res = useEditorStore.getState().rippleDeleteRange({
+                    startMs: ctxClip.timelineStartMs,
+                    endMs: ctxClip.timelineStartMs + ctxClip.durationMs,
+                    autoTrimActMusic: true,
+                  });
+                  pushToast(
+                    `Act-Locked Ripple closed ${(res.cutMs / 1000).toFixed(2)}s gap (music trimmed cleanly)`,
+                    'success'
+                  );
+                } catch (err) {
+                  pushToast(err instanceof Error ? err.message : 'Ripple delete failed', 'error');
+                }
+              }}
+              className="w-full px-2.5 py-1.5 hover:bg-rose-500/20 text-amber-300 flex items-center justify-between gap-2 text-left"
+              title="Close this clip's gap across synced tracks while auto-trimming overlapping act music cleanly"
+            >
+              <span className="pl-5">Ripple Delete (Auto-Trim Act Music)</span>
             </button>
           </div>,
           document.body

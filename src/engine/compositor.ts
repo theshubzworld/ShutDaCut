@@ -236,6 +236,9 @@ function applyCreativeVideoFxToCanvas(
   const tiltShift = Math.max(0, Math.min(1, videoFx.tiltShift || 0));
   const oldFilm = Math.max(0, Math.min(1, videoFx.oldFilm || 0));
   const lightLeak = Math.max(0, Math.min(1, videoFx.lightLeak || 0));
+  const halation = Math.max(0, Math.min(1, videoFx.halation || 0));
+  const prismEdge = Math.max(0, Math.min(1, videoFx.prismEdge || 0));
+  const anamorphicFlare = Math.max(0, Math.min(1, videoFx.anamorphicFlare || 0));
   if (
     dreamGlow <= 0.01 &&
     rgbSplit <= 0.01 &&
@@ -245,14 +248,26 @@ function applyCreativeVideoFxToCanvas(
     mosaic <= 0.01 &&
     tiltShift <= 0.01 &&
     oldFilm <= 0.01 &&
-    lightLeak <= 0.01
+    lightLeak <= 0.01 &&
+    halation <= 0.01 &&
+    prismEdge <= 0.01 &&
+    anamorphicFlare <= 0.01
   ) {
     return;
   }
 
   // Snapshot current frame once if any spatial pass needs it
   let snap: HTMLCanvasElement | null = null;
-  if (mosaic > 0.01 || tiltShift > 0.01 || dreamGlow > 0.01 || rgbSplit > 0.01 || vhsRetro > 0.01) {
+  if (
+    mosaic > 0.01 ||
+    tiltShift > 0.01 ||
+    dreamGlow > 0.01 ||
+    rgbSplit > 0.01 ||
+    vhsRetro > 0.01 ||
+    halation > 0.01 ||
+    prismEdge > 0.01 ||
+    anamorphicFlare > 0.01
+  ) {
     snap = ensureScratchCanvas('fx', width, height);
     const sctx = snap?.getContext('2d');
     if (snap && sctx) {
@@ -326,6 +341,117 @@ function applyCreativeVideoFxToCanvas(
     ctx.drawImage(snap, 0, 0, width, height);
     ctx.filter = 'none';
     ctx.restore();
+  }
+
+  // 1b. True Ruby Film Halation & Anamorphic Streak Flares (thresholded specular peaks only!)
+  if ((halation > 0.01 || anamorphicFlare > 0.01) && snap) {
+    const sw = Math.max(64, Math.min(240, Math.round(width / 4)));
+    const sh = Math.max(36, Math.min(160, Math.round(height / 4)));
+    const specCanvas = ensureScratchCanvas('fx-specular', sw, sh);
+    const spCtx = specCanvas?.getContext('2d', { willReadFrequently: true });
+    if (specCanvas && spCtx) {
+      spCtx.clearRect(0, 0, sw, sh);
+      spCtx.drawImage(snap, 0, 0, sw, sh);
+      try {
+        const img = spCtx.getImageData(0, 0, sw, sh);
+        const d = img.data;
+        if (halation > 0.01) {
+          const hCanvas = ensureScratchCanvas('fx-halation', sw, sh);
+          const hCtx = hCanvas?.getContext('2d');
+          if (hCanvas && hCtx) {
+            const hImg = hCtx.createImageData(sw, sh);
+            const hd = hImg.data;
+            for (let i = 0; i < d.length; i += 4) {
+              const luma = (d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722) / 255;
+              const peak = Math.max(0, (luma - 0.82) / 0.18);
+              if (peak > 0.001) {
+                hd[i] = Math.min(255, Math.round(peak * 255));
+                hd[i + 1] = Math.min(255, Math.round(peak * 64));
+                hd[i + 2] = Math.min(255, Math.round(peak * 16));
+                hd[i + 3] = 255;
+              }
+            }
+            hCtx.putImageData(hImg, 0, 0);
+            const blurPx = Math.max(3, Math.round((4 + halation * 11) * (width / 1080)));
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            ctx.globalAlpha = Math.min(0.92, halation * 0.85 * alphaMul);
+            ctx.filter = `blur(${blurPx}px)`;
+            ctx.drawImage(hCanvas, 0, 0, sw, sh, 0, 0, width, height);
+            ctx.filter = 'none';
+            ctx.restore();
+          }
+        }
+        if (anamorphicFlare > 0.01) {
+          const aCanvas = ensureScratchCanvas('fx-anamorphic', sw, sh);
+          const aCtx = aCanvas?.getContext('2d');
+          if (aCanvas && aCtx) {
+            const aImg = aCtx.createImageData(sw, sh);
+            const ad = aImg.data;
+            for (let i = 0; i < d.length; i += 4) {
+              const luma = (d[i] * 0.2126 + d[i + 1] * 0.7152 + d[i + 2] * 0.0722) / 255;
+              const peak = Math.max(0, (luma - 0.80) / 0.20);
+              if (peak > 0.001) {
+                ad[i] = Math.min(255, Math.round(peak * 255));
+                ad[i + 1] = Math.min(255, Math.round(peak * 198));
+                ad[i + 2] = Math.min(255, Math.round(peak * 108));
+                ad[i + 3] = 255;
+              }
+            }
+            aCtx.putImageData(aImg, 0, 0);
+            const streakSpan = Math.round(width * (0.045 + anamorphicFlare * 0.085));
+            ctx.save();
+            ctx.globalCompositeOperation = 'screen';
+            ctx.filter = `blur(${Math.max(1, Math.round(width / 540))}px)`;
+            for (const frac of [-1, -0.6, -0.3, 0.3, 0.6, 1]) {
+              const weight = Math.exp(-Math.abs(frac) * 1.15);
+              ctx.globalAlpha = Math.min(0.65, anamorphicFlare * 0.42 * weight * alphaMul);
+              ctx.drawImage(aCanvas, 0, 0, sw, sh, Math.round(frac * streakSpan), 0, width, height);
+            }
+            ctx.filter = 'none';
+            ctx.restore();
+          }
+        }
+      } catch {
+        /* cross-origin or tainted canvas guard */
+      }
+    }
+  }
+
+  // 1c. Glass Prism Edge Refraction (preserves sharp center, adds edge RGB dispersion + soft ghost)
+  if (prismEdge > 0.01 && snap) {
+    const pCanvas = ensureScratchCanvas('fx-prism', width, height);
+    const pCtx = pCanvas?.getContext('2d');
+    if (pCanvas && pCtx) {
+      const shift = Math.max(2, Math.round(prismEdge * width * 0.012));
+      pCtx.clearRect(0, 0, width, height);
+      pCtx.save();
+      pCtx.globalAlpha = 0.75;
+      pCtx.drawImage(snap, -shift, 0, width + shift * 2, height);
+      pCtx.globalCompositeOperation = 'screen';
+      pCtx.globalAlpha = 0.38;
+      pCtx.filter = 'sepia(1) hue-rotate(-52deg) saturate(4.5)';
+      pCtx.drawImage(snap, -shift * 1.4, 0, width + shift * 2.8, height);
+      pCtx.filter = 'sepia(1) hue-rotate(175deg) saturate(4.5)';
+      pCtx.drawImage(snap, shift * 0.8, 0, width - shift * 1.6, height);
+      pCtx.filter = 'none';
+      // Punch out crisp center so faces/subjects stay razor sharp
+      pCtx.globalCompositeOperation = 'destination-in';
+      const rOut = Math.max(width, height) * 0.68;
+      const mg = pCtx.createRadialGradient(width * 0.5, height * 0.5, rOut * 0.32, width * 0.5, height * 0.5, rOut);
+      mg.addColorStop(0, 'rgba(0,0,0,0)');
+      mg.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+      mg.addColorStop(1, 'rgba(0,0,0,1)');
+      pCtx.fillStyle = mg;
+      pCtx.fillRect(0, 0, width, height);
+      pCtx.restore();
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      ctx.globalAlpha = Math.min(0.75, prismEdge * 0.65 * alphaMul);
+      ctx.drawImage(pCanvas, 0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   // 2. Chromatic Aberration / RGB Split

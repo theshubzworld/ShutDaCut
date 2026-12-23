@@ -3,8 +3,14 @@ import {PlaybackMeter} from '../engine/playbackMeter';
 import {PlaybackStats} from './PlaybackStats';
 import { currentProjectRef } from '../engine/projectRef';
 import { registerMonitorPosterCanvas } from '../engine/posterCapture';
+import {
+  analyzeCanvasExposure,
+  drawZebrasOverlay,
+  type ExposureStats,
+} from '../engine/videoScopes';
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   AlignCenter,
   AlignLeft,
@@ -174,6 +180,13 @@ export const PreviewStage: React.FC = () => {
   const setShowSafeZones = useEditorStore((s) => s.setShowSafeZones);
   const showGrid = useEditorStore((s) => s.showGrid);
   const setShowGrid = useEditorStore((s) => s.setShowGrid);
+  const showZebras = useEditorStore((s) => s.showZebras);
+  const setShowZebras = useEditorStore((s) => s.setShowZebras);
+  const showScopes = useEditorStore((s) => s.showScopes);
+  const setShowScopes = useEditorStore((s) => s.setShowScopes);
+  const [scopeStats, setScopeStats] = useState<ExposureStats | null>(null);
+  const [scopeMode, setScopeMode] = useState<'luma' | 'rgb'>('luma');
+  const lastScopeSyncRef = useRef<number>(0);
   const beforeAfterEnabled = useEditorStore((s) => s.beforeAfterEnabled);
   const setBeforeAfterEnabled = useEditorStore((s) => s.setBeforeAfterEnabled);
   const beforeAfterPos = useEditorStore((s) => s.beforeAfterPos);
@@ -1400,6 +1413,15 @@ export const PreviewStage: React.FC = () => {
             nowMs: now,
           });
 
+          if (st.showScopes && now - lastScopeSyncRef.current > 120) {
+            lastScopeSyncRef.current = now;
+            const measured = analyzeCanvasExposure(canvas);
+            if (measured) setScopeStats(measured);
+          }
+          if (st.showZebras) {
+            drawZebrasOverlay(ctx, canvas.width, canvas.height, now);
+          }
+
           if (meter) meter.measureDraw(performance.now() - drawStarted);
           if (!st.isPlaying && now - lastOverlaySync > 80) {
             lastOverlaySync = now;
@@ -1645,7 +1667,14 @@ export const PreviewStage: React.FC = () => {
     const onCapture = async (ev: Event) => {
       const custom = ev as CustomEvent<{
         timeMs?: number;
-        resolve: (val: { dataUrl: string; width: number; height: number; blank?: boolean } | null) => void;
+        skipPng?: boolean;
+        resolve: (val: {
+          dataUrl: string;
+          width: number;
+          height: number;
+          blank?: boolean;
+          exposure?: ExposureStats | null;
+        } | null) => void;
       }>;
       const canvas = canvasRef.current;
       if (!canvas) {
@@ -1765,11 +1794,13 @@ export const PreviewStage: React.FC = () => {
       }
 
       try {
+        const exposure = analyzeCanvasExposure(canvas);
         custom.detail?.resolve({
-          dataUrl: canvas.toDataURL('image/png'),
+          dataUrl: custom.detail?.skipPng ? '' : canvas.toDataURL('image/png'),
           width: canvas.width,
           height: canvas.height,
           blank: isBlank,
+          exposure,
         });
       } catch {
         custom.detail?.resolve(null);
@@ -1960,6 +1991,29 @@ export const PreviewStage: React.FC = () => {
             <span className="hidden md:inline">Safe</span>
           </button>
           <button
+            onClick={() => setShowZebras(!showZebras)}
+            className={`h-5 px-1.5 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors ${
+              showZebras
+                ? 'bg-rose-500/90 text-white border-rose-400 font-bold'
+                : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+            }`}
+            title="Clipping Zebras (Red >95% clipped highlights, Cyan <4% crushed blacks — preview only)"
+          >
+            <span className="font-mono text-[9px] tracking-tight">ZEB</span>
+          </button>
+          <button
+            onClick={() => setShowScopes(!showScopes)}
+            className={`h-5 px-1.5 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors ${
+              showScopes
+                ? 'bg-sky-500/90 text-[#0C0D0F] border-sky-400 font-bold'
+                : 'bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+            }`}
+            title="Live Luma / RGB Histogram & Exposure Scopes"
+          >
+            <Activity className="w-3 h-3" />
+            <span className="hidden lg:inline">Scopes</span>
+          </button>
+          <button
             onClick={handleSaveSnapshot}
             className="h-5 px-1.5 rounded text-[10px] border bg-carbon-850 text-[#9AA0AC] border-[var(--hairline)] hover:text-signal-500 transition-colors"
             title="Save current monitor frame as PNG snapshot"
@@ -1979,6 +2033,97 @@ export const PreviewStage: React.FC = () => {
             <span className="w-1.5 h-1.5 rounded-full bg-signal-500 animate-pulse" />
             <span>Preview: <strong className="text-signal-400">{hoverBadge}</strong></span>
             <span className="text-[#9AA0AC] text-[9px]">· Click to apply</span>
+          </div>
+        )}
+        {showScopes && scopeStats && (
+          <div className="absolute top-2.5 left-2.5 z-30 w-56 rounded-lg bg-[#0C0D0F]/90 border border-white/15 p-2 shadow-xl backdrop-blur-md select-none">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[9px] font-mono uppercase tracking-wider text-[#9AA0AC]">
+                Live Scopes
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setScopeMode('luma')}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                    scopeMode === 'luma'
+                      ? 'bg-signal-500 text-[#0C0D0F] font-bold'
+                      : 'bg-white/5 text-[#9AA0AC] hover:text-white'
+                  }`}
+                >
+                  Luma
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScopeMode('rgb')}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
+                    scopeMode === 'rgb'
+                      ? 'bg-signal-500 text-[#0C0D0F] font-bold'
+                      : 'bg-white/5 text-[#9AA0AC] hover:text-white'
+                  }`}
+                >
+                  RGB
+                </button>
+              </div>
+            </div>
+            <div className="h-16 w-full rounded bg-black/75 border border-white/10 p-1 flex items-end gap-[1px] overflow-hidden">
+              {scopeMode === 'luma'
+                ? scopeStats.lumaBins.map((v, idx) => (
+                    <div
+                      key={idx}
+                      className={`flex-1 rounded-t-[1px] ${
+                        idx >= 60 ? 'bg-rose-400/90' : idx <= 2 ? 'bg-sky-400/90' : 'bg-white/75'
+                      }`}
+                      style={{ height: `${Math.max(2, Math.round(v * 100))}%` }}
+                    />
+                  ))
+                : scopeStats.rBins.map((_, idx) => (
+                    <div key={idx} className="flex-1 h-full relative">
+                      <div
+                        className="absolute bottom-0 inset-x-0 bg-rose-500/60"
+                        style={{ height: `${Math.round(scopeStats.rBins[idx] * 100)}%` }}
+                      />
+                      <div
+                        className="absolute bottom-0 inset-x-0 bg-emerald-400/55 mix-blend-screen"
+                        style={{ height: `${Math.round(scopeStats.gBins[idx] * 100)}%` }}
+                      />
+                      <div
+                        className="absolute bottom-0 inset-x-0 bg-sky-400/60 mix-blend-screen"
+                        style={{ height: `${Math.round(scopeStats.bBins[idx] * 100)}%` }}
+                      />
+                    </div>
+                  ))}
+            </div>
+            <div className="mt-1.5 grid grid-cols-5 gap-1 text-[9px] font-mono text-center">
+              <div className="rounded bg-white/5 py-0.5">
+                <div className="text-[#636976] text-[8px]">MEAN</div>
+                <div className="text-[#F1F3F5]">{Math.round(scopeStats.meanLuma)}</div>
+              </div>
+              <div className="rounded bg-white/5 py-0.5">
+                <div className="text-[#636976] text-[8px]">P5</div>
+                <div className={scopeStats.p5 < 16 ? 'text-sky-400 font-bold' : 'text-[#F1F3F5]'}>
+                  {scopeStats.p5}
+                </div>
+              </div>
+              <div className="rounded bg-white/5 py-0.5">
+                <div className="text-[#636976] text-[8px]">P95</div>
+                <div className={scopeStats.p95 > 225 ? 'text-rose-400 font-bold' : 'text-[#F1F3F5]'}>
+                  {scopeStats.p95}
+                </div>
+              </div>
+              <div className="rounded bg-white/5 py-0.5">
+                <div className="text-[#636976] text-[8px]">CLIP</div>
+                <div className={scopeStats.pctClippedHigh > 2 ? 'text-rose-400 font-bold' : 'text-emerald-400'}>
+                  {scopeStats.pctClippedHigh.toFixed(1)}%
+                </div>
+              </div>
+              <div className="rounded bg-white/5 py-0.5">
+                <div className="text-[#636976] text-[8px]">CRUSH</div>
+                <div className={scopeStats.pctCrushedLow > 5 ? 'text-sky-400 font-bold' : 'text-emerald-400'}>
+                  {scopeStats.pctCrushedLow.toFixed(1)}%
+                </div>
+              </div>
+            </div>
           </div>
         )}
         <div

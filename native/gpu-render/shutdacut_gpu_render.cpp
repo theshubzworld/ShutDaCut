@@ -184,12 +184,22 @@ static int parseChromaMode(const std::string& s) {
     return 0;
 }
 
-// ── Exact Speed Curve Integral (matches shared/speedCurves.ts) ───────────────
-static double mapTimelineToSourceProgress(double uRaw, const std::string& curveId) {
+// ── Exact Speed Curve Integral (matches shared/speedCurves.ts, including curveWindow & custom points) ──
+static double mapSpeedCurveBase(
+    double uRaw,
+    const std::string& curveId,
+    const std::vector<std::pair<double, double>>& customPts) {
     double u = std::clamp(uRaw, 0.0, 1.0);
     if (curveId.empty() || curveId == "none") return u;
     std::vector<std::pair<double, double>> pts;
-    if (curveId == "montage") pts = { {0,0.7},{0.25,1.9},{0.5,1.5},{0.75,0.45},{1,1.1} };
+    if (curveId == "custom") {
+        if (customPts.size() < 2) return u;
+        pts = customPts;
+        std::sort(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (pts.front().first > 0.0) pts.insert(pts.begin(), { 0.0, pts.front().second });
+        if (pts.back().first < 1.0) pts.push_back({ 1.0, pts.back().second });
+    }
+    else if (curveId == "montage") pts = { {0,0.7},{0.25,1.9},{0.5,1.5},{0.75,0.45},{1,1.1} };
     else if (curveId == "hero") pts = { {0,1.8},{0.25,0.45},{0.5,1.65},{0.75,0.45},{1,1.8} };
     else if (curveId == "bullet") pts = { {0,1.45},{0.3,1.35},{0.5,0.35},{0.7,1.35},{1,1.45} };
     else if (curveId == "jump_cut") pts = { {0,0.85},{0.25,0.85},{0.5,2.3},{0.75,0.85},{1,0.85} };
@@ -216,6 +226,27 @@ static double mapTimelineToSourceProgress(double uRaw, const std::string& curveI
     return std::clamp(integrate(u) / total, 0.0, 1.0);
 }
 
+static double mapTimelineToSourceProgress(
+    double uRaw,
+    const std::string& curveId,
+    double winLo = 0.0,
+    double winHi = 1.0,
+    const std::vector<std::pair<double, double>>& customPts = {}) {
+    double u = std::clamp(uRaw, 0.0, 1.0);
+    if (curveId.empty() || curveId == "none") return u;
+    if (winLo > 1e-6 || winHi < 1.0 - 1e-6) {
+        double lo = std::clamp(winLo, 0.0, 1.0);
+        double hi = std::clamp(winHi, lo, 1.0);
+        double from = mapSpeedCurveBase(lo, curveId, customPts);
+        double span = mapSpeedCurveBase(hi, curveId, customPts) - from;
+        double t = lo + u * (hi - lo);
+        if (span > 1e-9) {
+            return std::clamp((mapSpeedCurveBase(t, curveId, customPts) - from) / span, 0.0, 1.0);
+        }
+    }
+    return mapSpeedCurveBase(u, curveId, customPts);
+}
+
 struct KeyframePt {
     double timeMs = 0.0;
     float value = 1.0f;
@@ -235,6 +266,9 @@ struct ClipSpec {
     double srcStartMs = 0.0;
     double speed = 1.0;
     std::string speedCurve = "none";
+    double curveWinLo = 0.0;
+    double curveWinHi = 1.0;
+    std::vector<std::pair<double, double>> customCurvePts;
 
     float scale = 1.0f;
     float boxScaleX = 1.0f;
@@ -295,6 +329,9 @@ struct ClipSpec {
     float tiltShift = 0.0f;
     float oldFilm = 0.0f;
     float lightLeak = 0.0f;
+    float halation = 0.0f;
+    float prismEdge = 0.0f;
+    float anamorphicFlare = 0.0f;
 
     // Chroma Key
     int chromaMode = 0;
@@ -349,6 +386,9 @@ struct GradeSpec {
     float tiltShift = 0.0f;
     float oldFilm = 0.0f;
     float lightLeak = 0.0f;
+    float halation = 0.0f;
+    float prismEdge = 0.0f;
+    float anamorphicFlare = 0.0f;
     int afterClipCount = -1; // -1 => after all clips (legacy); >=0 => apply after first N clips in Z-order
 };
 
@@ -508,6 +548,27 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 if (p.size() >= 15 && !p[14].empty()) parseHexColor(p[14], c.borderR, c.borderG, c.borderB);
                 if (p.size() >= 16) c.faceCropBias = std::clamp(std::stof(p[15]), -0.35f, 0.35f);
             }
+        } else if (p[0] == "CLIP_CURVEWIN" && p.size() >= 4) {
+            int idx = std::stoi(p[1]);
+            if (idx >= 0 && idx < (int)job.clips.size()) {
+                double lo = std::clamp(std::stod(p[2]), 0.0, 1.0);
+                double hi = std::clamp(std::stod(p[3]), lo, 1.0);
+                job.clips[idx].curveWinLo = lo;
+                job.clips[idx].curveWinHi = hi;
+            }
+        } else if (p[0] == "CLIP_CURVEPTS" && p.size() >= 3) {
+            int idx = std::stoi(p[1]);
+            if (idx >= 0 && idx < (int)job.clips.size()) {
+                auto& dst = job.clips[idx].customCurvePts;
+                dst.clear();
+                auto pts = splitLine(p[2], ',');
+                for (auto& pt : pts) {
+                    auto kv = splitLine(pt, ':');
+                    if (kv.size() == 2) {
+                        dst.push_back({ std::clamp(std::stod(kv[0]), 0.0, 1.0), std::clamp(std::stod(kv[1]), 0.1, 8.0) });
+                    }
+                }
+            }
         } else if ((p[0] == "KF_SCALE" || p[0] == "KF_X" || p[0] == "KF_Y" || p[0] == "KF_ROT" || p[0] == "KF_OPACITY") && p.size() >= 3) {
             int idx = std::stoi(p[1]);
             if (idx >= 0 && idx < (int)job.clips.size()) {
@@ -565,6 +626,11 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                     c.tiltShift = std::stof(p[10]);
                     c.oldFilm = std::stof(p[11]);
                     c.lightLeak = std::stof(p[12]);
+                }
+                if (p.size() >= 16) {
+                    c.halation = std::stof(p[13]);
+                    c.prismEdge = std::stof(p[14]);
+                    c.anamorphicFlare = std::stof(p[15]);
                 }
             }
         } else if (p[0] == "CLIP_CHROMA" && p.size() >= 7) {
@@ -641,6 +707,11 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
             }
             if (p.size() >= 33 && !p[32].empty()) {
                 g.afterClipCount = std::stoi(p[32]);
+            }
+            if (p.size() >= 36) {
+                g.halation = std::stof(p[33]);
+                g.prismEdge = std::stof(p[34]);
+                g.anamorphicFlare = std::stof(p[35]);
             }
             job.grades.push_back(g);
         } else if (p[0] == "TEXT" && p.size() >= 11) {
@@ -779,6 +850,7 @@ cbuffer LayerCB : register(b0) {
     float4 fxParams3;  // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
     float4 borderParams; // xyz=borderRGB, w=borderWidthPx
     float4 slowMoParams; // x=prevFrameWeight (0..1 GPU temporal frame blend)
+    float4 fxParams4;  // x=halation, y=prismEdge, z=anamorphicFlare, w=0
 };
 
 struct VSOut {
@@ -1023,6 +1095,59 @@ float4 mainPS(VSOut i) : SV_TARGET {
         bl += max(0, sampleSourceRaw(sampleUv - float2(rad * 0.7, rad * 0.7 * asp)).rgb - 0.55);
         rgb = saturate(rgb + bl * (fxParams.y * 0.34));
     }
+)";
+static const char* HLSL_LAYER_PS_A2 = R"(
+    // True Ruby Film Halation (thresholded >0.82 specular red-orange bleed — zero sky/skin haze)
+    if (fxParams4.x > 0.01) {
+        float hal = fxParams4.x;
+        float hRad = 0.0045 + hal * 0.011;
+        static const float2 kHal[8] = {
+            float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+            float2(0.707, 0.707), float2(-0.707, 0.707), float2(0.707, -0.707), float2(-0.707, -0.707)
+        };
+        float peakSum = 0.0;
+        for (int hk = 0; hk < 8; ++hk) {
+            float3 hs = sampleSourceRaw(sampleUv + kHal[hk] * hRad * float2(1.0, asp)).rgb;
+            float hl = dot(hs, float3(0.2126, 0.7152, 0.0722));
+            peakSum += max(0.0, hl - 0.82) * 5.55;
+        }
+        float3 ruby = float3(1.0, 0.24, 0.06) * saturate((peakSum / 8.0) * hal * 1.15);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - ruby);
+    }
+
+    // Glass Prism Edge Refraction (sharp center, optical RGB dispersion & soft ghosting at edges)
+    if (fxParams4.y > 0.01) {
+        float pr = fxParams4.y;
+        float2 centered = i.uv - float2(0.5, 0.5);
+        float edge = smoothstep(0.28, 0.72, length(centered * float2(1.15, 1.0)));
+        if (edge > 0.005) {
+            float2 dir = normalize(centered + float2(1e-5, 0.0));
+            float disp = edge * pr * 0.014;
+            float3 refr;
+            refr.r = sampleSourceRaw(sampleUv + dir * disp).r;
+            refr.g = rgb.g;
+            refr.b = sampleSourceRaw(sampleUv - dir * disp).b;
+            float3 ghost = sampleSourceRaw(sampleUv - dir * (edge * pr * 0.032)).rgb;
+            rgb = lerp(rgb, refr, saturate(edge * pr * 0.85));
+            rgb = 1.0 - (1.0 - rgb) * (1.0 - ghost * (edge * pr * 0.26));
+        }
+    }
+
+    // Anamorphic Streak Flares (warm champagne horizontal optical streaks on bright lights)
+    if (fxParams4.z > 0.01) {
+        float af = fxParams4.z;
+        float dx = 0.011 + af * 0.022;
+        float streak = 0.0;
+        for (int ak = -5; ak <= 5; ++ak) {
+            if (ak == 0) continue;
+            float3 as = sampleSourceRaw(sampleUv + float2(dx * (float)ak, 0.0)).rgb;
+            float al = dot(as, float3(0.2126, 0.7152, 0.0722));
+            float w = exp(-abs((float)ak) * 0.34);
+            streak += max(0.0, al - 0.80) * 5.0 * w;
+        }
+        float3 flare = float3(1.0, 0.78, 0.42) * saturate((streak / 5.2) * af * 0.95);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - flare);
+    }
 
     // VHS Retro (scanlines + subtle tracking jitter + analog warmth)
     if (fxParams.w > 0.01) {
@@ -1230,6 +1355,7 @@ cbuffer GradeCB : register(b0) {
     float4 fxParams;    // x=filmGrain, y=dreamGlow, z=rgbSplit, w=vhsRetro
     float4 texInfo;     // x=invOutW, y=invOutH, z=outAspect, w=0
     float4 fxParams3;   // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
+    float4 fxParams4;   // x=halation, y=prismEdge, z=anamorphicFlare, w=0
 };
 
 struct VSOut {
@@ -1295,6 +1421,56 @@ float4 mainPS(VSOut i) : SV_TARGET {
         bl += max(0, srcTex.Sample(linSmp, sampleUv + float2(0, rad * asp)).rgb - 0.55);
         bl += max(0, srcTex.Sample(linSmp, sampleUv - float2(0, rad * asp)).rgb - 0.55);
         rgb = saturate(rgb + bl * (fxParams.y * 0.45));
+    }
+
+    if (fxParams4.x > 0.01) {
+        float hal = fxParams4.x;
+        float hRad = 0.0045 + hal * 0.011;
+        float asp = texInfo.z;
+        static const float2 kHalG[8] = {
+            float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+            float2(0.707, 0.707), float2(-0.707, 0.707), float2(0.707, -0.707), float2(-0.707, -0.707)
+        };
+        float peakSum = 0.0;
+        for (int hk = 0; hk < 8; ++hk) {
+            float3 hs = srcTex.Sample(linSmp, sampleUv + kHalG[hk] * hRad * float2(1.0, asp)).rgb;
+            float hl = dot(hs, float3(0.2126, 0.7152, 0.0722));
+            peakSum += max(0.0, hl - 0.82) * 5.55;
+        }
+        float3 ruby = float3(1.0, 0.24, 0.06) * saturate((peakSum / 8.0) * hal * 1.15);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - ruby);
+    }
+
+    if (fxParams4.y > 0.01) {
+        float pr = fxParams4.y;
+        float2 centered = i.uv - float2(0.5, 0.5);
+        float edge = smoothstep(0.28, 0.72, length(centered * float2(1.15, 1.0)));
+        if (edge > 0.005) {
+            float2 dir = normalize(centered + float2(1e-5, 0.0));
+            float disp = edge * pr * 0.014;
+            float3 refr;
+            refr.r = srcTex.Sample(linSmp, sampleUv + dir * disp).r;
+            refr.g = rgb.g;
+            refr.b = srcTex.Sample(linSmp, sampleUv - dir * disp).b;
+            float3 ghost = srcTex.Sample(linSmp, sampleUv - dir * (edge * pr * 0.032)).rgb;
+            rgb = lerp(rgb, refr, saturate(edge * pr * 0.85));
+            rgb = 1.0 - (1.0 - rgb) * (1.0 - ghost * (edge * pr * 0.26));
+        }
+    }
+
+    if (fxParams4.z > 0.01) {
+        float af = fxParams4.z;
+        float dx = 0.011 + af * 0.022;
+        float streak = 0.0;
+        for (int ak = -5; ak <= 5; ++ak) {
+            if (ak == 0) continue;
+            float3 as = srcTex.Sample(linSmp, sampleUv + float2(dx * (float)ak, 0.0)).rgb;
+            float al = dot(as, float3(0.2126, 0.7152, 0.0722));
+            float w = exp(-abs((float)ak) * 0.34);
+            streak += max(0.0, al - 0.80) * 5.0 * w;
+        }
+        float3 flare = float3(1.0, 0.78, 0.42) * saturate((streak / 5.2) * af * 0.95);
+        rgb = 1.0 - (1.0 - rgb) * (1.0 - flare);
     }
 
     if (fxParams.w > 0.01) {
@@ -1423,6 +1599,7 @@ struct LayerCB {
     float fxParams3[4];
     float borderParams[4];
     float slowMoParams[4];
+    float fxParams4[4];
 };
 
 struct GradeCB {
@@ -1435,6 +1612,7 @@ struct GradeCB {
     float fxParams[4];
     float texInfo[4];
     float fxParams3[4];
+    float fxParams4[4];
 };
 
 // ── Hardware Zero-Copy D3D11VA/NVDEC Video + WIC GPU Image Loader ────────────
@@ -2388,7 +2566,7 @@ static int runRender(const RenderJob& job) {
 
     // 3. Compile HLSL Shaders & Pipeline States
     ComPtr<ID3DBlob> vsBlob, layerPsBlob, gradePsBlob, ovPsBlob;
-    std::string layerPsSrc = std::string(HLSL_LAYER_PS_A) + HLSL_LAYER_PS_B;
+    std::string layerPsSrc = std::string(HLSL_LAYER_PS_A) + HLSL_LAYER_PS_A2 + HLSL_LAYER_PS_B;
     if (!compileShader(HLSL_COMMON_VS, "mainVS", "vs_5_0", vsBlob) ||
         !compileShader(layerPsSrc.c_str(), "mainPS", "ps_5_0", layerPsBlob) ||
         !compileShader(HLSL_GRADE_PS, "mainPS", "ps_5_0", gradePsBlob) ||
@@ -3027,6 +3205,10 @@ static int runRender(const RenderJob& job) {
                     cb->fxParams3[1] = g.tiltShift;
                     cb->fxParams3[2] = g.oldFilm;
                     cb->fxParams3[3] = g.lightLeak;
+                    cb->fxParams4[0] = g.halation;
+                    cb->fxParams4[1] = g.prismEdge;
+                    cb->fxParams4[2] = g.anamorphicFlare;
+                    cb->fxParams4[3] = 0.0f;
                     ctx->Unmap(gradeCb.Get(), 0);
                 }
                 ID3D11ShaderResourceView* gSrvs[2] = { canvasSrv.Get(), gLut ? gLut->srv.Get() : nullptr };
@@ -3094,7 +3276,7 @@ static int runRender(const RenderJob& job) {
             double localMs = tMs - cStart;
             double clampedLocalMs = std::min(localMs, c.durMs);
             double u = std::clamp(clampedLocalMs / std::max(1.0, c.durMs), 0.0, 1.0);
-            double srcProg = mapTimelineToSourceProgress(u, c.speedCurve);
+            double srcProg = mapTimelineToSourceProgress(u, c.speedCurve, c.curveWinLo, c.curveWinHi, c.customCurvePts);
             double srcMs = c.srcStartMs + (srcProg * c.durMs) * c.speed;
             if (!dec.advanceTo(dev.Get(), ctx.Get(), srcMs)) continue;
 
@@ -3323,6 +3505,10 @@ static int runRender(const RenderJob& job) {
                     cb->slowMoParams[1] = 0.0f;
                     cb->slowMoParams[2] = 0.0f;
                     cb->slowMoParams[3] = 0.0f;
+                    cb->fxParams4[0] = c.halation;
+                    cb->fxParams4[1] = c.prismEdge;
+                    cb->fxParams4[2] = c.anamorphicFlare;
+                    cb->fxParams4[3] = 0.0f;
                     ctx->Unmap(layerCb.Get(), 0);
                 }
 

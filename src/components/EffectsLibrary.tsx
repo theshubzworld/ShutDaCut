@@ -63,6 +63,9 @@ const BUILTIN_VIDEO_FX: Array<{
     | 'tiltShift'
     | 'oldFilm'
     | 'lightLeak'
+    | 'halation'
+    | 'prismEdge'
+    | 'anamorphicFlare'
     | 'impactShake'
     | 'whipBlur'
   >;
@@ -84,6 +87,27 @@ const BUILTIN_VIDEO_FX: Array<{
     desc: 'Procedural warm amber & coral anamorphic edge flare',
     defaultVal: 0.6,
     previewGrad: 'radial-gradient(circle at 18% 32%, rgba(255,220,140,0.92), rgba(249,115,22,0.5) 45%, rgba(185,28,28,0.25) 75%, #11131a 100%)',
+  },
+  {
+    key: 'halation',
+    label: 'Ruby Film Halation',
+    desc: 'Kodak-style thresholded red-orange bleed around specular highlights only',
+    defaultVal: 0.55,
+    previewGrad: 'radial-gradient(circle at 50% 45%, rgba(255,245,230,0.95) 0%, rgba(255,72,24,0.72) 28%, rgba(153,27,27,0.3) 58%, #101218 100%)',
+  },
+  {
+    key: 'prismEdge',
+    label: 'Glass Prism Edge',
+    desc: 'Luxury optical edge refraction & subtle spectral ghosting (sharp center)',
+    defaultVal: 0.5,
+    previewGrad: 'radial-gradient(circle at 50% 50%, #161924 44%, rgba(56,189,248,0.42) 76%, rgba(244,63,94,0.58) 100%)',
+  },
+  {
+    key: 'anamorphicFlare',
+    label: 'Anamorphic Flare',
+    desc: 'Warm champagne horizontal lens streaks on bright lights & jewelry',
+    defaultVal: 0.55,
+    previewGrad: 'linear-gradient(180deg, #10131b 38%, rgba(255,204,112,0.88) 50%, #10131b 62%)',
   },
   {
     key: 'filmGrain',

@@ -1529,10 +1529,7 @@ function getNativeGpuFallbackReason(
   for (let i = 0; i < overlappingVisual.length; i++) {
     const clip = overlappingVisual[i];
     const label = clip.name || clip.id;
-    // The native manifest currently encodes only a whole preset, not sub-intervals or custom curves.
-    if ((clip.curveWindow || clip.speedCurve === 'custom') && clip.speedCurve && clip.speedCurve !== 'none') {
-      return `Custom speed ramp on "${label}"`;
-    }
+    // Native GPU renderer supports all preset curves, partial curveWindow intervals, and custom speedCurvePoints!
     if (clip.kind === 'adjustment') {
       if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return `Temporal denoise/deflicker on "${label}"`;
       if ((clip.videoFx?.impactShake ?? 0) > 0.02 || (clip.videoFx?.whipBlur ?? 0) > 0.02) {
@@ -1862,6 +1859,27 @@ function writeNativeGpuManifest(
         `CLIP_XFORM|${clipIdx}|${(tr.boxScaleX ?? 1).toFixed(4)}|${(tr.boxScaleY ?? 1).toFixed(4)}|${tr.flipH ? 1 : 0}|${tr.flipV ? 1 : 0}|${(tr.cropTop || 0).toFixed(4)}|${(tr.cropBottom || 0).toFixed(4)}|${(tr.cropLeft || 0).toFixed(4)}|${(tr.cropRight || 0).toFixed(4)}|${(tr.borderRadius || 0).toFixed(2)}|${tr.blendMode || 'normal'}|${clip.speedCurve || 'none'}|${(tr.borderWidth || 0).toFixed(2)}|${normalizeCssColorToHex(tr.borderColor, '#0C0D0F')}|${(tr.faceCropBias || 0).toFixed(4)}`
       );
     }
+    if (clip.speedCurve && clip.speedCurve !== 'none') {
+      if (
+        Array.isArray(clip.curveWindow) &&
+        clip.curveWindow.length === 2 &&
+        Number.isFinite(clip.curveWindow[0]) &&
+        Number.isFinite(clip.curveWindow[1])
+      ) {
+        const lo = Math.max(0, Math.min(1, clip.curveWindow[0]));
+        const hi = Math.max(lo, Math.min(1, clip.curveWindow[1]));
+        if (lo > 1e-6 || hi < 1 - 1e-6) {
+          lines.push(`CLIP_CURVEWIN|${clipIdx}|${lo.toFixed(6)}|${hi.toFixed(6)}`);
+        }
+      }
+      if (clip.speedCurve === 'custom' && Array.isArray(clip.speedCurvePoints) && clip.speedCurvePoints.length >= 2) {
+        const ptsSer = clip.speedCurvePoints
+          .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+          .map(([u, v]) => `${Math.max(0, Math.min(1, u)).toFixed(5)}:${Math.max(0.1, Math.min(8, v)).toFixed(4)}`)
+          .join(',');
+        if (ptsSer) lines.push(`CLIP_CURVEPTS|${clipIdx}|${ptsSer}`);
+      }
+    }
 
     const kfMap: Array<[string, Array<{ timeMs: number; value: number }> | undefined]> = [
       ['KF_SCALE', clip.keyframes?.scale],
@@ -1892,10 +1910,11 @@ function writeNativeGpuManifest(
       (vfx.blurBg || (vfx.filmGrain || 0) > 0.01 || (vfx.dreamGlow || 0) > 0.01 ||
         (vfx.rgbSplit || 0) > 0.01 || (vfx.vhsRetro || 0) > 0.01 || (vfx.cinemaBars || 0) > 0.01 ||
         (vfx.mosaic || 0) > 0.01 || (vfx.tiltShift || 0) > 0.01 || (vfx.oldFilm || 0) > 0.01 ||
-        (vfx.lightLeak || 0) > 0.01)
+        (vfx.lightLeak || 0) > 0.01 || (vfx.halation || 0) > 0.01 || (vfx.prismEdge || 0) > 0.01 ||
+        (vfx.anamorphicFlare || 0) > 0.01)
     ) {
       lines.push(
-        `CLIP_FX|${clipIdx}|${vfx.blurBg ? 1 : 0}|${(vfx.blurBgStrength ?? 0.65).toFixed(3)}|${(vfx.filmGrain || 0).toFixed(3)}|${(vfx.dreamGlow || 0).toFixed(3)}|${(vfx.rgbSplit || 0).toFixed(3)}|${(vfx.vhsRetro || 0).toFixed(3)}|${(vfx.cinemaBars || 0).toFixed(3)}|${(vfx.mosaic || 0).toFixed(3)}|${(vfx.tiltShift || 0).toFixed(3)}|${(vfx.oldFilm || 0).toFixed(3)}|${(vfx.lightLeak || 0).toFixed(3)}`
+        `CLIP_FX|${clipIdx}|${vfx.blurBg ? 1 : 0}|${(vfx.blurBgStrength ?? 0.65).toFixed(3)}|${(vfx.filmGrain || 0).toFixed(3)}|${(vfx.dreamGlow || 0).toFixed(3)}|${(vfx.rgbSplit || 0).toFixed(3)}|${(vfx.vhsRetro || 0).toFixed(3)}|${(vfx.cinemaBars || 0).toFixed(3)}|${(vfx.mosaic || 0).toFixed(3)}|${(vfx.tiltShift || 0).toFixed(3)}|${(vfx.oldFilm || 0).toFixed(3)}|${(vfx.lightLeak || 0).toFixed(3)}|${(vfx.halation || 0).toFixed(3)}|${(vfx.prismEdge || 0).toFixed(3)}|${(vfx.anamorphicFlare || 0).toFixed(3)}`
       );
     }
 
@@ -1937,7 +1956,7 @@ function writeNativeGpuManifest(
     const gStart = adj.timelineStartMs;
     const gEnd = adj.timelineStartMs + adj.durationMs;
     lines.push(
-      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}|${afterClipCount}`
+      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}|${afterClipCount}|${(vfx?.halation || 0).toFixed(3)}|${(vfx?.prismEdge || 0).toFixed(3)}|${(vfx?.anamorphicFlare || 0).toFixed(3)}`
     );
   }
 
@@ -2416,6 +2435,9 @@ export async function runProjectExport(
             (clip.videoFx.tiltShift || 0) > 0.01 ||
             (clip.videoFx.oldFilm || 0) > 0.01 ||
             (clip.videoFx.lightLeak || 0) > 0.01 ||
+            (clip.videoFx.halation || 0) > 0.01 ||
+            (clip.videoFx.prismEdge || 0) > 0.01 ||
+            (clip.videoFx.anamorphicFlare || 0) > 0.01 ||
             (clip.videoFx.impactShake || 0) > 0.02 ||
             (clip.videoFx.whipBlur || 0) > 0.02)
       );
@@ -2645,6 +2667,8 @@ export async function runProjectExport(
             (vClip.videoFx.cinemaBars || 0) > 0.01 || (vClip.videoFx.mosaic || 0) > 0.01 ||
             (vClip.videoFx.tiltShift || 0) > 0.01 || (vClip.videoFx.oldFilm || 0) > 0.01 ||
             (vClip.videoFx.lightLeak || 0) > 0.01 ||
+            (vClip.videoFx.halation || 0) > 0.01 || (vClip.videoFx.prismEdge || 0) > 0.01 ||
+            (vClip.videoFx.anamorphicFlare || 0) > 0.01 ||
             (vClip.videoFx.impactShake || 0) > 0.02 || (vClip.videoFx.whipBlur || 0) > 0.02)
       );
       const vCpuColors = buildColorFilters(vClip.color, true);
@@ -2708,7 +2732,9 @@ export async function runProjectExport(
               (adjClip.videoFx.vhsRetro || 0) > 0.01 || (adjClip.videoFx.filmGrain || 0) > 0.01 ||
               (adjClip.videoFx.cinemaBars || 0) > 0.01 || (adjClip.videoFx.mosaic || 0) > 0.01 ||
               (adjClip.videoFx.tiltShift || 0) > 0.01 || (adjClip.videoFx.oldFilm || 0) > 0.01 ||
-              (adjClip.videoFx.lightLeak || 0) > 0.01)
+              (adjClip.videoFx.lightLeak || 0) > 0.01 ||
+              (adjClip.videoFx.halation || 0) > 0.01 || (adjClip.videoFx.prismEdge || 0) > 0.01 ||
+              (adjClip.videoFx.anamorphicFlare || 0) > 0.01)
         );
         const adjHasLut = Boolean(adjClip.color.enabled && adjClip.color.lutPath && fs.existsSync(adjClip.color.lutPath) && (adjClip.color.intensity ?? 1) > 0.02);
 
@@ -2958,6 +2984,9 @@ export async function runProjectExport(
       const tiltShift = Math.max(0, Math.min(1, vfx.tiltShift || 0));
       const oldFilm = Math.max(0, Math.min(1, vfx.oldFilm || 0));
       const lightLeak = Math.max(0, Math.min(1, vfx.lightLeak || 0));
+      const halation = Math.max(0, Math.min(1, vfx.halation || 0));
+      const prismEdge = Math.max(0, Math.min(1, vfx.prismEdge || 0));
+      const anamorphicFlare = Math.max(0, Math.min(1, vfx.anamorphicFlare || 0));
       if (
         dreamGlow <= 0.01 &&
         rgbSplit <= 0.01 &&
@@ -2967,7 +2996,10 @@ export async function runProjectExport(
         mosaic <= 0.01 &&
         tiltShift <= 0.01 &&
         oldFilm <= 0.01 &&
-        lightLeak <= 0.01
+        lightLeak <= 0.01 &&
+        halation <= 0.01 &&
+        prismEdge <= 0.01 &&
+        anamorphicFlare <= 0.01
       ) {
         return inLabel;
       }
@@ -3021,8 +3053,38 @@ export async function runProjectExport(
         cur = out;
       }
 
+      if (halation > 0.01) {
+        const sigma = Math.max(4, Math.round((5 + halation * 12) * (outW / 1080)));
+        const op = Math.min(0.85, halation * 0.72).toFixed(3);
+        const h0 = `${tagPrefix}hl0`;
+        const h1 = `${tagPrefix}hl1`;
+        const hb = `${tagPrefix}hlb`;
+        const ho = `${tagPrefix}hlo`;
+        filterParts.push(`[${cur}]format=rgb24,split=2[${h0}][${h1}]`);
+        filterParts.push(
+          `[${h1}]lutrgb=r='clip((val-208)*5.5,0,255)':g='clip((val-208)*1.3,0,255)':b='clip((val-208)*0.35,0,255)',gblur=sigma=${sigma},format=rgb24[${hb}]`
+        );
+        filterParts.push(`[${h0}][${hb}]blend=all_mode=screen:all_opacity=${op}${enOpt}[${ho}]`);
+        cur = ho;
+      }
+
+      if (anamorphicFlare > 0.01) {
+        const sx = Math.max(12, Math.round((18 + anamorphicFlare * 48) * (outW / 1080)));
+        const op = Math.min(0.85, anamorphicFlare * 0.72).toFixed(3);
+        const a0 = `${tagPrefix}af0`;
+        const a1 = `${tagPrefix}af1`;
+        const ab = `${tagPrefix}afb`;
+        const ao = `${tagPrefix}afo`;
+        filterParts.push(`[${cur}]format=rgb24,split=2[${a0}][${a1}]`);
+        filterParts.push(
+          `[${a1}]lutrgb=r='clip((val-204)*5.0,0,255)':g='clip((val-204)*3.9,0,255)':b='clip((val-204)*2.1,0,255)',avgblur=sizeX=${sx}:sizeY=1,format=rgb24[${ab}]`
+        );
+        filterParts.push(`[${a0}][${ab}]blend=all_mode=screen:all_opacity=${op}${enOpt}[${ao}]`);
+        cur = ao;
+      }
+
       const simpleChain: string[] = [];
-      const totalShift = Math.max(rgbSplit, vhsRetro * 0.38);
+      const totalShift = Math.max(rgbSplit, vhsRetro * 0.38, prismEdge * 0.55);
       if (totalShift > 0.01) {
         const sh = Math.max(2, Math.round(totalShift * outW * 0.012));
         simpleChain.push('format=rgba', `rgbashift=rh=-${sh}:bh=${sh}${enOpt}`);

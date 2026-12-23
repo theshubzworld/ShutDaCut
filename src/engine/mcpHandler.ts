@@ -43,6 +43,7 @@ import {
   type LutRecipe,
 } from '../../shared/builtinLuts';
 import { getTitleTemplate, supportsTitleWordAccent, supportsTitleWrapping, TITLE_TEMPLATES } from '../../shared/titles';
+import { computeAutoBalancePatch, type ExposureStats } from './videoScopes';
 import {
   CLIP_FINISH_RESET_COLOR,
   useEditorStore,
@@ -471,8 +472,15 @@ function extractTextStylePatch(p: Record<string, unknown>): Partial<ClipTextStyl
 }
 
 function requestCanvasCapture(
-  timeMs?: number
-): Promise<{ dataUrl: string; width: number; height: number; blank?: boolean } | null> {
+  timeMs?: number,
+  options?: { skipPng?: boolean }
+): Promise<{
+  dataUrl: string;
+  width: number;
+  height: number;
+  blank?: boolean;
+  exposure?: ExposureStats | null;
+} | null> {
   return new Promise((resolve) => {
     let settled = false;
     const timer = window.setTimeout(() => {
@@ -485,7 +493,16 @@ function requestCanvasCapture(
       new CustomEvent('shutdacut:mcp-capture-frame', {
         detail: {
           timeMs,
-          resolve: (val: { dataUrl: string; width: number; height: number; blank?: boolean } | null) => {
+          skipPng: options?.skipPng,
+          resolve: (
+            val: {
+              dataUrl: string;
+              width: number;
+              height: number;
+              blank?: boolean;
+              exposure?: ExposureStats | null;
+            } | null
+          ) => {
             if (!settled) {
               settled = true;
               window.clearTimeout(timer);
@@ -1100,7 +1117,8 @@ async function executeMcpMethod(
       const asset = s.assets.find((a) => a.id === clip.assetId);
       if (!asset) throw new Error('Media asset not found');
 
-      const [beats, silence] = await Promise.all([
+      const detectBoundaries = Boolean(p.detectBoundaries);
+      const [beats, silence, boundaryRes] = await Promise.all([
         window.shutdacut.detectBeats({
           filePath: asset.filePath,
           startSec: clip.sourceStartMs / 1000,
@@ -1112,6 +1130,15 @@ async function executeMcpMethod(
           minSilenceMs: typeof p.minSilenceMs === 'number' ? p.minSilenceMs : 500,
           paddingMs: 100,
         }),
+        detectBoundaries && window.shutdacut.detectAudioBoundaries
+          ? window.shutdacut.detectAudioBoundaries({
+              filePath: asset.filePath,
+              startSec: clip.sourceStartMs / 1000,
+              durationSec: (clip.durationMs * clip.speed) / 1000,
+              minGapSec: typeof p.minBoundaryGapSec === 'number' ? p.minBoundaryGapSec : 15,
+              dipThresholdDb: typeof p.boundaryDipDb === 'number' ? p.boundaryDipDb : 11,
+            })
+          : Promise.resolve(null),
       ]);
 
       if (!beats.ok) throw new Error(beats.error || 'Beat analysis failed');
@@ -1125,6 +1152,13 @@ async function executeMcpMethod(
         endMs: at(Math.min(span, r.endMs - clip.sourceStartMs)),
       })).filter(r => r.endMs > r.startMs);
       const totalSilentMs = silenceRanges.reduce((sum, r) => sum + r.endMs - r.startMs, 0);
+      const songBoundaries = boundaryRes?.ok
+        ? boundaryRes.boundaries.map((b) => ({
+            ...b,
+            timelineMs: at(b.timeMs),
+            sourceMs: Math.round(clip.sourceStartMs + b.timeMs),
+          }))
+        : undefined;
       const peaks = asset.waveformPeaks || [];
       const bucketCount = Math.min(32, peaks.length);
       const loudnessCurve: Array<{ timeMs: number; level: number }> = [];
@@ -1138,8 +1172,73 @@ async function executeMcpMethod(
         data: {
           clipId: clip.id, bpm, beatCount: beatTimesMs.length, beatTimesMs,
           downbeatTimesMs, silenceRanges, totalSilentMs, loudnessCurve,
+          ...(songBoundaries ? { songBoundaries } : {}),
         },
-        summary: `Analyzed audio: ${bpm} BPM, ${beatTimesMs.length} beats, ${silenceRanges.length} pauses`,
+        summary: `Analyzed audio: ${bpm} BPM, ${beatTimesMs.length} beats, ${silenceRanges.length} pauses${songBoundaries ? `, ${songBoundaries.length} song boundaries` : ''}`,
+      };
+    }
+
+    case 'preview_audio_segment': {
+      if (!window.shutdacut?.previewAudioSegment) {
+        throw new Error('Audio segment preview bridge unavailable');
+      }
+      const clipId = typeof p.clipId === 'string' && p.clipId ? p.clipId : undefined;
+      const assetId = typeof p.assetId === 'string' && p.assetId ? p.assetId : undefined;
+      let filePath = typeof p.filePath === 'string' && p.filePath ? p.filePath : '';
+      let defaultStartSec = 0;
+      if (clipId) {
+        const clip = s.clips.find((c) => c.id === clipId);
+        if (!clip || !clip.assetId) throw new Error(`Clip not found: ${clipId}`);
+        const asset = s.assets.find((a) => a.id === clip.assetId);
+        if (!asset) throw new Error(`Asset not found for clip: ${clipId}`);
+        filePath = asset.filePath;
+        defaultStartSec = clip.sourceStartMs / 1000;
+      } else if (assetId) {
+        const asset = s.assets.find((a) => a.id === assetId);
+        if (!asset) throw new Error(`Asset not found: ${assetId}`);
+        filePath = asset.filePath;
+      }
+      if (!filePath) throw new Error('Provide clipId, assetId, or filePath');
+      const startSec =
+        typeof p.startMs === 'number' && Number.isFinite(p.startMs)
+          ? Math.max(0, p.startMs / 1000)
+          : defaultStartSec;
+      const durationSec =
+        typeof p.durationMs === 'number' && Number.isFinite(p.durationMs)
+          ? Math.max(1, Math.min(30, p.durationMs / 1000))
+          : 8;
+      const res = await window.shutdacut.previewAudioSegment({
+        filePath,
+        startSec,
+        durationSec,
+        savePath: typeof p.savePath === 'string' && p.savePath ? p.savePath : undefined,
+      });
+      if (!res.ok) throw new Error(res.error || 'Failed to extract audio segment');
+      return {
+        data: res,
+        summary: `Auditioned ${res.durationSec.toFixed(1)}s @ ${res.startSec.toFixed(1)}s (Mean ${res.meanDb} dB, Peak ${res.peakDb} dB, Silence ${res.silencePct}%)`,
+      };
+    }
+
+    case 'add_photo_snap': {
+      const clipId = typeof p.clipId === 'string' && p.clipId ? p.clipId : s.selectedClipId || '';
+      if (!clipId) throw new Error('clipId is required');
+      assertEditable(clipId);
+      const res = await s.applyPhotoFreezeSnap(clipId, {
+        flashMs: typeof p.flashMs === 'number' ? p.flashMs : undefined,
+        kenBurnsIntensity: typeof p.kenBurnsIntensity === 'number' ? p.kenBurnsIntensity : undefined,
+        addShutterSfx: p.addShutterSfx !== false,
+        borderPx: typeof p.borderPx === 'number' ? p.borderPx : undefined,
+      });
+      if (!res.ok) throw new Error(res.error || 'Failed to apply Photo Freeze Snap');
+      useEditorStore.getState().pushToast('MCP: Applied Wedding Photo Freeze Snap', 'success');
+      return {
+        data: {
+          ...res,
+          ...compactMeta(),
+          ...(shouldReturnTimeline(p, false) ? { timeline: summarizeTimeline() } : {}),
+        },
+        summary: `Applied Photo Freeze Snap to ${clipId}${res.sfxClipId ? ` + Shutter SFX (${res.sfxClipId})` : ''}`,
       };
     }
 
@@ -1674,7 +1773,16 @@ async function executeMcpMethod(
       const excludeTrackIds = Array.isArray(p.excludeTrackIds)
         ? p.excludeTrackIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
         : undefined;
-      const res = s.rippleDeleteRange({ startMs, endMs, trimSpanningTracks, excludeTrackIds });
+      const autoTrimActMusic = Boolean(p.autoTrimActMusic);
+      const preserveDownstreamMarkers = Boolean(p.preserveDownstreamMarkers);
+      const res = s.rippleDeleteRange({
+        startMs,
+        endMs,
+        trimSpanningTracks,
+        excludeTrackIds,
+        autoTrimActMusic,
+        preserveDownstreamMarkers,
+      });
       useEditorStore.getState().pushToast(`MCP: Ripple deleted ${(res.cutMs / 1000).toFixed(2)}s range`, 'success');
       return {
         data: {
@@ -1721,6 +1829,9 @@ async function executeMcpMethod(
         'vhsRetro',
         'oldFilm',
         'lightLeak',
+        'halation',
+        'prismEdge',
+        'anamorphicFlare',
         'rgbSplit',
         'cinemaBars',
       ];
@@ -1959,12 +2070,80 @@ async function executeMcpMethod(
       const unresolvedFlagCount = flaggedClips.filter((c) => c.reviewFlag !== 'keep').length;
       const flaggedAssetsCount = s.assets.filter((a) => Boolean(a.reviewFlag)).length;
 
+      // 7b. Contrast-stacking & hot-glow mastering QC warnings (v5)
+      const contrastStackingWarnings: Array<{
+        clipId: string;
+        name: string;
+        startMs: number;
+        contrast: number;
+        shadows: number;
+        adjustmentClipId: string;
+        reason: string;
+      }> = [];
+      const hotGlowWarnings: Array<{
+        clipId: string;
+        name: string;
+        startMs: number;
+        brightness: number;
+        highlights: number;
+        dreamGlow: number;
+        lightLeak: number;
+        reason: string;
+      }> = [];
+      for (const c of mediaVisualClips) {
+        const cOrder = trackMap.get(c.trackId)?.order ?? 999;
+        if (c.color?.enabled) {
+          const ct = c.color.contrast ?? 0;
+          const sh = c.color.shadows ?? 0;
+          if (ct > 0.04 || sh < -0.04) {
+            for (const adj of adjClips) {
+              const adjOrder = trackMap.get(adj.trackId)?.order ?? 999;
+              if (adjOrder >= cOrder) continue;
+              const overlaps =
+                c.timelineStartMs < adj.timelineStartMs + adj.durationMs &&
+                c.timelineStartMs + c.durationMs > adj.timelineStartMs;
+              if (!overlaps || !adj.color?.enabled) continue;
+              const adjHasContrastLook = Boolean(
+                adj.color.lutPath ||
+                  (adj.color.look && adj.color.look !== 'none') ||
+                  (adj.color.contrast ?? 0) > 0.03
+              );
+              if (adjHasContrastLook) {
+                contrastStackingWarnings.push({
+                  clipId: c.id,
+                  name: c.name,
+                  startMs: c.timelineStartMs,
+                  contrast: ct,
+                  shadows: sh,
+                  adjustmentClipId: adj.id,
+                  reason: `Per-clip contrast (${ct.toFixed(2)}) / shadows (${sh.toFixed(2)}) stacked under Master LUT/grade "${adj.name}"`,
+                });
+                break;
+              }
+            }
+          }
+        }
+        const dg = c.videoFx?.dreamGlow ?? 0;
+        const ll = c.videoFx?.lightLeak ?? 0;
+        const br = c.color?.enabled ? (c.color.brightness ?? 0) : 0;
+        const hi = c.color?.enabled ? (c.color.highlights ?? 0) : 0;
+        if ((dg > 0.15 || ll > 0.15) && (br > 0.03 || hi > 0.04)) {
+          hotGlowWarnings.push({
+            clipId: c.id,
+            name: c.name,
+            startMs: c.timelineStartMs,
+            brightness: br,
+            highlights: hi,
+            dreamGlow: dg,
+            lightLeak: ll,
+            reason: `Bloom FX (dreamGlow ${dg.toFixed(2)}, lightLeak ${ll.toFixed(2)}) applied on bright/pushed exposure (brightness ${br.toFixed(2)}, highlights ${hi.toFixed(2)})`,
+          });
+        }
+      }
+
       // 8. Native Direct3D 11 Hardware GPU render eligibility check
       const hardwareGpuBlockers: Array<{ clipId: string; name: string; reason: string }> = [];
       for (const c of visualClips) {
-        if ((c.curveWindow || c.speedCurve === 'custom') && c.speedCurve && c.speedCurve !== 'none') {
-          hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Custom speed ramp curve' });
-        }
         if (c.videoFx?.denoise || c.videoFx?.deflicker) {
           hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Temporal CPU denoise/deflicker' });
         }
@@ -2080,11 +2259,16 @@ async function executeMcpMethod(
         v1Overlaps.length +
         unresolvedFlagCount;
 
+      const advisoryWarningCount = contrastStackingWarnings.length + hotGlowWarnings.length;
+
       return {
         data: {
           healthy: issueCount === 0,
           issueCount,
+          advisoryWarningCount,
           doubleStackedFx,
+          contrastStackingWarnings,
+          hotGlowWarnings,
           invalidOrOverlongTransitions,
           legacyGridDoubleScale,
           choppySlowMoWithoutOpticalFlow,
@@ -2107,8 +2291,72 @@ async function executeMcpMethod(
         },
         summary:
           issueCount === 0
-            ? `Timeline healthy (0 issues, Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`})`
-            : `Audit found ${issueCount} issue(s) · Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`}`,
+            ? `Timeline healthy (0 issues${advisoryWarningCount > 0 ? `, ${advisoryWarningCount} mastering warning(s)` : ''}, Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`})`
+            : `Audit found ${issueCount} issue(s)${advisoryWarningCount > 0 ? ` + ${advisoryWarningCount} warning(s)` : ''} · Hardware GPU ${hardwareGpuBlockers.length === 0 ? 'ready' : `${hardwareGpuBlockers.length} blocker(s)`}`,
+      };
+    }
+
+    case 'analyze_clip_exposure': {
+      if (s.appView === 'hub') {
+        throw new Error('ShutDaCut is currently on Project Hub. Open a project first to measure clip exposure.');
+      }
+      const clipId = typeof p.clipId === 'string' && p.clipId ? p.clipId : undefined;
+      const targetClip = clipId ? s.clips.find((c) => c.id === clipId) : undefined;
+      if (clipId && !targetClip) throw new Error(`Clip not found: ${clipId}`);
+      const targetMs =
+        typeof p.timeMs === 'number'
+          ? Math.max(0, p.timeMs)
+          : targetClip
+            ? Math.round(targetClip.timelineStartMs + targetClip.durationMs * 0.5)
+            : getPlayheadMs();
+
+      s.setIsPlaying(false);
+      s.setPlayheadMs(targetMs);
+      const captured = await requestCanvasCapture(targetMs, { skipPng: true });
+      if (!captured || !captured.exposure) {
+        throw new Error('Could not measure live Cinema Monitor exposure at requested timestamp');
+      }
+      const ex = captured.exposure;
+      const trackOrder = new Map(s.tracks.map((t, idx) => [t.id, idx]));
+      const activeVisualClip =
+        targetClip ||
+        s.clips.find(
+          (c) =>
+            (c.kind === 'video' || c.kind === 'image') &&
+            !c.disabled &&
+            targetMs >= c.timelineStartMs &&
+            targetMs < c.timelineStartMs + c.durationMs
+        );
+      const clipIdx = activeVisualClip ? (trackOrder.get(activeVisualClip.trackId) ?? 999) : 999;
+      const underMasterLut = s.clips.some((adj) => {
+        if (adj.kind !== 'adjustment' || adj.disabled) return false;
+        const adjIdx = trackOrder.get(adj.trackId) ?? 999;
+        if (adjIdx >= clipIdx) return false;
+        return (
+          targetMs >= adj.timelineStartMs &&
+          targetMs < adj.timelineStartMs + adj.durationMs &&
+          adj.color?.enabled &&
+          Boolean(adj.color.lutPath || (adj.color.look && adj.color.look !== 'none'))
+        );
+      });
+      const recommendedPatch = computeAutoBalancePatch(ex, underMasterLut, activeVisualClip?.color);
+      return {
+        data: {
+          timeMs: targetMs,
+          clipId: activeVisualClip?.id ?? null,
+          clipName: activeVisualClip?.name ?? null,
+          meanLuma: ex.meanLuma,
+          p5: ex.p5,
+          p50: ex.p50,
+          p95: ex.p95,
+          spread: ex.spread,
+          pctClippedHigh: ex.pctClippedHigh,
+          pctCrushedLow: ex.pctCrushedLow,
+          underMasterLut,
+          recommendedPatch,
+          blank: Boolean(captured.blank),
+        },
+        summary: `Exposure @ ${(targetMs / 1000).toFixed(2)}s: Mean ${ex.meanLuma}, P5 ${ex.p5}, P95 ${ex.p95}, Clip ${ex.pctClippedHigh}%, Crush ${ex.pctCrushedLow}%`,
       };
     }
 

@@ -5,6 +5,8 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type {
   AiUpscaleRequest,
+  AudioBoundaryDetectRequest,
+  AudioSegmentPreviewRequest,
   AudioSyncRequest,
   BeatDetectRequest,
   ExportConfig,
@@ -21,7 +23,7 @@ import type {
 import { exportInfo, folders, listProjectFiles } from './projectFiles';
 import { importRenderLog, linkVideos, rememberProject, safeName as cleanName, trackFile, unlinkVideo } from './projectCatalog';
 import { syncAudioClipsOffset } from './audioSync';
-import { detectAudioBeats } from './beatDetect';
+import { detectAudioBeats, detectAudioSongBoundaries, extractAudioSegmentPreview } from './beatDetect';
 import { generateImpactSfxAsset } from './impactSfx';
 import { dialogueSample } from './dialogue';
 import { splitAudioStems } from './stemSplitter';
@@ -336,6 +338,12 @@ function registerIpc(): void {
   ipcMain.handle('sdc:capabilities', () => detectCapabilities());
   ipcMain.handle('sdc:sync-audio-clips', (_ev, req: AudioSyncRequest) => syncAudioClipsOffset(req));
   ipcMain.handle('sdc:detect-beats', (_ev, req: BeatDetectRequest) => detectAudioBeats(req));
+  ipcMain.handle('sdc:detect-audio-boundaries', (_ev, req: AudioBoundaryDetectRequest) =>
+    detectAudioSongBoundaries(req)
+  );
+  ipcMain.handle('sdc:preview-audio-segment', (_ev, req: AudioSegmentPreviewRequest) =>
+    extractAudioSegmentPreview(req)
+  );
   ipcMain.handle('sdc:dialogue-sample', (_ev,req:DialogueSample)=>dialogueSample(req));
   ipcMain.handle('sdc:split-audio-stems', async (_ev, req: StemSplitRequest,ref?:ProjectRef) => {
     const result = await splitAudioStems(req,generatedDir(ref));

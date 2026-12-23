@@ -1,5 +1,6 @@
 import { DialogueAudition } from './DialogueAudition';
 import { currentProjectRef } from '../engine/projectRef';
+import { analyzeCanvasExposure, computeAutoBalancePatch } from '../engine/videoScopes';
 import { frameGenAdvice } from '../../shared/exportAi';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -1547,6 +1548,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                     (visualClip.videoFx?.vhsRetro ?? 0) > 0.01 ||
                     (visualClip.videoFx?.cinemaBars ?? 0) > 0.01 ||
                     (visualClip.videoFx?.lightLeak ?? 0) > 0.01 ||
+                    (visualClip.videoFx?.halation ?? 0) > 0.01 ||
+                    (visualClip.videoFx?.prismEdge ?? 0) > 0.01 ||
+                    (visualClip.videoFx?.anamorphicFlare ?? 0) > 0.01 ||
                     (visualClip.videoFx?.tiltShift ?? 0) > 0.01 ||
                     (visualClip.videoFx?.oldFilm ?? 0) > 0.01 ||
                     (visualClip.videoFx?.mosaic ?? 0) > 0.01 ||
@@ -1745,6 +1749,36 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       display={`${Math.round((visualClip.videoFx?.lightLeak ?? 0) * 100)}%`}
                       onStart={commitHistorySnapshot}
                       onChange={(lightLeak) => updateSelectedVideoFx({ lightLeak })}
+                    />
+                    <ProSliderRow
+                      label="Ruby Halation"
+                      value={visualClip.videoFx?.halation ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.halation ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(halation) => updateSelectedVideoFx({ halation })}
+                    />
+                    <ProSliderRow
+                      label="Glass Prism Edge"
+                      value={visualClip.videoFx?.prismEdge ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.prismEdge ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(prismEdge) => updateSelectedVideoFx({ prismEdge })}
+                    />
+                    <ProSliderRow
+                      label="Anamorphic Flare"
+                      value={visualClip.videoFx?.anamorphicFlare ?? 0}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      display={`${Math.round((visualClip.videoFx?.anamorphicFlare ?? 0) * 100)}%`}
+                      onStart={commitHistorySnapshot}
+                      onChange={(anamorphicFlare) => updateSelectedVideoFx({ anamorphicFlare })}
                     />
                     <ProSliderRow
                       label="Tilt-Shift Bokeh"
@@ -2916,6 +2950,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               vhsRetro: 0,
                               cinemaBars: 0,
                               lightLeak: 0,
+                              halation: 0,
+                              prismEdge: 0,
+                              anamorphicFlare: 0,
                               tiltShift: 0,
                               oldFilm: 0,
                               mosaic: 0,
@@ -3035,6 +3072,46 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   </button>
                 </div>
 
+                <button
+                  type="button"
+                  onClick={() => {
+                    const monitor = document.getElementById('shutdacut-monitor-canvas') as HTMLCanvasElement | null;
+                    const stats = monitor ? analyzeCanvasExposure(monitor) : null;
+                    if (!stats) {
+                      pushToast('Position playhead over clip to measure live exposure', 'error');
+                      return;
+                    }
+                    const st = useEditorStore.getState();
+                    const clipTrackIdx = st.tracks.findIndex((t) => t.id === visualClip.trackId);
+                    const underMasterLut =
+                      visualClip.kind !== 'adjustment' &&
+                      st.clips.some((adj) => {
+                        if (adj.kind !== 'adjustment' || adj.disabled) return false;
+                        const adjIdx = st.tracks.findIndex((t) => t.id === adj.trackId);
+                        if (adjIdx < 0 || (clipTrackIdx >= 0 && adjIdx >= clipTrackIdx)) return false;
+                        const overlaps =
+                          visualClip.timelineStartMs < adj.timelineStartMs + adj.durationMs &&
+                          visualClip.timelineStartMs + visualClip.durationMs > adj.timelineStartMs;
+                        return (
+                          overlaps &&
+                          adj.color?.enabled &&
+                          Boolean(adj.color.lutPath || (adj.color.look && adj.color.look !== 'none'))
+                        );
+                      });
+                    const patch = computeAutoBalancePatch(stats, underMasterLut, visualClip.color);
+                    commitHistorySnapshot();
+                    updateSelectedColor(patch);
+                    pushToast(
+                      `Auto-balanced (Mean ${Math.round(stats.meanLuma)}, P95 ${stats.p95}${underMasterLut ? ', LUT-safe' : ''})`,
+                      'success'
+                    );
+                  }}
+                  className="w-full h-7 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/50 text-[10.5px] font-semibold text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
+                  title="Measure live Cinema Monitor exposure & normalize highlights/shadows safely (protects against Master LUT contrast stacking)"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Auto-Balance Exposure</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => addAdjustmentLayer()}

@@ -676,6 +676,8 @@ interface EditorState {
   monitorQuality: MonitorQualityMode;
   showSafeZones: boolean;
   showGrid: boolean;
+  showZebras: boolean;
+  showScopes: boolean;
   beforeAfterEnabled: boolean;
   beforeAfterPos: number; // 0.1..0.9
   snapEnabled: boolean;
@@ -745,6 +747,8 @@ interface EditorState {
   setMonitorQuality: (q: MonitorQualityMode) => void;
   setShowSafeZones: (v: boolean) => void;
   setShowGrid: (v: boolean) => void;
+  setShowZebras: (v: boolean) => void;
+  setShowScopes: (v: boolean) => void;
   setBeforeAfterEnabled: (v: boolean) => void;
   setBeforeAfterPos: (pos: number) => void;
   setSnapEnabled: (v: boolean) => void;
@@ -840,6 +844,8 @@ interface EditorState {
     endMs: number;
     trimSpanningTracks?: string[];
     excludeTrackIds?: string[];
+    autoTrimActMusic?: boolean;
+    preserveDownstreamMarkers?: boolean;
   }) => {
     removedCount: number;
     shiftedCount: number;
@@ -849,6 +855,15 @@ interface EditorState {
     shiftedMarkerCount: number;
     cutMs: number;
   };
+  applyPhotoFreezeSnap: (
+    clipId: string,
+    options?: {
+      flashMs?: number;
+      kenBurnsIntensity?: number;
+      addShutterSfx?: boolean;
+      borderPx?: number;
+    }
+  ) => Promise<{ ok: boolean; clipId: string; sfxClipId?: string; error?: string }>;
   applyTransitionBatch: (
     updates: Array<{ clipId: string; type: TransitionTypeId; durationMs?: number }>
   ) => string[];
@@ -1205,6 +1220,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   monitorQuality: loadSavedPref<MonitorQualityMode>('shutdacut-monitor-quality', ['540p', '1080p', '4k'], '1080p'),
   showSafeZones: false,
   showGrid: false,
+  showZebras: false,
+  showScopes: false,
   beforeAfterEnabled: false,
   beforeAfterPos: 0.5,
   snapEnabled: true,
@@ -1445,6 +1462,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   setShowSafeZones: (showSafeZones) => set({ showSafeZones }),
   setShowGrid: (showGrid) => set({ showGrid }),
+  setShowZebras: (showZebras) => set({ showZebras }),
+  setShowScopes: (showScopes) => set({ showScopes }),
   setBeforeAfterEnabled: (beforeAfterEnabled) => set({ beforeAfterEnabled }),
   setBeforeAfterPos: (pos) => set({ beforeAfterPos: Math.max(0.08, Math.min(0.92, pos)) }),
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
@@ -2594,7 +2613,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const trimSpanningSet =
       Array.isArray(options.trimSpanningTracks) && options.trimSpanningTracks.length > 0
         ? new Set(options.trimSpanningTracks)
-        : null;
+        : options.autoTrimActMusic
+          ? new Set(['music', 'adjustment', 'image', 'backdrop', 'text'])
+          : null;
+    if (options.autoTrimActMusic && trimSpanningSet) {
+      trimSpanningSet.add('music');
+    }
     const trackMap = new Map(s.tracks.map((t) => [t.id, t]));
 
     for (const c of s.clips) {
@@ -2765,7 +2789,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     for (const m of s.markers) {
       if (m.timeMs >= startMs && m.timeMs < endMs) {
         removedMarkerCount++;
-      } else if (m.timeMs >= endMs) {
+      } else if (m.timeMs >= endMs && !options.preserveDownstreamMarkers) {
         shiftedMarkerCount++;
         nextMarkers.push({ ...m, timeMs: Math.max(0, m.timeMs - cutMs) });
       } else {
@@ -2801,6 +2825,133 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       shiftedMarkerCount,
       cutMs,
     };
+  },
+
+  applyPhotoFreezeSnap: async (clipId, options) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === clipId);
+    if (!clip) return { ok: false, clipId, error: 'Clip not found' };
+    if (clip.kind !== 'video' && clip.kind !== 'image') {
+      return { ok: false, clipId, error: 'Photo Freeze Snap requires a video or image clip' };
+    }
+    const flashMs = Math.max(120, Math.min(800, Math.round(options?.flashMs ?? 220)));
+    const kbIntensity = Math.max(0.15, Math.min(1, options?.kenBurnsIntensity ?? 0.34));
+    const addShutterSfx = options?.addShutterSfx !== false;
+    const borderPx = Math.max(0, Math.min(24, Math.round(options?.borderPx ?? 0)));
+
+    let sfxAsset = s.assets.find(
+      (a) =>
+        a.kind === 'audio' &&
+        (/camera[_ -]?flash/i.test(a.name) || /CameraFlash/i.test(a.filePath || ''))
+    );
+    if (addShutterSfx && !sfxAsset && window.shutdacut?.generateImpactSfx) {
+      const gen = await window.shutdacut.generateImpactSfx('camera_flash', {
+        name: s.projectName,
+        projectId: s.projectId,
+        projectPath: s.currentProjectPath,
+      });
+      if (gen.ok && gen.asset) {
+        sfxAsset = gen.asset;
+      }
+    }
+
+    const latest = get();
+    const targetClip = latest.clips.find((c) => c.id === clipId);
+    if (!targetClip) return { ok: false, clipId, error: 'Clip no longer exists' };
+
+    const nextAssets =
+      sfxAsset && !latest.assets.some((a) => a.id === sfxAsset!.id)
+        ? [...latest.assets, sfxAsset]
+        : latest.assets;
+
+    let nextTracks = latest.tracks;
+    let sfxClipId: string | undefined;
+    const extraClips: TimelineClip[] = [];
+
+    if (addShutterSfx && sfxAsset) {
+      const snapTimeMs = Math.max(0, Math.round(targetClip.timelineStartMs - 30));
+      const existingNear = latest.clips.find(
+        (c) =>
+          c.kind === 'audio' &&
+          c.assetId === sfxAsset!.id &&
+          Math.abs(c.timelineStartMs - snapTimeMs) <= 140
+      );
+      if (existingNear) {
+        sfxClipId = existingNear.id;
+      } else {
+        let sfxTrack =
+          latest.tracks.find((t) => t.type === 'audio' && t.role === 'sfx' && !t.locked) ||
+          [...latest.tracks].reverse().find((t) => t.type === 'audio' && !t.locked);
+        if (!sfxTrack) {
+          const audioCount = latest.tracks.filter((t) => t.type === 'audio').length;
+          sfxTrack = {
+            id: makeId('track-a'),
+            name: `SFX A${audioCount + 1}`,
+            shortLabel: `A${audioCount + 1}`,
+            type: 'audio',
+            role: 'sfx',
+            muted: false,
+            solo: false,
+            hidden: false,
+            locked: false,
+            volume: 1,
+            pan: 0,
+            color: '#A855F7',
+          };
+          nextTracks = [...latest.tracks, sfxTrack];
+        }
+        sfxClipId = makeId('clip');
+        extraClips.push({
+          id: sfxClipId,
+          trackId: sfxTrack.id,
+          assetId: sfxAsset.id,
+          kind: 'audio',
+          name: sfxAsset.name || 'Camera Shutter Flash',
+          timelineStartMs: snapTimeMs,
+          durationMs: Math.max(250, Math.min(1000, sfxAsset.durationMs || 350)),
+          sourceStartMs: 0,
+          sourceDurationMs: Math.max(250, sfxAsset.durationMs || 350),
+          speed: 1,
+          pitchLock: true,
+          volume: 0.9,
+          muted: false,
+          fadeInMs: 0,
+          fadeOutMs: 60,
+          voiceEnhance: false,
+          audioFx: { ...DEFAULT_AUDIO_FX },
+          transform: { ...DEFAULT_TRANSFORM },
+          color: { ...DEFAULT_COLOR },
+        });
+      }
+    }
+
+    const nextClips = [
+      ...latest.clips.map((c) => {
+        if (c.id !== clipId) return c;
+        return {
+          ...c,
+          transitionIn: { type: 'dip_white' as const, durationMs: flashMs },
+          animation: {
+            ...(c.animation || {}),
+            comboType: 'ken_burns_in' as const,
+            comboIntensity: kbIntensity,
+          },
+          transform:
+            borderPx > 0
+              ? { ...c.transform, borderWidth: borderPx, borderColor: '#FFFFFF' }
+              : c.transform,
+        };
+      }),
+      ...extraClips,
+    ];
+
+    set({
+      ...pushUndoSnapshot(latest),
+      assets: nextAssets,
+      tracks: nextTracks,
+      clips: nextClips,
+    });
+    return { ok: true, clipId, sfxClipId };
   },
 
   applyTransitionBatch: (updates) => {
@@ -6652,10 +6803,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         fps: parsed.fps || 30,
         bgColor: parsed.bgColor || '#08090B',
         pasteAttributesModalOpen: false,
-        assets: (parsed.assets || []).map((a) => ({
-          ...a,
-          filmstripDataUrls: a.filmstripDataUrls || (a.thumbnailDataUrl ? [a.thumbnailDataUrl] : []),
-        })),
+        assets: (parsed.assets || []).map((a) => {
+          const filePath = typeof a.filePath === 'string' ? a.filePath : '';
+          const fallbackUrl = filePath ? `sdc-media://local/?path=${encodeURIComponent(filePath)}` : '';
+          const mediaUrl = typeof a.mediaUrl === 'string' && a.mediaUrl.trim() ? a.mediaUrl : fallbackUrl;
+          const previewUrl =
+            typeof a.previewUrl === 'string' && a.previewUrl.trim()
+              ? a.previewUrl
+              : mediaUrl || undefined;
+          return {
+            ...a,
+            mediaUrl,
+            ...(previewUrl ? { previewUrl } : {}),
+            filmstripDataUrls: a.filmstripDataUrls || (a.thumbnailDataUrl ? [a.thumbnailDataUrl] : []),
+          };
+        }),
         tracks:
           parsed.tracks.length > 0
             ? parsed.tracks.map((t) => ({

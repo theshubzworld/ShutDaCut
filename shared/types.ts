@@ -198,6 +198,9 @@ export interface ClipVideoFx {
   tiltShift?: number; // Miniature tilt-shift selective focus bokeh blur
   oldFilm?: number; // Vintage 8mm archival sepia, scratches & gate flicker
   lightLeak?: number; // Procedural warm anamorphic edge light leak flare
+  halation?: number; // True ruby-orange thresholded film halation on extreme specular highlights (>0.82 luma)
+  prismEdge?: number; // Optical glass prism edge refraction & ghosting (preserves sharp center)
+  anamorphicFlare?: number; // Horizontal warm champagne anamorphic highlight streak flares
   impactShake?: number; // Beat-synced damped camera shake (0..1)
   whipBlur?: number; // Directional whip-pan motion blur on entry (0..1)
 }
@@ -213,6 +216,48 @@ export interface BeatDetectResult {
   ok: boolean;
   bpm: number;
   beatTimesMs: number[]; // relative to clip startSec (0..durationMs)
+  error?: string;
+}
+
+export interface AudioBoundaryPoint {
+  timeMs: number; // relative to startSec (0..durationMs)
+  dipDb: number; // dB drop below local average or peak
+  durationMs: number;
+  confidence: number; // 0..1
+  kind: 'silence_gap' | 'energy_dip' | 'regime_shift';
+}
+
+export interface AudioBoundaryDetectRequest {
+  filePath: string;
+  startSec?: number;
+  durationSec?: number;
+  minGapSec?: number; // minimum spacing between song transitions (default 15s)
+  dipThresholdDb?: number; // minimum dB dip below local moving average (default 11 dB)
+}
+
+export interface AudioBoundaryDetectResult {
+  ok: boolean;
+  boundaries: AudioBoundaryPoint[];
+  analyzedDurationMs: number;
+  error?: string;
+}
+
+export interface AudioSegmentPreviewRequest {
+  filePath: string;
+  startSec: number;
+  durationSec?: number; // clamped 1..30s (default 8s)
+  savePath?: string;
+}
+
+export interface AudioSegmentPreviewResult {
+  ok: boolean;
+  filePath?: string;
+  startSec: number;
+  durationSec: number;
+  meanDb: number;
+  peakDb: number;
+  silencePct: number;
+  energyProfile: number[]; // 16 normalized RMS buckets (0..1)
   error?: string;
 }
 
@@ -1060,6 +1105,8 @@ export interface ShutDaCutBridge {
   ) => Promise<{ ranges: SilenceRange[]; totalSilentMs: number }>;
   syncAudioClips: (req: AudioSyncRequest) => Promise<AudioSyncResult>;
   detectBeats: (req: BeatDetectRequest) => Promise<BeatDetectResult>;
+  detectAudioBoundaries?: (req: AudioBoundaryDetectRequest) => Promise<AudioBoundaryDetectResult>;
+  previewAudioSegment?: (req: AudioSegmentPreviewRequest) => Promise<AudioSegmentPreviewResult>;
   dialogueSample: (req: DialogueSample) => Promise<Uint8Array>;
   splitAudioStems: (req: StemSplitRequest, ref?: ProjectRef) => Promise<StemSplitResult>;
   generateImpactSfx?: (sfxId: ImpactSfxId, ref?: ProjectRef) => Promise<{ ok: boolean; asset?: MediaAsset; error?: string }>;

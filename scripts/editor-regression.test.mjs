@@ -46,7 +46,8 @@ const bundle = await build({
       export * from './src/engine/syncPlacement';
       export * from './shared/audioMix';
       export * from './shared/musicThemes';
-      export * from './electron/groqWhisper';`,
+      export * from './electron/groqWhisper';
+      export * from './src/engine/videoScopes';`,
     resolveDir: process.cwd(),
   },
   write: false, platform: 'node', format: 'cjs', bundle: true,
@@ -2563,4 +2564,146 @@ test('transcribed lyric clips can be manually stretched earlier and longer on th
   get().undo();
   assert.equal(lyrics()[0].textStyle.text, 'ONE TWO');
   assert.equal(lyrics()[0].durationMs, 2600);
+});
+
+test('v0.8.38: Native GPU supports curveWindow + custom speed ramps + Halation/Prism/Anamorphic shaders, mediaUrl auto-hydration, QC v5 warnings, Photo Freeze Snap, Act-Locked Ripple & Audio Boundary/Preview', async () => {
+  // 1. Native GPU eligibility for windowed & custom speed curves + 3 new luxury HLSL shaders
+  const p = project();
+  p.clips[0].speedCurve = 'hero';
+  p.clips[0].curveWindow = [0.37, 0.86];
+  p.clips[0].videoFx = { halation: 0.45, prismEdge: 0.35, anamorphicFlare: 0.4 };
+  const caps = await api.detectCapabilities();
+  if (caps.nvencAvailable) {
+    assert.equal(
+      await api.canUseNativeGpuExport(p, { ...opts, outputPath: path.join(dir, 'gpu-v0838-win.mp4'), encoder: 'auto' }),
+      true,
+      'curveWindow speed ramp + halation/prismEdge/anamorphicFlare must stay 100% on Native Hardware GPU'
+    );
+    p.clips[0].speedCurve = 'custom';
+    p.clips[0].speedCurvePoints = [[0, 1.8], [0.5, 0.4], [1, 1.8]];
+    assert.equal(
+      await api.canUseNativeGpuExport(p, { ...opts, outputPath: path.join(dir, 'gpu-v0838-custom.mp4'), encoder: 'auto' }),
+      true,
+      'custom speedCurvePoints must stay 100% on Native Hardware GPU'
+    );
+  }
+
+  // 2. loadProjectJson auto-hydrates missing mediaUrl & previewUrl from filePath
+  const rawPayload = {
+    name: 'Hydrate Test',
+    aspectRatio: '16:9',
+    fps: 30,
+    bgColor: '#000000',
+    assets: [{ id: 'a-hyd', name: 'Clip', filePath: src, kind: 'video', durationMs: 4000, width: 320, height: 180, fps: 30, hasAudio: true, codec: 'h264', sizeBytes: 100, thumbnailDataUrl: null, filmstripDataUrls: [], waveformPeaks: [] }],
+    tracks: p.tracks,
+    clips: [],
+    markers: [],
+    inPointMs: null,
+    outPointMs: null,
+  };
+  assert.equal(get().loadProjectJson(JSON.stringify(rawPayload)), true);
+  const hydAsset = get().assets.find((a) => a.id === 'a-hyd');
+  assert.ok(hydAsset.mediaUrl.startsWith('sdc-media://local/?path='), 'mediaUrl should auto-hydrate');
+  assert.equal(hydAsset.previewUrl, hydAsset.mediaUrl, 'previewUrl should auto-hydrate');
+
+  // 3. Mastering QC v5: contrastStackingWarnings & hotGlowWarnings + computeAutoBalancePatch LUT-safety
+  begin();
+  const vClipId = get().clips[0].id;
+  get().addAdjustmentLayer();
+  const adjId = get().clips.find((c) => c.kind === 'adjustment').id;
+  store.setState({
+    clips: get().clips.map((c) => {
+      if (c.id === adjId) return { ...c, color: { ...c.color, enabled: true, look: 'cinema', contrast: 0.12 } };
+      if (c.id === vClipId) {
+        return {
+          ...c,
+          color: { ...c.color, enabled: true, contrast: 0.12, brightness: 0.08, highlights: 0.06 },
+          videoFx: { dreamGlow: 0.35, halation: 0.3 },
+        };
+      }
+      return c;
+    }),
+  });
+  const qc = await api.executeMcpMethod('audit_timeline_health', {});
+  assert.equal(qc.data.contrastStackingWarnings.length, 1);
+  assert.equal(qc.data.hotGlowWarnings.length, 1);
+  assert.equal(qc.data.hardwareGpuCheck.eligible, true);
+
+  const balancedPatch = api.computeAutoBalancePatch(
+    { meanLuma: 180, p5: 12, p50: 175, p95: 244, spread: 232, pctClippedHigh: 8.5, pctCrushedLow: 5.5, lumaBins: [], rBins: [], gBins: [], bBins: [], sampleWidth: 160, sampleHeight: 90 },
+    true,
+    { brightness: 0.05, contrast: 0.1, highlights: 0.04, shadows: -0.05 }
+  );
+  assert.ok(balancedPatch.contrast <= 0, 'LUT-safe Auto-Balance must never stack positive contrast');
+  assert.ok(balancedPatch.highlights < 0, 'Auto-Balance must roll off clipped highlights');
+  assert.ok(balancedPatch.shadows > 0, 'Auto-Balance must lift crushed shadows');
+
+  // 4. 1-Click Photo Freeze Snap (add_photo_snap) & Act-Scoped Music-Locked Ripple Delete
+  const savedBridge = window.shutdacut;
+  window.shutdacut = {
+    generateImpactSfx: async () => ({
+      ok: true,
+      asset: {
+        id: 'sfx-flash-test',
+        name: 'Camera Shutter Flash',
+        filePath: src,
+        mediaUrl: `sdc-media://local/?path=${encodeURIComponent(src)}`,
+        kind: 'audio',
+        durationMs: 350,
+        width: 0,
+        height: 0,
+        fps: 0,
+        hasAudio: true,
+        codec: 'aac',
+        sizeBytes: 1000,
+        thumbnailDataUrl: null,
+        filmstripDataUrls: [],
+        waveformPeaks: [],
+      },
+    }),
+  };
+  try {
+    const snap = await api.executeMcpMethod('add_photo_snap', {
+      clipId: vClipId,
+      flashMs: 240,
+      kenBurnsIntensity: 0.4,
+      borderPx: 4,
+    });
+    assert.equal(snap.data.ok, true);
+    assert.ok(snap.data.sfxClipId);
+    const snapped = get().clips.find((c) => c.id === vClipId);
+    assert.equal(snapped.transitionIn.type, 'dip_white');
+    assert.equal(snapped.transitionIn.durationMs, 240);
+    assert.equal(snapped.animation.comboType, 'ken_burns_in');
+    assert.equal(snapped.transform.borderWidth, 4);
+  } finally {
+    window.shutdacut = savedBridge;
+  }
+
+  // Test preserveDownstreamMarkers + autoTrimActMusic in rippleDeleteRange
+  get().addMarker('Act II Locked', 6000, '#F28C28');
+  const ripRes = get().rippleDeleteRange({
+    startMs: 1000,
+    endMs: 2000,
+    autoTrimActMusic: true,
+    preserveDownstreamMarkers: true,
+  });
+  assert.equal(ripRes.cutMs, 1000);
+  assert.equal(ripRes.shiftedMarkerCount, 0);
+  assert.equal(get().markers.find((m) => m.label === 'Act II Locked').timeMs, 6000);
+
+  // 5. Audio segment preview & song-boundary detector on fixture media
+  const seg = await api.extractAudioSegmentPreview({
+    filePath: src,
+    startSec: 0,
+    durationSec: 2,
+    savePath: path.join(dir, 'audition_test.mp3'),
+  });
+  assert.equal(seg.ok, true, seg.error);
+  assert.ok(fs.existsSync(seg.filePath));
+  assert.equal(seg.energyProfile.length, 16);
+
+  const bnd = await api.detectAudioSongBoundaries({ filePath: src, startSec: 0, durationSec: 4 });
+  assert.equal(bnd.ok, true, bnd.error);
+  assert.ok(Array.isArray(bnd.boundaries));
 });

@@ -136,6 +136,47 @@ export function resetWorkspaceFolder(): WorkspaceInfo {
   return getWorkspaceInfo();
 }
 
+const TRANSIENT_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const RETRY_DELAYS_MS = [150, 350, 700, 1200];
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      /* fallback busy-wait when SharedArrayBuffer is unavailable */
+    }
+  }
+}
+
+export function renameFileWithRetry(temp: string, target: string, expectedBytes?: number): void {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      fs.renameSync(temp, target);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (!code || !TRANSIENT_LOCK_CODES.has(code)) throw err;
+      if (attempt < RETRY_DELAYS_MS.length) {
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  }
+  // Last-resort fallback when AV/indexer keeps destination rename-locked: copy in place and verify size.
+  try {
+    fs.copyFileSync(temp, target);
+    if (expectedBytes !== undefined && fs.statSync(target).size !== expectedBytes) {
+      throw new Error('Project copy fallback was incomplete.');
+    }
+    return;
+  } catch {
+    throw lastErr;
+  }
+}
+
 // Write beside the destination so a failed write cannot truncate the previous project.
 export function saveProjectAtomic(target: string, json: string) {
   if (!/\.(sdcproj|json)$/i.test(target)) throw new Error('Choose a .sdcproj or .json project file.');
@@ -144,6 +185,7 @@ export function saveProjectAtomic(target: string, json: string) {
   const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
   const temp = path.join(dir, `.sdc-${randomUUID()}.tmp`);
+  const expectedBytes = Buffer.byteLength(json);
   try {
     const fd = fs.openSync(temp, 'wx');
     try {
@@ -152,8 +194,8 @@ export function saveProjectAtomic(target: string, json: string) {
     } finally {
       fs.closeSync(fd);
     }
-    if (fs.statSync(temp).size !== Buffer.byteLength(json)) throw new Error('Project write was incomplete.');
-    fs.renameSync(temp, target);
+    if (fs.statSync(temp).size !== expectedBytes) throw new Error('Project write was incomplete.');
+    renameFileWithRetry(temp, target, expectedBytes);
     return target;
   } finally {
     try { fs.unlinkSync(temp); } catch { /* already published */ }
