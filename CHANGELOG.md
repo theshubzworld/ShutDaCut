@@ -2,6 +2,10 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.8.39 — Windows Start Menu App Icon Fix (NSIS Shortcut Overflow)
+
+- **Fixed Blank Windows 11 Start Menu App Icon (`package.json`, `editor-regression.test.mjs`):** Shortened `package.json`'s `description` (`304` → `118` plain-ASCII characters, safely below Windows' 260-character `IShellLink` / `MAX_PATH` `INFOTIP` limit) so NSIS `CreateShortCut` no longer overflows and corrupts the Start Menu `.lnk` `IconLocation` field (`?????????????e,0`), and added a permanent regression guard (`<= 200` ASCII chars) so future builds can never regress it.
+
 ## 0.8.38 — Live Video Scopes & Zebras, 3 New Native GPU Shaders, Zero-Fallback Speed Ramps & 55-Tool MCP Mastering Suite
 
 - **Live Video Scopes, Clipping Zebras & 1-Click Auto-Balance Exposure (`videoScopes.ts`, `PreviewStage.tsx`, `InspectorPanel.tsx`):** Added real-time toggleable **Luma / RGB Histogram Scopes** (`Mean`, `P5`, `P95`, `Clip%`, `Crush%`) and non-destructive **Clipping Zebras** (`>95%` red highlights, `<4%` cyan crushed blacks) directly on the Cinema Monitor bezel, plus a 1-click **Auto-Balance Exposure** button in the Color tab that automatically protects against contrast stacking under an active Master LUT.

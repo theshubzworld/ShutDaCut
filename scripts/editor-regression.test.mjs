@@ -2707,3 +2707,13 @@ test('v0.8.38: Native GPU supports curveWindow + custom speed ramps + Halation/P
   assert.equal(bnd.ok, true, bnd.error);
   assert.ok(Array.isArray(bnd.boundaries));
 });
+
+test('package.json description stays safely under Windows 260-char IShellLink INFOTIP limit (prevents NSIS Start Menu icon corruption)', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+  assert.equal(typeof pkg.description, 'string');
+  assert.ok(
+    pkg.description.length > 0 && pkg.description.length <= 200,
+    `package.json description length (${pkg.description.length}) must stay <= 200 chars so NSIS CreateShortCut never overflows IShellLink and corrupts the Windows Start Menu icon`
+  );
+  assert.ok(/^[\x20-\x7E]+$/.test(pkg.description), 'package.json description must stay plain ASCII for NSIS ANSI/Unicode shortcut safety');
+});
