@@ -233,6 +233,7 @@ const colorSchema = z.object({
   shadows: z.number().min(-0.5).max(0.5).optional().describe('Shadow lift / crush (-0.5..0.5)'),
   saturation: z.number().min(-1).max(1).optional(),
   vibrance: z.number().min(-0.5).max(0.5).optional().describe('Smart low-saturation vibrance (-0.5..0.5)'),
+  colorDensity: z.number().min(-0.5).max(1).optional().describe('Subtractive 35mm film color density (-0.5..1.0): deepens saturated colors like Kodak 2383 cinema print without neon glare'),
   temperature: z.number().min(-1).max(1).optional().describe('Cool (-1) to Warm (+1)'),
   tint: z.number().min(-1).max(1).optional().describe('Green (-1) to Magenta (+1) cast neutralization'),
   fadedFilm: z.number().min(0).max(1).optional().describe('Matte film black-point lift (0..1)'),
@@ -306,10 +307,15 @@ const keyframesMapSchema = z.object({
   rotation: z.array(keyframePointSchema).optional(),
   opacity: z.array(keyframePointSchema).optional(),
   volume: z.array(keyframePointSchema).optional(),
+  maskX: z.array(keyframePointSchema).optional(),
+  maskY: z.array(keyframePointSchema).optional(),
+  maskWidth: z.array(keyframePointSchema).optional(),
+  maskHeight: z.array(keyframePointSchema).optional(),
+  maskRotation: z.array(keyframePointSchema).optional(),
 });
 
 const maskSchema = z.object({
-  shape: z.enum(['none', 'circle', 'rectangle', 'linear']).optional(),
+  shape: z.enum(['none', 'circle', 'rectangle', 'linear', 'matte']).optional(),
   x: z.number().min(-0.5).max(0.5).optional(),
   y: z.number().min(-0.5).max(0.5).optional(),
   width: z.number().min(0.1).max(1.25).optional(),
@@ -317,6 +323,12 @@ const maskSchema = z.object({
   feather: z.number().min(0).max(0.4).optional(),
   rotation: z.number().min(-180).max(180).optional(),
   invert: z.boolean().optional(),
+  mattePath: z.string().optional().describe('Absolute path to a grayscale/alpha Track Matte video (.mp4) or image (.png)'),
+  choke: z.number().min(-1).max(1).optional().describe('Shrink (-1) or expand (+1) matte edge'),
+  matteOffsetMs: z.number().min(-5000).max(5000).optional().describe('Matte sync offset in ms'),
+  overlayPreview: z.boolean().optional().describe('Show Ruby-Lith mask overlay in live preview'),
+  alignBlendMode: z.enum(['none', 'onion', 'difference']).optional().describe('Preview-only alignment mode for V2 over V1'),
+  maskMode: z.enum(['luma', 'alpha']).optional(),
 });
 
 const chromaKeySchema = z.object({
@@ -892,7 +904,7 @@ server.tool(
 
 server.tool(
   'apply_color_and_fx',
-  'Apply full color grading (exposure, contrast, highlights, shadows, saturation, vibrance, temperature, tint, fadedFilm, sharpen, vignette, 3-way lift/gamma/gain color wheels, external .cube or builtin 3D LUTs) and/or Video FX shaders to a clip — or create an Adjustment Layer on a chosen video track.',
+  'Apply full color grading (exposure, contrast, highlights, shadows, saturation, vibrance, colorDensity, temperature, tint, fadedFilm, sharpen, vignette, 3-way lift/gamma/gain color wheels, external .cube or builtin 3D LUTs) and/or Video FX shaders to a clip — or create an Adjustment Layer on a chosen video track.',
   {
     clipId: z.string().optional().describe('Target clip ID (ignored if createAdjustmentLayer is true)'),
     createAdjustmentLayer: z.boolean().default(false).describe('Create a new Adjustment Layer above the timeline'),
@@ -1119,7 +1131,10 @@ server.tool(
   {
     clipId: z.string().optional().describe('Single target clip ID (omit when passing operations[])'),
     keyframes: keyframesMapSchema.optional().describe('Map of property -> sorted array of { timeMs, value, easing? }'),
-    property: z.enum(['scale', 'x', 'y', 'rotation', 'opacity', 'volume']).optional().describe('Optional single-property shorthand paired with points[]'),
+    property: z
+      .enum(['scale', 'x', 'y', 'rotation', 'opacity', 'volume', 'maskX', 'maskY', 'maskWidth', 'maskHeight', 'maskRotation'])
+      .optional()
+      .describe('Optional single-property shorthand paired with points[]'),
     points: z.array(keyframePointSchema).optional(),
     mode: z.enum(['replace', 'merge']).default('replace').describe('replace clears omitted properties; merge preserves existing keyframes on other properties'),
     operations: z
@@ -1148,7 +1163,9 @@ server.tool(
   'Clear all keyframes (or specific properties) on a clip.',
   {
     clipId: z.string().min(1),
-    properties: z.array(z.enum(['scale', 'x', 'y', 'rotation', 'opacity', 'volume'])).optional(),
+    properties: z
+      .array(z.enum(['scale', 'x', 'y', 'rotation', 'opacity', 'volume', 'maskX', 'maskY', 'maskWidth', 'maskHeight', 'maskRotation']))
+      .optional(),
     ...summaryResponseParams,
   },
   async (args) => {
@@ -1712,6 +1729,33 @@ server.tool(
   async (args) => {
     try {
       return jsonText(await callBridge('analyze_clip_exposure', args));
+    } catch (err) {
+      return errorResult(err);
+    }
+  }
+);
+
+server.tool(
+  'generate_smart_mask',
+  'Run ShutDaCut local ONNX DirectML AI Smart Mask (SAM 2.1 Tiny Click-to-Track or BEN2 1-Click Auto Subject Cutout) on a clip and attach the resulting Luma Track Matte MP4 directly onto the clip for 100% Native D3D11 GPU compositing.',
+  {
+    clipId: z.string().min(1).describe('Target video clip ID'),
+    engine: z.enum(['sam2_tiny', 'ben3', 'sam3_text']).default('sam2_tiny'),
+    points: z
+      .array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), label: z.union([z.literal(1), z.literal(0)]) }))
+      .optional()
+      .describe('Normalized (0..1) include (1) / exclude (0) points for sam2_tiny'),
+    prompt: z.string().optional().describe('Text prompt for sam3_text mode (e.g. "cream suit:1")'),
+    trackFps: z.number().min(6).max(30).default(12),
+    workSize: z.number().min(320).max(1024).default(512),
+    feather: z.number().min(0).max(0.4).default(0.04),
+    choke: z.number().min(-1).max(1).default(0),
+    invert: z.boolean().default(false),
+    ...summaryResponseParams,
+  },
+  async (args) => {
+    try {
+      return jsonText(await callBridge('generate_smart_mask', args));
     } catch (err) {
       return errorResult(err);
     }

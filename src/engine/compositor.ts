@@ -1,6 +1,6 @@
 import { captionAccent, captionWordActive } from '../../shared/captionHighlight';
 import { evaluateClipAnimation } from '../../shared/animations';
-import { evaluateClipTransform } from '../../shared/keyframes';
+import { evaluateClipMask, evaluateClipTransform } from '../../shared/keyframes';
 import {
   buildDefaultBackdropConfig,
   getMusicTheme,
@@ -86,7 +86,7 @@ function cssFilterForColor(color: ClipColor): string {
   const k = Math.max(0, Math.min(1, color.intensity ?? 1));
   let b = 1 + color.brightness + (color.highlights || 0) * 0.25 + (color.shadows || 0) * 0.22;
   let c = 1 + color.contrast + ((color.highlights || 0) - (color.shadows || 0)) * 0.18 - (color.fadedFilm || 0) * 0.22;
-  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65;
+  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65 + (color.colorDensity || 0) * 0.14;
   let sepia = (color.fadedFilm || 0) * 0.12;
 
   if (color.look === 'vivid') {
@@ -598,6 +598,81 @@ function applyCreativeVideoFxToCanvas(
   }
 }
 
+/**
+ * Subtractive 35mm film Color Density pass (Dehancer / Kodak 2383 style):
+ * Positive density (> 0) deepens high-chroma hues via multiply while leaving neutral whites/grays untouched.
+ * Negative density (< 0) gently lifts saturated hues into airy pastel tones.
+ */
+function drawColorDensityPass(
+  ctx: CanvasRenderingContext2D,
+  source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  density: number
+): void {
+  if (Math.abs(density) <= 0.015 || sw <= 1 || sh <= 1) return;
+  const mw = Math.max(48, Math.min(240, Math.round(dw > 0 ? dw / 4 : 180)));
+  const mh = Math.max(36, Math.min(180, Math.round(dh > 0 ? dh / 4 : 120)));
+  const sampleCanvas = ensureScratchCanvas('color-density-map', mw, mh);
+  const sctx = sampleCanvas?.getContext('2d', { willReadFrequently: true });
+  if (!sampleCanvas || !sctx) return;
+  sctx.clearRect(0, 0, mw, mh);
+  sctx.drawImage(source, sx, sy, sw, sh, 0, 0, mw, mh);
+  try {
+    const img = sctx.getImageData(0, 0, mw, mh);
+    const d = img.data;
+    if (density > 0) {
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const cMax = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const cMin = r < g ? (r < b ? r : b) : g < b ? g : b;
+        const chroma = (cMax - cMin) / 255;
+        const fac = Math.max(0.42, 1 - density * chroma * 0.44);
+        const v = Math.round(fac * 255);
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+        d[i + 3] = 255;
+      }
+      sctx.putImageData(img, 0, 0);
+      ctx.save();
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.drawImage(sampleCanvas, 0, 0, mw, mh, dx, dy, dw, dh);
+      ctx.restore();
+    } else {
+      const liftK = -density;
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const cMax = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const cMin = r < g ? (r < b ? r : b) : g < b ? g : b;
+        const chroma = (cMax - cMin) / 255;
+        const boost = Math.min(0.38, liftK * chroma * 0.44);
+        d[i] = Math.min(255, Math.round(r * boost));
+        d[i + 1] = Math.min(255, Math.round(g * boost));
+        d[i + 2] = Math.min(255, Math.round(b * boost));
+        d[i + 3] = 255;
+      }
+      sctx.putImageData(img, 0, 0);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(sampleCanvas, 0, 0, mw, mh, dx, dy, dw, dh);
+      ctx.restore();
+    }
+  } catch {
+    // tainted canvas guard
+  }
+}
+
 function drawColorWheelWashes(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -632,16 +707,128 @@ function drawColorWheelWashes(
   applyWheel(color.gainR, color.gainG, color.gainB, 'overlay', 0.65);
 }
 
+const matteVideoCache = new Map<string, HTMLVideoElement>();
+const matteImageCache = new Map<string, HTMLImageElement>();
+
+function resolveMattePreviewUrl(mask: ClipMask): string | null {
+  if (mask.matteMediaUrl) return mask.matteMediaUrl;
+  if (!mask.mattePath) return null;
+  if (/^(sdc-media|file|data|blob|https?):/i.test(mask.mattePath)) return mask.mattePath;
+  return `sdc-media://local/?path=${encodeURIComponent(mask.mattePath)}`;
+}
+
+function getSyncedMatteDrawable(
+  mask: ClipMask,
+  localMs: number
+): HTMLVideoElement | HTMLImageElement | null {
+  const url = resolveMattePreviewUrl(mask);
+  if (!url) return null;
+  const raw = mask.mattePath || url;
+  const isImage = /\.(png|jpg|jpeg|webp|bmp)(\?|$)/i.test(raw) || url.startsWith('data:image/');
+  if (isImage) {
+    let img = matteImageCache.get(url);
+    if (!img) {
+      img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = url;
+      matteImageCache.set(url, img);
+    }
+    return img.complete && img.naturalWidth > 0 ? img : null;
+  }
+  let vid = matteVideoCache.get(url);
+  if (!vid) {
+    vid = document.createElement('video');
+    vid.muted = true;
+    vid.playsInline = true;
+    vid.preload = 'auto';
+    vid.crossOrigin = 'anonymous';
+    vid.src = url;
+    vid.load();
+    matteVideoCache.set(url, vid);
+  }
+  if (vid.readyState < 2 || vid.videoWidth <= 0) return null;
+  const targetSec = Math.max(0, (localMs + (mask.matteOffsetMs || 0)) / 1000);
+  const clamped = Number.isFinite(vid.duration) && vid.duration > 0 ? Math.min(vid.duration - 0.01, targetSec) : targetSec;
+  if (!vid.seeking && Math.abs(vid.currentTime - clamped) > 0.055) {
+    try {
+      vid.currentTime = Math.max(0, clamped);
+    } catch {
+      // ignore seek race
+    }
+  }
+  return vid;
+}
+
 function applyFeatheredMaskToScratch(
   scratchCtx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  mask: ClipMask
+  mask: ClipMask,
+  localMs = 0
 ): void {
   if (!mask || mask.shape === 'none') return;
   const maskCanvas = ensureScratchCanvas('mask_alpha', width, height);
   const mctx = maskCanvas?.getContext('2d');
   if (!maskCanvas || !mctx) return;
+
+  if (mask.shape === 'matte') {
+    const matteSrc = getSyncedMatteDrawable(mask, localMs);
+    if (!matteSrc) return;
+    const workW = Math.min(width, 480);
+    const workH = Math.max(2, Math.round((workW / Math.max(1, width)) * height));
+    const lumaCanvas = ensureScratchCanvas('mask_luma_work', workW, workH);
+    const lctx = lumaCanvas?.getContext('2d', { willReadFrequently: true });
+    if (!lumaCanvas || !lctx) return;
+
+    lctx.clearRect(0, 0, workW, workH);
+    lctx.drawImage(matteSrc, 0, 0, workW, workH);
+    const imgData = lctx.getImageData(0, 0, workW, workH);
+    const d = imgData.data;
+    const choke = Math.max(-1, Math.min(1, mask.choke ?? 0));
+    const useAlpha = mask.maskMode === 'alpha';
+    const invert = Boolean(mask.invert);
+    const hasChoke = Math.abs(choke) > 0.005;
+    const shift = choke * 0.45;
+    const lo = Math.max(0, Math.min(1, 0.08 - shift));
+    const hi = Math.max(lo + 0.025, Math.min(1, 0.92 - shift));
+    const invSpan = 1 / (hi - lo);
+
+    for (let i = 0; i < d.length; i += 4) {
+      let v = useAlpha
+        ? d[i + 3] / 255
+        : (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255;
+      if (hasChoke) {
+        const t = Math.max(0, Math.min(1, (v - lo) * invSpan));
+        v = t * t * (3 - 2 * t);
+      }
+      if (invert) v = 1 - v;
+      const aByte = Math.max(0, Math.min(255, Math.round(v * 255)));
+      d[i] = 255;
+      d[i + 1] = 255;
+      d[i + 2] = 255;
+      d[i + 3] = aByte;
+    }
+    lctx.putImageData(imgData, 0, 0);
+
+    const featherPx = Math.max(0, (mask.feather || 0) * Math.min(width, height) * 0.06);
+    mctx.save();
+    mctx.clearRect(0, 0, width, height);
+    if (featherPx > 0.4) mctx.filter = `blur(${featherPx.toFixed(1)}px)`;
+    mctx.drawImage(lumaCanvas, 0, 0, workW, workH, 0, 0, width, height);
+    mctx.filter = 'none';
+    mctx.restore();
+
+    scratchCtx.save();
+    scratchCtx.globalCompositeOperation = 'destination-in';
+    scratchCtx.drawImage(maskCanvas, 0, 0, width, height);
+    if (mask.overlayPreview) {
+      scratchCtx.globalCompositeOperation = 'source-atop';
+      scratchCtx.fillStyle = 'rgba(244, 63, 94, 0.36)';
+      scratchCtx.fillRect(0, 0, width, height);
+    }
+    scratchCtx.restore();
+    return;
+  }
 
   mctx.save();
   mctx.clearRect(0, 0, width, height);
@@ -675,6 +862,11 @@ function applyFeatheredMaskToScratch(
   scratchCtx.save();
   scratchCtx.globalCompositeOperation = mask.invert ? 'destination-out' : 'destination-in';
   scratchCtx.drawImage(maskCanvas, 0, 0, width, height);
+  if (mask.overlayPreview) {
+    scratchCtx.globalCompositeOperation = 'source-atop';
+    scratchCtx.fillStyle = 'rgba(244, 63, 94, 0.32)';
+    scratchCtx.fillRect(0, 0, width, height);
+  }
   scratchCtx.restore();
 }
 
@@ -820,6 +1012,9 @@ function applyAdjustmentLayer(
       targetCtx.globalCompositeOperation = 'source-over';
     }
     drawColorWheelWashes(targetCtx, 0, 0, width, height, clip.color);
+    if (Math.abs(clip.color.colorDensity || 0) > 0.015) {
+      drawColorDensityPass(targetCtx, workingSnap, 0, 0, width, height, 0, 0, width, height, clip.color.colorDensity || 0);
+    }
     if (clip.color.look === 'teal_orange' && k > 0.02) {
       drawGradientWash(targetCtx, 0, 0, width, height, 'teal_cinema', 0.34 * k);
     }
@@ -845,8 +1040,9 @@ function applyAdjustmentLayer(
 
   if (useScratchBuf && gradedBuf) {
     applyCreativeVideoFxToCanvas(targetCtx, width, height, clip.videoFx, nowMs, 1);
-    if (hasMask && clip.mask) {
-      applyFeatheredMaskToScratch(targetCtx, width, height, clip.mask);
+    if (hasMask) {
+      const evalMask = evaluateClipMask(clip, timeMs);
+      if (evalMask) applyFeatheredMaskToScratch(targetCtx, width, height, evalMask, localMs);
     }
     ctx.save();
     if (hasSpatialTransform && !hasMask && !hasBlend && adjAlpha >= 0.99) {
@@ -1295,6 +1491,39 @@ function drawVisualClip(
       ctx.globalCompositeOperation = 'source-over';
     }
     drawColorWheelWashes(ctx, -clipW / 2, -clipH / 2, clipW, clipH, clip.color);
+    if (Math.abs(clip.color.colorDensity || 0) > 0.015) {
+      const dsx = fit === 'cover' ? effSrcX * keyScaleX : effSrcX * keyScaleX;
+      const dsy = effSrcY * keyScaleY;
+      const dsw = effSrcW * keyScaleX;
+      const dsh = effSrcH * keyScaleY;
+      let csx = dsx;
+      let csy = dsy;
+      let csw = dsw;
+      let csh = dsh;
+      if (fit === 'cover') {
+        if (srcAspect > boxAspect) {
+          csw = dsh * boxAspect;
+          csx = dsx + (dsw - csw) / 2;
+        } else {
+          csh = dsw / boxAspect;
+          const faceBias = Math.max(-0.35, Math.min(0.35, evalT.faceCropBias || 0));
+          csy = dsy + (dsh - csh) * (0.5 - faceBias);
+        }
+      }
+      drawColorDensityPass(
+        ctx,
+        activeSource,
+        csx,
+        csy,
+        csw,
+        csh,
+        -clipW / 2,
+        -clipH / 2,
+        clipW,
+        clipH,
+        clip.color.colorDensity || 0
+      );
+    }
 
     if (clip.color.look === 'teal_orange' && k > 0.02) {
       drawGradientWash(ctx, -clipW / 2, -clipH / 2, clipW, clipH, 'teal_cinema', 0.34 * k);
@@ -2075,7 +2304,8 @@ export function renderCompositeFrame(params: RenderFrameParams): {
               bctx.clearRect(0, 0, width, height);
               drawMusicBackdrop(bctx, width, height, activeCfg, localSec, liveAudioSample, coverImg);
               if (clip.mask && clip.mask.shape !== 'none') {
-                applyFeatheredMaskToScratch(bctx, width, height, clip.mask);
+                const evalMask = evaluateClipMask(clip, timeMs);
+                if (evalMask) applyFeatheredMaskToScratch(bctx, width, height, evalMask, localSec * 1000);
               }
               ctx.save();
               ctx.globalAlpha = alpha;
@@ -2124,6 +2354,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             (Math.abs(ov.clip.color.temperature || 0) > 0.02 ||
               Math.abs(ov.clip.color.tint || 0) > 0.02 ||
               (ov.clip.color.fadedFilm || 0) > 0.02 ||
+              Math.abs(ov.clip.color.colorDensity || 0) > 0.015 ||
               (ov.clip.color.vignette || 0) > 0.02 ||
               ov.clip.color.look === 'teal_orange' ||
               (ov.clip.color.gradientOverlay && ov.clip.color.gradientOverlay !== 'none') ||
@@ -2136,7 +2367,8 @@ export function renderCompositeFrame(params: RenderFrameParams): {
               Math.abs(ov.clip.color.gainR || 0) > 0.005 ||
               Math.abs(ov.clip.color.gainG || 0) > 0.005 ||
               Math.abs(ov.clip.color.gainB || 0) > 0.005);
-          const useScratch = hasMask || hasBlendColorWashes;
+          const alignMode = !rawBefore ? ov.clip.mask?.alignBlendMode : undefined;
+          const useScratch = hasMask || hasBlendColorWashes || Boolean(alignMode && alignMode !== 'none');
           const maskLayer = useScratch ? ensureScratchCanvas('clip_mask_layer', width, height) : null;
           const mctx = useScratch && maskLayer ? maskLayer.getContext('2d') : null;
           if (mctx) mctx.clearRect(0, 0, width, height);
@@ -2154,12 +2386,29 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             scratchMeta
           );
           if (mctx && maskLayer && scratchMeta) {
-            if (hasMask && ov.clip.mask) {
-              applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            if (hasMask && (!alignMode || alignMode === 'none')) {
+              const evalMask = evaluateClipMask(ov.clip, ov.effTimeMs);
+              if (evalMask) {
+                applyFeatheredMaskToScratch(
+                  mctx,
+                  width,
+                  height,
+                  evalMask,
+                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs)
+                );
+              }
             }
             ctx.save();
-            ctx.globalCompositeOperation = scratchMeta.op;
-            ctx.globalAlpha = scratchMeta.alpha;
+            if (alignMode === 'difference') {
+              ctx.globalCompositeOperation = 'difference';
+              ctx.globalAlpha = 1;
+            } else if (alignMode === 'onion') {
+              ctx.globalCompositeOperation = 'source-over';
+              ctx.globalAlpha = 0.5;
+            } else {
+              ctx.globalCompositeOperation = scratchMeta.op;
+              ctx.globalAlpha = scratchMeta.alpha;
+            }
             ctx.drawImage(maskLayer, 0, 0, width, height);
             ctx.restore();
           }
@@ -2186,6 +2435,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             (Math.abs(ov.clip.color.temperature || 0) > 0.02 ||
               Math.abs(ov.clip.color.tint || 0) > 0.02 ||
               (ov.clip.color.fadedFilm || 0) > 0.02 ||
+              Math.abs(ov.clip.color.colorDensity || 0) > 0.015 ||
               (ov.clip.color.vignette || 0) > 0.02 ||
               ov.clip.color.look === 'teal_orange' ||
               (ov.clip.color.gradientOverlay && ov.clip.color.gradientOverlay !== 'none') ||
@@ -2216,8 +2466,17 @@ export function renderCompositeFrame(params: RenderFrameParams): {
             scratchMeta
           );
           if (mctx && maskLayer && scratchMeta) {
-            if (hasMask && ov.clip.mask) {
-              applyFeatheredMaskToScratch(mctx, width, height, ov.clip.mask);
+            if (hasMask) {
+              const evalMask = evaluateClipMask(ov.clip, ov.effTimeMs);
+              if (evalMask) {
+                applyFeatheredMaskToScratch(
+                  mctx,
+                  width,
+                  height,
+                  evalMask,
+                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs)
+                );
+              }
             }
             ctx.save();
             ctx.globalCompositeOperation = scratchMeta.op;

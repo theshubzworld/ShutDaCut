@@ -184,6 +184,12 @@ export const PreviewStage: React.FC = () => {
   const setShowZebras = useEditorStore((s) => s.setShowZebras);
   const showScopes = useEditorStore((s) => s.showScopes);
   const setShowScopes = useEditorStore((s) => s.setShowScopes);
+  const smartMaskPickMode = useEditorStore((s) => s.smartMaskPickMode);
+  const smartMaskPoints = useEditorStore((s) => s.smartMaskPoints);
+  const smartMaskPreviewDataUrl = useEditorStore((s) => s.smartMaskPreviewDataUrl);
+  const setSmartMaskPickMode = useEditorStore((s) => s.setSmartMaskPickMode);
+  const addSmartMaskPoint = useEditorStore((s) => s.addSmartMaskPoint);
+  const clearSmartMaskPoints = useEditorStore((s) => s.clearSmartMaskPoints);
   const [scopeStats, setScopeStats] = useState<ExposureStats | null>(null);
   const [scopeMode, setScopeMode] = useState<'luma' | 'rgb'>('luma');
   const lastScopeSyncRef = useRef<number>(0);
@@ -2169,8 +2175,77 @@ export const PreviewStage: React.FC = () => {
             </>
           )}
 
+          {/* Direct On-Canvas Smart Mask Interactive Click Overlay (+/- points + instant Ruby-Lith preview) */}
+          {smartMaskPickMode && selectedClip && (selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 1 || rect.height <= 1) return;
+                const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                const label: 1 | 0 = e.button === 2 || e.altKey ? 0 : 1;
+                addSmartMaskPoint({ x: nx, y: ny, label });
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              className="absolute inset-0 z-30 cursor-crosshair select-none"
+            >
+              {smartMaskPreviewDataUrl && (
+                <div
+                  className="absolute inset-0 pointer-events-none"
+                  style={{
+                    backgroundColor: 'rgba(244, 63, 94, 0.44)',
+                    WebkitMaskImage: `url(${smartMaskPreviewDataUrl})`,
+                    WebkitMaskSize: '100% 100%',
+                    maskImage: `url(${smartMaskPreviewDataUrl})`,
+                    maskSize: '100% 100%',
+                  }}
+                />
+              )}
+              {smartMaskPoints.map((pt, idx) => (
+                <div
+                  key={idx}
+                  className={`absolute -ml-2.5 -mt-2.5 w-5 h-5 rounded-full border-2 border-white shadow-lg flex items-center justify-center text-[11px] font-bold text-white pointer-events-none ${
+                    pt.label === 1 ? 'bg-emerald-500' : 'bg-rose-500'
+                  }`}
+                  style={{ left: `${pt.x * 100}%`, top: `${pt.y * 100}%` }}
+                >
+                  {pt.label === 1 ? '+' : '−'}
+                </div>
+              ))}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-2.5 left-1/2 -translate-x-1/2 flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#0C0D0F]/92 border border-signal-400/50 text-[10px] text-[#F1F3F5] shadow-xl backdrop-blur-md whitespace-nowrap"
+              >
+                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
+                <span>Left-click + Include</span>
+                <span className="text-[#636976]">·</span>
+                <span className="inline-block w-2 h-2 rounded-full bg-rose-400" />
+                <span>Right-click − Exclude</span>
+                <span className="text-[#636976]">({smartMaskPoints.length})</span>
+                {smartMaskPoints.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearSmartMaskPoints()}
+                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-semibold"
+                  >
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSmartMaskPickMode(false)}
+                  className="px-2 py-0.5 rounded bg-signal-500 text-[#0C0D0F] font-bold text-[9px]"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Direct On-Canvas Bounding Box + Corner Scale Handles + Inline Caption/Title Toolbar */}
-          {selectedClip && selectedRect && selectedClip.kind !== 'audio' && !isPlaying && (
+          {selectedClip && selectedRect && selectedClip.kind !== 'audio' && !isPlaying && !smartMaskPickMode && (
             <div
               onPointerDown={startMoveOverlay}
               onDoubleClick={(e) => {

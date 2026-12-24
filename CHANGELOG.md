@@ -2,6 +2,19 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.9.0 — Universal Track Matte, Keyframeable Shape Masks & ONNX DirectML AI Smart Mask (Zero-Fallback D3D11 GPU)
+
+- **Native Direct3D 11 GPU Track Matte (`shutdacut_gpu_render.cpp`, `compositor.ts`, `exporter.ts`, `InspectorPanel.tsx`):** Attach any grayscale/alpha mask video (`.mp4`/`.mov`/`.webm`) or `.png` to a `V2` clip via **Mask → AI Matte → Import Matte…** to cleanly composite AI-edited clothing/objects over crisp original `V1` footage — keeping real faces, backgrounds, and zero watermarks untouched. Runs **100% natively in D3D11 HLSL (`t7`/`t8`)** with a 9-tap GPU soft feather kernel, live **Expand/Choke (`-100%..+100%`)**, **Matte Sync Offset**, **Invert**, **Ruby-Lith Mask Overlay**, and **Onion-Skin / Difference V2-over-V1 Alignment** preview.
+- **Built-In 1-Click `AI Smart Mask` (`electron/smartMask.ts`, `native/smart_mask_worker.py`, `PreviewStage.tsx`):** Zero-ComfyUI local ONNX DirectML/CUDA/CPU masking with on-demand downloads (keeps the installer compact):
+  - **Click Object (`SAM 2.1 Hiera Tiny FP16 ONNX`, `74 MB`, Apache 2.0):** Premiere-style left-click `+ Include` / right-click `− Exclude` pins directly on the Cinema Monitor with instant single-frame Ruby-Lith preview and optical-flow-guided `12 fps` tracking.
+  - **Auto Subject (`BEN2 FP16 ONNX`, `209 MB`, MIT):** 1-click zero-prompt foreground subject cutout with soft 8-bit hair/veil alpha for Text-Behind-Person and background replacement.
+  - **Text Prompt (`SAM 3.1 Multiplex FP16`):** Auto-detects existing local `sam3.1_multiplex_fp16.safetensors` checkpoints.
+- **Keyframeable Feathered Shape Masks (`shared/keyframes.ts`, `editorStore.ts`, `shutdacut_gpu_render.cpp`, `mcp/server.ts`):** Added keyframe animation tracks (`maskX`, `maskY`, `maskWidth`, `maskHeight`, `maskRotation`) across `Circle`, `Rectangle`, and `Linear` masks with full Preview, Native GPU, and **56-tool MCP** (`generate_smart_mask`, `edit_clip`, `set_keyframes`) parity.
+
+## 0.8.40 — Subtractive 35mm Film Color Density (Native D3D11 GPU, 60fps Preview & MCP)
+
+- **Subtractive Film Color Density (`Inspector → Color`, `compositor.ts`, `shutdacut_gpu_render.cpp`, `exporter.ts`, `mcp/server.ts`):** Added **Color Density** (`-50` to `+100`) right below Saturation in **Basic Correction** and MCP `apply_color_and_fx`. Unlike digital saturation (which makes colors bright/neon), positive Color Density deepens high-chroma hues like real Kodak 2383 / Dehancer cinema print dye while leaving neutral whites, grays, and skin highlights clean; negative values create airy Fuji/Portra pastel lifts. Runs natively in D3D11 HLSL (`fxParams4.w`) on both individual clips and Adjustment Layers with zero Vulkan fallback, 60fps multiply/lift GPU preview, and 1:1 alpha-safe FFmpeg fallback parity.
+
 ## 0.8.39 — Windows Start Menu App Icon Fix (NSIS Shortcut Overflow)
 
 - **Fixed Blank Windows 11 Start Menu App Icon (`package.json`, `editor-regression.test.mjs`):** Shortened `package.json`'s `description` (`304` → `118` plain-ASCII characters, safely below Windows' 260-character `IShellLink` / `MAX_PATH` `INFOTIP` limit) so NSIS `CreateShortCut` no longer overflows and corrupts the Start Menu `.lnk` `IconLocation` field (`?????????????e,0`), and added a permanent regression guard (`<= 200` ASCII chars) so future builds can never regress it.

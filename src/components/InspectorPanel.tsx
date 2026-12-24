@@ -33,6 +33,7 @@ import {
   VOICE_CHANGER_CATALOG,
 } from '../../shared/animations';
 import {
+  evaluateClipMask,
   evaluateClipTransform,
   evaluateClipVolume,
   getKeyframeAtTime,
@@ -66,6 +67,9 @@ import {
   type MediaAsset,
   type MusicBackdropThemeId,
   type NgxInstallProgressEvent,
+  type SmartMaskCapabilities,
+  type SmartMaskEngineId,
+  type SmartMaskProgressEvent,
   type TimelineClip,
   type TitleTemplateId,
   type TransitionTypeId,
@@ -328,10 +332,20 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
     applyCubeLutToSelected,
     setSelectedClipTransition,
     updateSelectedBackdrop,
+    smartMaskPickMode,
+    smartMaskPoints,
+    setSmartMaskPickMode,
+    clearSmartMaskPoints,
+    setSmartMaskPreviewDataUrl,
     pushToast,
   } = useEditorStore();
 
   const [scanningSilence, setScanningSilence] = useState(false);
+  const [smartMaskCaps, setSmartMaskCaps] = useState<SmartMaskCapabilities | null>(null);
+  const [smartMaskEngine, setSmartMaskEngine] = useState<SmartMaskEngineId>('sam2_tiny');
+  const [smartMaskPrompt, setSmartMaskPrompt] = useState('cream suit:1');
+  const [smartMaskBusy, setSmartMaskBusy] = useState(false);
+  const [smartMaskProg, setSmartMaskProg] = useState<SmartMaskProgressEvent | null>(null);
   const [splittingStems, setSplittingStems] = useState(false);
   const [silenceDb, setSilenceDb] = useState(-35);
   const [minPauseMs, setMinPauseMs] = useState(550);
@@ -1279,29 +1293,122 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   </Accordion>
                 )}
 
-                {/* Feathered Masks (Circle / Rectangle / Linear + Invert + Feather) */}
+                {/* Feathered Masks, Keyframeable Shape Masks, Universal Track Matte & AI Smart Mask */}
                 <Accordion
-                  title="Feathered Mask"
+                  title="Mask & AI Smart Matte"
                   defaultOpen={false}
                   rightSlot={
                     visualClip.mask && visualClip.mask.shape !== 'none' ? (
                       <span className="px-1.5 py-0.5 rounded bg-signal-500/20 text-signal-500 text-[9px] font-mono font-bold uppercase">
-                        {visualClip.mask.shape}
+                        {visualClip.mask.shape === 'matte' ? 'AI MATTE' : visualClip.mask.shape}
                       </span>
                     ) : null
                   }
                 >
                   {(() => {
-                    const mk = { ...DEFAULT_MASK, ...(visualClip.mask || {}) };
+                    const evalMk = evaluateClipMask(visualClip, livePlayheadMs);
+                    const mk = { ...DEFAULT_MASK, ...(visualClip.mask || {}), ...(evalMk || {}) };
+                    const clipAsset = visualClip.assetId ? assets.find((a) => a.id === visualClip.assetId) : null;
+                    const activeModel = smartMaskCaps?.models.find((m) => m.id === smartMaskEngine);
+                    const refreshSmartCaps = async () => {
+                      const c = await window.shutdacut?.getSmartMaskCapabilities?.();
+                      if (c) setSmartMaskCaps(c);
+                      return c || null;
+                    };
+                    const runPreviewPoints = async () => {
+                      if (!clipAsset?.filePath || !window.shutdacut?.previewSmartMaskFrame) return;
+                      if (smartMaskEngine === 'sam2_tiny' && smartMaskPoints.length === 0) {
+                        pushToast('Click on the Monitor to add + Include / − Exclude points first', 'info');
+                        return;
+                      }
+                      const localSec = Math.max(0, (livePlayheadMs - visualClip.timelineStartMs) / 1000);
+                      const srcSec = (visualClip.sourceStartMs || 0) / 1000 + localSec * (visualClip.speed || 1);
+                      setSmartMaskBusy(true);
+                      setSmartMaskProg({ phase: 'loading', percent: 35, message: 'Previewing current frame…', engine: smartMaskEngine });
+                      try {
+                        const res = await window.shutdacut.previewSmartMaskFrame({
+                          filePath: clipAsset.filePath,
+                          timeSec: srcSec,
+                          engine: smartMaskEngine,
+                          points: smartMaskPoints,
+                          prompt: smartMaskPrompt,
+                        });
+                        if (res.ok && res.maskDataUrl) {
+                          setSmartMaskPreviewDataUrl(res.maskDataUrl);
+                          pushToast(`Mask preview ready (${res.elapsedMs ?? 0} ms)`, 'success');
+                        } else {
+                          pushToast(res.error || 'Mask preview failed', 'error');
+                        }
+                      } finally {
+                        setSmartMaskBusy(false);
+                        setSmartMaskProg(null);
+                      }
+                    };
+                    const runSmartTrack = async () => {
+                      if (!clipAsset?.filePath || !window.shutdacut?.trackSmartMaskClip) {
+                        pushToast('Select a video clip on the timeline first', 'info');
+                        return;
+                      }
+                      if (smartMaskEngine === 'sam2_tiny' && smartMaskPoints.length === 0) {
+                        setSmartMaskPickMode(true);
+                        pushToast('Left-click the subject on the Monitor first, then click Track Clip', 'info');
+                        return;
+                      }
+                      setSmartMaskBusy(true);
+                      const off = window.shutdacut.onSmartMaskProgress?.((ev) => setSmartMaskProg(ev));
+                      try {
+                        const res = await window.shutdacut.trackSmartMaskClip(
+                          {
+                            clipId: visualClip.id,
+                            filePath: clipAsset.filePath,
+                            sourceStartSec: (visualClip.sourceStartMs || 0) / 1000,
+                            durationSec: visualClip.durationMs / 1000,
+                            speed: visualClip.speed || 1,
+                            fps: useEditorStore.getState().fps || 30,
+                            engine: smartMaskEngine,
+                            points: smartMaskPoints,
+                            prompt: smartMaskPrompt,
+                            trackFps: smartMaskEngine === 'sam3_text' ? 10 : 12,
+                            workSize: 512,
+                          },
+                          currentProjectRef()
+                        );
+                        if (res.ok && res.mattePath) {
+                          commitHistorySnapshot();
+                          updateSelectedMask({
+                            shape: 'matte',
+                            mattePath: res.mattePath,
+                            matteMediaUrl: res.matteMediaUrl,
+                            feather: mk.feather || 0.04,
+                            choke: mk.choke ?? 0,
+                            invert: false,
+                            smartMaskEngine,
+                            smartMaskPrompt: smartMaskEngine === 'sam3_text' ? smartMaskPrompt : undefined,
+                          });
+                          setSmartMaskPickMode(false);
+                          pushToast(
+                            `AI Smart Matte applied (${res.engineLabel || smartMaskEngine}${res.elapsedMs ? ` · ${(res.elapsedMs / 1000).toFixed(1)}s` : ''})`,
+                            'success'
+                          );
+                        } else {
+                          pushToast(res.error || 'Smart Mask tracking failed', 'error');
+                        }
+                      } finally {
+                        off?.();
+                        setSmartMaskBusy(false);
+                        setSmartMaskProg(null);
+                      }
+                    };
                     return (
                       <>
-                        <div className="grid grid-cols-4 gap-1">
+                        <div className="grid grid-cols-5 gap-1">
                           {(
                             [
                               { id: 'none', label: 'None' },
                               { id: 'circle', label: 'Circle' },
                               { id: 'rectangle', label: 'Rect' },
                               { id: 'linear', label: 'Linear' },
+                              { id: 'matte', label: 'AI Matte' },
                             ] as Array<{ id: MaskShapeId; label: string }>
                           ).map((sh) => (
                             <button
@@ -1310,8 +1417,14 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               onClick={() => {
                                 commitHistorySnapshot();
                                 updateSelectedMask({ shape: sh.id });
+                                if (sh.id === 'matte' && !smartMaskCaps) {
+                                  void refreshSmartCaps();
+                                }
+                                if (sh.id !== 'matte' && smartMaskPickMode) {
+                                  setSmartMaskPickMode(false);
+                                }
                               }}
-                              className={`h-6 rounded text-[10px] font-semibold border transition-colors ${
+                              className={`h-6 rounded text-[9.5px] font-semibold border transition-colors ${
                                 mk.shape === sh.id
                                   ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
                                   : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
@@ -1321,7 +1434,245 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             </button>
                           ))}
                         </div>
-                        {mk.shape !== 'none' && (
+
+                        {mk.shape === 'matte' && (
+                          <div className="space-y-2 pt-1">
+                            {/* Track Matte Source (Import external or show generated matte) */}
+                            <div className="p-2 rounded bg-carbon-900/90 border border-[var(--hairline)] space-y-1.5">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9AA0AC]">
+                                  Track Matte Video / PNG
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const picked = await window.shutdacut?.pickMatteFile?.();
+                                      if (!picked) return;
+                                      commitHistorySnapshot();
+                                      updateSelectedMask({
+                                        shape: 'matte',
+                                        mattePath: picked.filePath,
+                                        matteMediaUrl: picked.mediaUrl,
+                                      });
+                                      pushToast(`Loaded Track Matte: ${picked.name}`, 'success');
+                                    }}
+                                    className="px-2 h-5 rounded bg-carbon-800 hover:bg-carbon-700 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] font-medium"
+                                  >
+                                    Import Matte…
+                                  </button>
+                                  {mk.mattePath && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        commitHistorySnapshot();
+                                        updateSelectedMask({ mattePath: undefined, matteMediaUrl: undefined });
+                                      }}
+                                      className="px-1.5 h-5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[10px]"
+                                      title="Clear matte source"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-[10px] font-mono text-[#636976] truncate">
+                                {mk.mattePath
+                                  ? mk.mattePath.split(/[\\/]/).pop()
+                                  : 'No matte linked — import any B&W mask MP4 or generate with AI below'}
+                              </div>
+                            </div>
+
+                            {/* Built-in AI Smart Mask Generator (ONNX DirectML / Zero ComfyUI) */}
+                            <div className="p-2 rounded bg-carbon-900/90 border border-signal-500/25 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-signal-400">
+                                  <Sparkles className="w-3 h-3" />
+                                  AI Smart Mask
+                                </span>
+                                <span className="text-[9px] font-mono text-[#636976]">
+                                  {smartMaskCaps?.deviceLabel || 'ONNX DirectML'}
+                                </span>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-1">
+                                {(
+                                  [
+                                    { id: 'sam2_tiny', label: 'Click Object' },
+                                    { id: 'ben3', label: 'Auto Subject' },
+                                    { id: 'sam3_text', label: 'Text Prompt' },
+                                  ] as Array<{ id: SmartMaskEngineId; label: string }>
+                                ).map((eng) => (
+                                  <button
+                                    key={eng.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSmartMaskEngine(eng.id);
+                                      if (!smartMaskCaps) void refreshSmartCaps();
+                                      if (eng.id !== 'sam2_tiny' && smartMaskPickMode) setSmartMaskPickMode(false);
+                                    }}
+                                    className={`h-6 rounded text-[9.5px] font-semibold border transition-colors ${
+                                      smartMaskEngine === eng.id
+                                        ? 'bg-signal-500/20 text-signal-400 border-signal-500/60'
+                                        : 'bg-carbon-950 text-[#9AA0AC] border-[var(--hairline)] hover:text-[#F1F3F5]'
+                                    }`}
+                                  >
+                                    {eng.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {activeModel && !activeModel.installed && (
+                                <button
+                                  type="button"
+                                  disabled={smartMaskBusy}
+                                  onClick={async () => {
+                                    if (!window.shutdacut?.downloadSmartMaskModel) return;
+                                    setSmartMaskBusy(true);
+                                    const off = window.shutdacut.onSmartMaskProgress?.((ev) => setSmartMaskProg(ev));
+                                    try {
+                                      const res = await window.shutdacut.downloadSmartMaskModel(smartMaskEngine);
+                                      if (res.ok) {
+                                        await refreshSmartCaps();
+                                        pushToast(`${activeModel.label} downloaded and ready`, 'success');
+                                      } else {
+                                        pushToast(res.error || 'Model download failed', 'error');
+                                      }
+                                    } finally {
+                                      off?.();
+                                      setSmartMaskBusy(false);
+                                      setSmartMaskProg(null);
+                                    }
+                                  }}
+                                  className="w-full h-7 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-[10px] font-semibold flex items-center justify-center gap-1.5"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  Download {activeModel.label} ({activeModel.sizeMb} MB · {activeModel.license})
+                                </button>
+                              )}
+
+                              {smartMaskEngine === 'sam2_tiny' && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setSmartMaskPickMode(!smartMaskPickMode)}
+                                    className={`flex-1 h-6 rounded text-[10px] font-semibold border transition-colors ${
+                                      smartMaskPickMode
+                                        ? 'bg-emerald-500 text-[#0C0D0F] border-emerald-400'
+                                        : 'bg-carbon-800 text-[#F1F3F5] border-[var(--hairline)] hover:border-signal-400/50'
+                                    }`}
+                                  >
+                                    {smartMaskPickMode
+                                      ? `Picking on Monitor (${smartMaskPoints.length})`
+                                      : `Pick on Monitor (${smartMaskPoints.length})`}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={smartMaskBusy || smartMaskPoints.length === 0}
+                                    onClick={() => void runPreviewPoints()}
+                                    className="px-2 h-6 rounded bg-carbon-800 hover:bg-carbon-700 disabled:opacity-40 border border-[var(--hairline)] text-[10px] text-[#F1F3F5]"
+                                  >
+                                    Preview
+                                  </button>
+                                  {smartMaskPoints.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => clearSmartMaskPoints()}
+                                      className="px-1.5 h-6 rounded bg-carbon-800 hover:bg-rose-500/20 text-[#9AA0AC] hover:text-rose-300 text-[10px]"
+                                      title="Clear picked points"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              {smartMaskEngine === 'sam3_text' && (
+                                <input
+                                  type="text"
+                                  value={smartMaskPrompt}
+                                  onChange={(e) => setSmartMaskPrompt(e.target.value)}
+                                  placeholder="e.g. cream suit:1, bride hands"
+                                  className="w-full h-7 px-2 rounded bg-carbon-950 border border-[var(--hairline)] text-[11px] text-[#F1F3F5] placeholder:text-[#636976] focus:outline-none focus:border-signal-500"
+                                />
+                              )}
+
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={smartMaskBusy}
+                                  onClick={() => void runSmartTrack()}
+                                  className="flex-1 h-7 rounded bg-signal-500 hover:bg-signal-400 disabled:opacity-50 text-[#0C0D0F] text-[10.5px] font-bold flex items-center justify-center gap-1.5"
+                                >
+                                  {smartMaskBusy ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      {smartMaskProg?.message || 'Processing…'}
+                                    </>
+                                  ) : smartMaskEngine === 'ben3' ? (
+                                    '1-Click Auto Subject Matte'
+                                  ) : smartMaskEngine === 'sam3_text' ? (
+                                    'Track Prompt (10 fps)'
+                                  ) : (
+                                    'Track Clip (12 fps)'
+                                  )}
+                                </button>
+                                {smartMaskBusy && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void window.shutdacut?.cancelSmartMask?.()}
+                                    className="px-2 h-7 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-300 text-[10px] font-semibold"
+                                  >
+                                    Stop
+                                  </button>
+                                )}
+                              </div>
+
+                              {smartMaskProg && smartMaskBusy && (
+                                <div className="w-full h-1 rounded-full bg-carbon-950 overflow-hidden">
+                                  <div
+                                    className="h-full bg-signal-500 transition-all duration-200"
+                                    style={{ width: `${Math.max(4, Math.min(100, smartMaskProg.percent))}%` }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Live GPU Matte Refinement Sliders */}
+                            <ProSliderRow
+                              label="Feather"
+                              value={mk.feather}
+                              min={0}
+                              max={0.4}
+                              step={0.01}
+                              display={`${Math.round(mk.feather * 80)}px`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(feather) => updateSelectedMask({ feather })}
+                            />
+                            <ProSliderRow
+                              label="Choke / Exp"
+                              value={mk.choke ?? 0}
+                              min={-1}
+                              max={1}
+                              step={0.02}
+                              display={`${Math.round((mk.choke ?? 0) * 100)}%`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(choke) => updateSelectedMask({ choke })}
+                            />
+                            <ProSliderRow
+                              label="Matte Sync"
+                              value={mk.matteOffsetMs ?? 0}
+                              min={-500}
+                              max={500}
+                              step={10}
+                              display={`${Math.round(mk.matteOffsetMs ?? 0)}ms`}
+                              onStart={commitHistorySnapshot}
+                              onChange={(matteOffsetMs) => updateSelectedMask({ matteOffsetMs })}
+                            />
+                          </div>
+                        )}
+
+                        {mk.shape !== 'none' && mk.shape !== 'matte' && (
                           <>
                             <ProSliderRow
                               label="Center X"
@@ -1332,6 +1683,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               display={`${Math.round(mk.x * 100)}%`}
                               onStart={commitHistorySnapshot}
                               onChange={(x) => updateSelectedMask({ x })}
+                              kfClip={visualClip}
+                              kfProp="maskX"
+                              kfPlayheadMs={livePlayheadMs}
+                              onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'maskX')}
+                              onJumpKf={(d) => jumpToAdjacentKeyframe(visualClip.id, 'maskX', d)}
                             />
                             <ProSliderRow
                               label="Center Y"
@@ -1342,6 +1698,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               display={`${Math.round(mk.y * 100)}%`}
                               onStart={commitHistorySnapshot}
                               onChange={(y) => updateSelectedMask({ y })}
+                              kfClip={visualClip}
+                              kfProp="maskY"
+                              kfPlayheadMs={livePlayheadMs}
+                              onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'maskY')}
+                              onJumpKf={(d) => jumpToAdjacentKeyframe(visualClip.id, 'maskY', d)}
                             />
                             {mk.shape !== 'linear' && (
                               <>
@@ -1354,6 +1715,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                                   display={`${Math.round(mk.width * 100)}%`}
                                   onStart={commitHistorySnapshot}
                                   onChange={(width) => updateSelectedMask({ width })}
+                                  kfClip={visualClip}
+                                  kfProp="maskWidth"
+                                  kfPlayheadMs={livePlayheadMs}
+                                  onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'maskWidth')}
+                                  onJumpKf={(d) => jumpToAdjacentKeyframe(visualClip.id, 'maskWidth', d)}
                                 />
                                 <ProSliderRow
                                   label="Height"
@@ -1364,6 +1730,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                                   display={`${Math.round(mk.height * 100)}%`}
                                   onStart={commitHistorySnapshot}
                                   onChange={(height) => updateSelectedMask({ height })}
+                                  kfClip={visualClip}
+                                  kfProp="maskHeight"
+                                  kfPlayheadMs={livePlayheadMs}
+                                  onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'maskHeight')}
+                                  onJumpKf={(d) => jumpToAdjacentKeyframe(visualClip.id, 'maskHeight', d)}
                                 />
                               </>
                             )}
@@ -1386,8 +1757,18 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               display={`${Math.round(mk.rotation)}°`}
                               onStart={commitHistorySnapshot}
                               onChange={(rotation) => updateSelectedMask({ rotation })}
+                              kfClip={visualClip}
+                              kfProp="maskRotation"
+                              kfPlayheadMs={livePlayheadMs}
+                              onToggleKf={() => toggleKeyframeAtPlayhead(visualClip.id, 'maskRotation')}
+                              onJumpKf={(d) => jumpToAdjacentKeyframe(visualClip.id, 'maskRotation', d)}
                             />
-                            <div className="flex items-center justify-between pt-0.5">
+                          </>
+                        )}
+
+                        {mk.shape !== 'none' && (
+                          <div className="space-y-1.5 pt-1 border-t border-[var(--hairline)]">
+                            <div className="flex items-center justify-between">
                               <span className="text-[11px] text-[#9AA0AC]">Invert Mask</span>
                               <button
                                 type="button"
@@ -1400,7 +1781,42 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                                 <span className="pro-switch-thumb" />
                               </button>
                             </div>
-                          </>
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] text-[#9AA0AC]">Ruby-Lith Overlay</span>
+                              <button
+                                type="button"
+                                onClick={() => updateSelectedMask({ overlayPreview: !mk.overlayPreview })}
+                                className={`pro-switch ${mk.overlayPreview ? 'is-on' : ''}`}
+                              >
+                                <span className="pro-switch-thumb" />
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-[#9AA0AC]">Align V2/V1</span>
+                              <div className="grid grid-cols-3 gap-1">
+                                {(
+                                  [
+                                    { id: 'none', label: 'Off' },
+                                    { id: 'onion', label: 'Onion' },
+                                    { id: 'difference', label: 'Diff' },
+                                  ] as const
+                                ).map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => updateSelectedMask({ alignBlendMode: m.id })}
+                                    className={`px-1.5 h-5 rounded text-[9.5px] font-semibold border ${
+                                      (mk.alignBlendMode || 'none') === m.id
+                                        ? 'bg-signal-500 text-[#0C0D0F] border-signal-400'
+                                        : 'bg-carbon-900 text-[#9AA0AC] border-[var(--hairline)]'
+                                    }`}
+                                  >
+                                    {m.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
                         )}
                       </>
                     );
@@ -3272,6 +3688,16 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                   display={`${visualClip.color.saturation >= 0 ? '+' : ''}${Math.round(visualClip.color.saturation * 100)}`}
                   onStart={commitHistorySnapshot}
                   onChange={(saturation) => updateSelectedColor({ saturation, enabled: true })}
+                />
+                <ProSliderRow
+                  label="Color Density"
+                  value={visualClip.color.colorDensity ?? 0}
+                  min={-0.5}
+                  max={1}
+                  step={0.02}
+                  display={`${(visualClip.color.colorDensity ?? 0) >= 0 ? '+' : ''}${Math.round((visualClip.color.colorDensity ?? 0) * 100)}`}
+                  onStart={commitHistorySnapshot}
+                  onChange={(colorDensity) => updateSelectedColor({ colorDensity, enabled: true })}
                 />
               </Accordion>
 

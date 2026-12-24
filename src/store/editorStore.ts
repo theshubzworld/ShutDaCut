@@ -7,6 +7,7 @@ import { isMusicTrack } from '../../shared/audioMix';
 import { create } from 'zustand';
 import { getPlayheadMs, setPlayheadClock } from '../engine/playheadClock';
 import {
+  evaluateClipMask,
   evaluateClipTransform,
   evaluateClipVolume,
   getKeyframeAtTime,
@@ -43,6 +44,7 @@ import {
   type KeyframePoint,
   type KeyframeProperty,
   type MasterAudioConfig,
+  type SmartMaskPoint,
   type MediaAsset,
   type MusicBackdropThemeId,
   type ReviewFlagType,
@@ -716,6 +718,16 @@ interface EditorState {
   redoStack: HistorySnapshot[];
   toasts: ToastItem[];
 
+  // Smart Mask interactive Monitor picking state (non-persisted)
+  smartMaskPickMode: boolean;
+  smartMaskPoints: SmartMaskPoint[];
+  smartMaskPreviewDataUrl: string | null;
+  setSmartMaskPickMode: (active: boolean) => void;
+  setSmartMaskPoints: (pts: SmartMaskPoint[]) => void;
+  addSmartMaskPoint: (pt: SmartMaskPoint) => void;
+  clearSmartMaskPoints: () => void;
+  setSmartMaskPreviewDataUrl: (url: string | null) => void;
+
   // Actions
   setProjectName: (name: string) => void;
   setAspectRatio: (ar: AspectRatioId) => void;
@@ -1222,6 +1234,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   showGrid: false,
   showZebras: false,
   showScopes: false,
+  smartMaskPickMode: false,
+  smartMaskPoints: [],
+  smartMaskPreviewDataUrl: null,
   beforeAfterEnabled: false,
   beforeAfterPos: 0.5,
   snapEnabled: true,
@@ -3883,16 +3898,45 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
+  setSmartMaskPickMode: (active) =>
+    set((s) => ({
+      smartMaskPickMode: active,
+      ...(active ? {} : { smartMaskPreviewDataUrl: null }),
+    })),
+  setSmartMaskPoints: (pts) => set({ smartMaskPoints: pts }),
+  addSmartMaskPoint: (pt) => set((s) => ({ smartMaskPoints: [...s.smartMaskPoints, pt] })),
+  clearSmartMaskPoints: () => set({ smartMaskPoints: [], smartMaskPreviewDataUrl: null }),
+  setSmartMaskPreviewDataUrl: (url) => set({ smartMaskPreviewDataUrl: url }),
+
   updateSelectedMask: (patch) =>
     set((s) => {
       const targetIds = new Set(s.selectedClipIds.length > 0 ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : []);
       if (targetIds.size === 0) return s;
+      const nowMs = getPlayheadMs();
       return {
-        clips: s.clips.map((c) =>
-          targetIds.has(c.id) && (c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment' || c.kind === 'backdrop')
-            ? { ...c, mask: { ...DEFAULT_MASK, ...(c.mask || {}), ...patch } }
-            : c
-        ),
+        clips: s.clips.map((c) => {
+          if (!targetIds.has(c.id) || !(c.kind === 'video' || c.kind === 'image' || c.kind === 'adjustment' || c.kind === 'backdrop')) {
+            return c;
+          }
+          const nextMask: ClipMask = { ...DEFAULT_MASK, ...(c.mask || {}), ...patch };
+          let nextKf = c.keyframes;
+          if (nextKf) {
+            const localMs = Math.max(0, Math.min(c.durationMs, Math.round(nowMs - c.timelineStartMs)));
+            const maskMap: Array<[keyof ClipMask, KeyframeProperty]> = [
+              ['x', 'maskX'],
+              ['y', 'maskY'],
+              ['width', 'maskWidth'],
+              ['height', 'maskHeight'],
+              ['rotation', 'maskRotation'],
+            ];
+            for (const [mKey, kfKey] of maskMap) {
+              if (patch[mKey] !== undefined && nextKf[kfKey] && nextKf[kfKey]!.length > 0) {
+                nextKf = upsertKeyframePoint({ ...c, keyframes: nextKf }, kfKey, localMs, Number(patch[mKey]));
+              }
+            }
+          }
+          return { ...c, mask: nextMask, keyframes: nextKf };
+        }),
       };
     }),
 
@@ -5397,10 +5441,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         else delete nextKf[prop];
         return { ...c, keyframes: Object.keys(nextKf).length > 0 ? nextKf : undefined };
       }
-      const val =
-        prop === 'volume'
-          ? evaluateClipVolume(c, nowMs)
-          : evaluateClipTransform(c, nowMs)[prop];
+      let val: number;
+      if (prop === 'volume') {
+        val = evaluateClipVolume(c, nowMs);
+      } else if (
+        prop === 'maskX' ||
+        prop === 'maskY' ||
+        prop === 'maskWidth' ||
+        prop === 'maskHeight' ||
+        prop === 'maskRotation'
+      ) {
+        const evalMask = evaluateClipMask(c, nowMs) || { ...DEFAULT_MASK, ...(c.mask || {}) };
+        val =
+          prop === 'maskX'
+            ? evalMask.x
+            : prop === 'maskY'
+              ? evalMask.y
+              : prop === 'maskWidth'
+                ? evalMask.width
+                : prop === 'maskHeight'
+                  ? evalMask.height
+                  : evalMask.rotation;
+      } else {
+        val = evaluateClipTransform(c, nowMs)[prop];
+      }
       return { ...c, keyframes: upsertKeyframePoint(c, prop, localMs, val) };
     });
 

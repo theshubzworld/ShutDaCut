@@ -79,6 +79,13 @@ import {
   linkNgxEngineFolder,
   runAiUpscale,
 } from './upscaler';
+import {
+  cancelSmartMask,
+  downloadSmartMaskModel,
+  getSmartMaskCapabilities,
+  previewSmartMaskFrame,
+  trackSmartMaskClip,
+} from './smartMask';
 import { initMcpBridge, stopMcpBridge } from './mcpBridge';
 import {
   createPreviewProxy,
@@ -642,6 +649,39 @@ function registerIpc(): void {
       return { ok: false, error: 'Cancelled' };
     }
     return linkNgxEngineFolder(res.filePaths[0]);
+  });
+
+  ipcMain.handle('sdc:pick-matte-file', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Import Track Matte Video or PNG Mask',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Matte Videos & Images', extensions: ['mp4', 'mov', 'webm', 'mkv', 'png', 'jpg', 'jpeg', 'webp'] },
+      ],
+    });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    const filePath = res.filePaths[0];
+    return {
+      filePath,
+      mediaUrl: `sdc-media://local/?path=${encodeURIComponent(filePath)}`,
+      name: path.basename(filePath),
+    };
+  });
+  ipcMain.handle('sdc:smart-mask-capabilities', () => getSmartMaskCapabilities());
+  ipcMain.handle('sdc:smart-mask-download', async (_ev, engine) =>
+    downloadSmartMaskModel(engine, (event) => {
+      mainWindow?.webContents.send('sdc:smart-mask-progress', event);
+    })
+  );
+  ipcMain.handle('sdc:smart-mask-preview', async (_ev, req) => previewSmartMaskFrame(req));
+  ipcMain.handle('sdc:smart-mask-track', async (_ev, req, ref?: ProjectRef) =>
+    trackSmartMaskClip(req, ref, (event) => {
+      mainWindow?.webContents.send('sdc:smart-mask-progress', event);
+    })
+  );
+  ipcMain.handle('sdc:smart-mask-cancel', () => {
+    cancelSmartMask();
   });
 
   ipcMain.handle('sdc:generate-samples', () => generateSampleMediaFiles());

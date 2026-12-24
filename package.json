@@ -1,8 +1,8 @@
 {
   "name": "shutdacut",
   "productName": "ShutDaCut",
-  "version": "0.8.39",
-  "description": "Free local-first AI video editor for Windows with Direct3D 11 GPU export, Live Scopes, 55-tool MCP, and RTX upscaling.",
+  "version": "0.9.0",
+  "description": "Free local-first AI video editor for Windows with Direct3D 11 GPU export, AI Smart Mask & Track Matte, and 56-tool MCP.",
   "license": "SEE LICENSE IN LICENSE",
   "author": {
     "name": "theshubzworld",
@@ -88,6 +88,7 @@
     ],
     "extraResources": [
       { "from": "native/frame_gen_cuts.py", "to": "native/frame_gen_cuts.py" },
+      { "from": "native/smart_mask_worker.py", "to": "native/smart_mask_worker.py" },
       {
         "from": "native/gpu-render/shutdacut-gpu-render.exe",
         "to": "native/gpu-render/shutdacut-gpu-render.exe"

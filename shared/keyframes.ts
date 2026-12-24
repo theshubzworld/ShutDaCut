@@ -1,5 +1,6 @@
 import type {
   ClipKeyframes,
+  ClipMask,
   ClipTransform,
   KeyframePoint,
   KeyframeProperty,
@@ -71,6 +72,29 @@ export function evaluateClipVolume(clip: TimelineClip, timeMs: number): number {
   if (!pts || pts.length === 0) return clip.volume;
   const localMs = Math.max(0, Math.min(clip.durationMs, timeMs - clip.timelineStartMs));
   return Math.max(0, Math.min(2, evaluateKeyframeTrack(pts, localMs, clip.volume)));
+}
+
+export function evaluateClipMask(clip: TimelineClip, timeMs: number): ClipMask | undefined {
+  const mk = clip.mask;
+  if (!mk || mk.shape === 'none') return mk;
+  const kf = clip.keyframes;
+  if (!kf) return mk;
+  const hasMaskKf =
+    (kf.maskX && kf.maskX.length > 0) ||
+    (kf.maskY && kf.maskY.length > 0) ||
+    (kf.maskWidth && kf.maskWidth.length > 0) ||
+    (kf.maskHeight && kf.maskHeight.length > 0) ||
+    (kf.maskRotation && kf.maskRotation.length > 0);
+  if (!hasMaskKf) return mk;
+  const localMs = Math.max(0, Math.min(clip.durationMs, timeMs - clip.timelineStartMs));
+  return {
+    ...mk,
+    x: Math.max(-0.5, Math.min(0.5, evaluateKeyframeTrack(kf.maskX, localMs, mk.x))),
+    y: Math.max(-0.5, Math.min(0.5, evaluateKeyframeTrack(kf.maskY, localMs, mk.y))),
+    width: Math.max(0.05, Math.min(1.5, evaluateKeyframeTrack(kf.maskWidth, localMs, mk.width))),
+    height: Math.max(0.05, Math.min(1.5, evaluateKeyframeTrack(kf.maskHeight, localMs, mk.height))),
+    rotation: Math.max(-360, Math.min(360, evaluateKeyframeTrack(kf.maskRotation, localMs, mk.rotation))),
+  };
 }
 
 export function getKeyframeAtTime(
@@ -170,6 +194,16 @@ export function buildFfmpegKeyframeExpr(
  * Splits a clip's keyframes cleanly at `splitLocalMs` (0 < splitLocalMs < clip.durationMs),
  * inserting an exact interpolated boundary point at the split edge for both halves.
  */
+function getKeyframeFallbackValue(clip: TimelineClip, prop: KeyframeProperty): number {
+  if (prop === 'volume') return clip.volume;
+  if (prop === 'maskX') return clip.mask?.x ?? 0;
+  if (prop === 'maskY') return clip.mask?.y ?? 0;
+  if (prop === 'maskWidth') return clip.mask?.width ?? 0.5;
+  if (prop === 'maskHeight') return clip.mask?.height ?? 0.5;
+  if (prop === 'maskRotation') return clip.mask?.rotation ?? 0;
+  return clip.transform[prop];
+}
+
 export function splitKeyframesAt(
   clip: TimelineClip,
   splitLocalMs: number
@@ -185,8 +219,7 @@ export function splitKeyframesAt(
     const pts = kf[prop];
     if (!pts || pts.length === 0) continue;
 
-    const fallback =
-      prop === 'volume' ? clip.volume : clip.transform[prop];
+    const fallback = getKeyframeFallbackValue(clip, prop);
     const boundaryVal = evaluateKeyframeTrack(pts, splitLocalMs, fallback);
 
     const leftPts = pts
@@ -253,7 +286,7 @@ export function shiftAndClampKeyframes(
 
     // If trimming inward removed earlier points while later points survive, pin boundary at 0
     if (trimDeltaLocalMs > 20 && pts.some((p) => p.timeMs < trimDeltaLocalMs)) {
-      const fallback = prop === 'volume' ? clip.volume : clip.transform[prop];
+      const fallback = getKeyframeFallbackValue(clip, prop);
       const valAtZero = evaluateKeyframeTrack(pts, trimDeltaLocalMs, fallback);
       if (!shifted.some((p) => p.timeMs <= 25)) {
         shifted.unshift({
@@ -268,7 +301,7 @@ export function shiftAndClampKeyframes(
     // If shortening right edge removed tail points while earlier points survive, pin boundary at newDurationMs
     const oldEndLocal = trimDeltaLocalMs + newDurationMs;
     if (pts.some((p) => p.timeMs > oldEndLocal + 20)) {
-      const fallback = prop === 'volume' ? clip.volume : clip.transform[prop];
+      const fallback = getKeyframeFallbackValue(clip, prop);
       const valAtEnd = evaluateKeyframeTrack(pts, oldEndLocal, fallback);
       if (!shifted.some((p) => Math.abs(p.timeMs - newDurationMs) <= 25)) {
         shifted.push({

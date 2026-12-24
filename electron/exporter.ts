@@ -448,7 +448,7 @@ function buildColorFilters(color: ClipColor, skipVignette = false): string[] {
     color.contrast +
     ((color.highlights || 0) - (color.shadows || 0)) * 0.15 -
     (color.fadedFilm || 0) * 0.2;
-  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65;
+  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65 + (color.colorDensity || 0) * 0.14;
 
   if (color.look === 'vivid') {
     c += 0.12 * k;
@@ -497,6 +497,14 @@ function buildColorFilters(color: ClipColor, skipVignette = false): string[] {
   ) {
     out.push(
       `colorbalance=rs=${rs.toFixed(3)}:gs=${gs.toFixed(3)}:bs=${bs.toFixed(3)}:rm=${rm.toFixed(3)}:gm=${gm.toFixed(3)}:bm=${bm.toFixed(3)}:rh=${rh.toFixed(3)}:gh=${gh.toFixed(3)}:bh=${bh.toFixed(3)}`
+    );
+  }
+  const dens = Math.max(-0.5, Math.min(1, color.colorDensity || 0));
+  if (Math.abs(dens) > 0.015) {
+    const kDens = (dens * 0.44 / 255).toFixed(6);
+    const scaleExpr = `clip(1-${kDens}*(max(r(X,Y),max(g(X,Y),b(X,Y)))-min(r(X,Y),min(g(X,Y),b(X,Y)))),0.42,1.38)`;
+    out.push(
+      `format=gbrap,geq=r='clip(r(X,Y)*${scaleExpr},0,255)':g='clip(g(X,Y)*${scaleExpr},0,255)':b='clip(b(X,Y)*${scaleExpr},0,255)':a='alpha(X,Y)'`
     );
   }
   if ((color.sharpen || 0) > 0.04) {
@@ -1400,12 +1408,13 @@ function mapColorToNative(color: ClipColor): {
   gainB: number;
   gradientOverlay: string;
   gradientOpacity: number;
+  colorDensity: number;
 } {
   if (!color.enabled) {
     return {
       brightness: 0, contrast: 1, saturation: 1, temp: 0, tint: 0, vignette: 0, sharpen: 0,
       liftR: 0, liftG: 0, liftB: 0, gammaR: 0, gammaG: 0, gammaB: 0, gainR: 0, gainG: 0, gainB: 0,
-      gradientOverlay: 'none', gradientOpacity: 0,
+      gradientOverlay: 'none', gradientOpacity: 0, colorDensity: 0,
     };
   }
   const k = Math.max(0, Math.min(1, color.intensity ?? 1));
@@ -1415,7 +1424,7 @@ function mapColorToNative(color: ClipColor): {
     color.contrast +
     ((color.highlights || 0) - (color.shadows || 0)) * 0.15 -
     (color.fadedFilm || 0) * 0.2;
-  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65;
+  let s = 1 + color.saturation + (color.vibrance || 0) * 0.65 + (color.colorDensity || 0) * 0.14;
   let temp = color.temperature || 0;
   const tint = color.tint || 0;
 
@@ -1466,6 +1475,7 @@ function mapColorToNative(color: ClipColor): {
     gainB: color.gainB || 0,
     gradientOverlay: color.gradientOverlay || 'none',
     gradientOpacity: color.gradientOpacity ?? 0.35,
+    colorDensity: Math.max(-0.5, Math.min(1, color.colorDensity || 0)),
   };
 }
 
@@ -1887,6 +1897,11 @@ function writeNativeGpuManifest(
       ['KF_Y', clip.keyframes?.y],
       ['KF_ROT', clip.keyframes?.rotation],
       ['KF_OPACITY', clip.keyframes?.opacity],
+      ['KF_MASK_X', clip.keyframes?.maskX],
+      ['KF_MASK_Y', clip.keyframes?.maskY],
+      ['KF_MASK_W', clip.keyframes?.maskWidth],
+      ['KF_MASK_H', clip.keyframes?.maskHeight],
+      ['KF_MASK_ROT', clip.keyframes?.maskRotation],
     ];
     for (const [tag, pts] of kfMap) {
       if (pts && pts.length > 0) {
@@ -1900,7 +1915,7 @@ function writeNativeGpuManifest(
       const clipLut = clip.color.lutPath && fs.existsSync(clip.color.lutPath) ? clip.color.lutPath : '';
       const lutInt = Math.max(0, Math.min(1, clip.color.intensity ?? 1));
       lines.push(
-        `CLIP_COLOR|${clipIdx}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${m.vignette.toFixed(4)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${clipLut}|${lutInt.toFixed(4)}`
+        `CLIP_COLOR|${clipIdx}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${m.vignette.toFixed(4)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${clipLut}|${lutInt.toFixed(4)}|${m.colorDensity.toFixed(4)}`
       );
     }
 
@@ -1930,6 +1945,11 @@ function writeNativeGpuManifest(
       lines.push(
         `CLIP_MASK|${clipIdx}|${mk.shape}|${(mk.x || 0).toFixed(4)}|${(mk.y || 0).toFixed(4)}|${(mk.width || 0.5).toFixed(4)}|${(mk.height || 0.5).toFixed(4)}|${(mk.feather ?? 0.05).toFixed(4)}|${(mk.rotation || 0).toFixed(2)}|${mk.invert ? 1 : 0}`
       );
+      if (mk.shape === 'matte' && mk.mattePath && fs.existsSync(mk.mattePath)) {
+        lines.push(
+          `CLIP_MATTE|${clipIdx}|${mk.mattePath}|${(mk.choke ?? 0).toFixed(4)}|${(mk.matteOffsetMs ?? 0).toFixed(1)}|${mk.maskMode || 'luma'}`
+        );
+      }
     }
 
     const anim = clip.animation;
@@ -1956,7 +1976,7 @@ function writeNativeGpuManifest(
     const gStart = adj.timelineStartMs;
     const gEnd = adj.timelineStartMs + adj.durationMs;
     lines.push(
-      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}|${afterClipCount}|${(vfx?.halation || 0).toFixed(3)}|${(vfx?.prismEdge || 0).toFixed(3)}|${(vfx?.anamorphicFlare || 0).toFixed(3)}`
+      `LUT|${lutPath}|${lutIntensity.toFixed(4)}|${m.vignette.toFixed(4)}|${m.brightness.toFixed(4)}|${m.contrast.toFixed(4)}|${m.saturation.toFixed(4)}|${m.temp.toFixed(4)}|${m.tint.toFixed(4)}|${gStart.toFixed(2)}|${gEnd.toFixed(2)}|${m.sharpen.toFixed(4)}|${m.liftR.toFixed(4)}|${m.liftG.toFixed(4)}|${m.liftB.toFixed(4)}|${m.gammaR.toFixed(4)}|${m.gammaG.toFixed(4)}|${m.gammaB.toFixed(4)}|${m.gainR.toFixed(4)}|${m.gainG.toFixed(4)}|${m.gainB.toFixed(4)}|${m.gradientOverlay}|${m.gradientOpacity.toFixed(4)}|${(vfx?.filmGrain || 0).toFixed(3)}|${(vfx?.dreamGlow || 0).toFixed(3)}|${(vfx?.rgbSplit || 0).toFixed(3)}|${(vfx?.vhsRetro || 0).toFixed(3)}|${(vfx?.cinemaBars || 0).toFixed(3)}|${(vfx?.mosaic || 0).toFixed(3)}|${(vfx?.tiltShift || 0).toFixed(3)}|${(vfx?.oldFilm || 0).toFixed(3)}|${(vfx?.lightLeak || 0).toFixed(3)}|${afterClipCount}|${(vfx?.halation || 0).toFixed(3)}|${(vfx?.prismEdge || 0).toFixed(3)}|${(vfx?.anamorphicFlare || 0).toFixed(3)}|${m.colorDensity.toFixed(4)}`
     );
   }
 
@@ -2933,10 +2953,22 @@ export async function runProjectExport(
 
       let maskInputIdx: number | undefined;
       if (clip.mask && clip.mask.shape !== 'none') {
-        const pgm = buildMaskPgmFile(clip.mask, outW, outH, tempDir, `c${chunk.index}-i${i}`);
-        if (pgm) {
-          args.push('-loop', '1', '-framerate', String(fps), '-t', (chunkDurSec + 0.2).toFixed(3), '-i', pgm);
+        if (clip.mask.shape === 'matte' && clip.mask.mattePath && fs.existsSync(clip.mask.mattePath)) {
+          const isImg = /\.(png|jpg|jpeg|webp|bmp)$/i.test(clip.mask.mattePath);
+          if (isImg) {
+            args.push('-loop', '1', '-framerate', String(fps), '-t', (chunkDurSec + 0.2).toFixed(3), '-i', clip.mask.mattePath);
+          } else {
+            const matteSeekSec = Math.max(0, (chunkStartSec - clip.timelineStartMs / 1000) + ((clip.mask.matteOffsetMs || 0) / 1000));
+            if (matteSeekSec > 0.01) args.push('-ss', matteSeekSec.toFixed(4));
+            args.push('-t', (chunkDurSec + 0.25).toFixed(3), '-i', clip.mask.mattePath);
+          }
           maskInputIdx = nextInputIdx++;
+        } else {
+          const pgm = buildMaskPgmFile(clip.mask, outW, outH, tempDir, `c${chunk.index}-i${i}`);
+          if (pgm) {
+            args.push('-loop', '1', '-framerate', String(fps), '-t', (chunkDurSec + 0.2).toFixed(3), '-i', pgm);
+            maskInputIdx = nextInputIdx++;
+          }
         }
       }
 

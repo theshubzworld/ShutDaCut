@@ -174,6 +174,7 @@ static int parseMaskShape(const std::string& s) {
     if (s == "circle") return 1;
     if (s == "rectangle") return 2;
     if (s == "linear") return 3;
+    if (s == "matte") return 4;
     return 0;
 }
 
@@ -332,6 +333,7 @@ struct ClipSpec {
     float halation = 0.0f;
     float prismEdge = 0.0f;
     float anamorphicFlare = 0.0f;
+    float colorDensity = 0.0f;
 
     // Chroma Key
     int chromaMode = 0;
@@ -347,6 +349,16 @@ struct ClipSpec {
     float maskFeather = 0.05f;
     float maskRotDeg = 0.0f;
     bool maskInvert = false;
+    std::string mattePath;
+    bool matteIsImage = false;
+    float matteChoke = 0.0f;
+    double matteOffsetMs = 0.0;
+    int matteMode = 0; // 0 = luma, 1 = alpha
+    std::vector<KeyframePt> maskXKf;
+    std::vector<KeyframePt> maskYKf;
+    std::vector<KeyframePt> maskWKf;
+    std::vector<KeyframePt> maskHKf;
+    std::vector<KeyframePt> maskRotKf;
 
     // Clip Animation
     std::string animIn = "none";
@@ -389,6 +401,7 @@ struct GradeSpec {
     float halation = 0.0f;
     float prismEdge = 0.0f;
     float anamorphicFlare = 0.0f;
+    float colorDensity = 0.0f;
     int afterClipCount = -1; // -1 => after all clips (legacy); >=0 => apply after first N clips in Z-order
 };
 
@@ -569,14 +582,20 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                     }
                 }
             }
-        } else if ((p[0] == "KF_SCALE" || p[0] == "KF_X" || p[0] == "KF_Y" || p[0] == "KF_ROT" || p[0] == "KF_OPACITY") && p.size() >= 3) {
+        } else if ((p[0] == "KF_SCALE" || p[0] == "KF_X" || p[0] == "KF_Y" || p[0] == "KF_ROT" || p[0] == "KF_OPACITY" ||
+                    p[0] == "KF_MASK_X" || p[0] == "KF_MASK_Y" || p[0] == "KF_MASK_W" || p[0] == "KF_MASK_H" || p[0] == "KF_MASK_ROT") && p.size() >= 3) {
             int idx = std::stoi(p[1]);
             if (idx >= 0 && idx < (int)job.clips.size()) {
                 auto& dst = (p[0] == "KF_SCALE") ? job.clips[idx].scaleKf
                           : (p[0] == "KF_X") ? job.clips[idx].xKf
                           : (p[0] == "KF_Y") ? job.clips[idx].yKf
                           : (p[0] == "KF_ROT") ? job.clips[idx].rotKf
-                          : job.clips[idx].opacityKf;
+                          : (p[0] == "KF_OPACITY") ? job.clips[idx].opacityKf
+                          : (p[0] == "KF_MASK_X") ? job.clips[idx].maskXKf
+                          : (p[0] == "KF_MASK_Y") ? job.clips[idx].maskYKf
+                          : (p[0] == "KF_MASK_W") ? job.clips[idx].maskWKf
+                          : (p[0] == "KF_MASK_H") ? job.clips[idx].maskHKf
+                          : job.clips[idx].maskRotKf;
                 auto pts = splitLine(p[2], ',');
                 for (auto& pt : pts) {
                     auto kv = splitLine(pt, ':');
@@ -608,6 +627,9 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 if (p.size() >= 22) {
                     c.lutPath = p[20];
                     c.lutIntensity = std::stof(p[21]);
+                }
+                if (p.size() >= 23) {
+                    c.colorDensity = std::clamp(std::stof(p[22]), -0.5f, 1.0f);
                 }
             }
         } else if (p[0] == "CLIP_FX" && p.size() >= 9) {
@@ -655,6 +677,23 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 c.maskFeather = std::stof(p[7]);
                 c.maskRotDeg = std::stof(p[8]);
                 c.maskInvert = (p[9] == "1");
+            }
+        } else if (p[0] == "CLIP_MATTE" && p.size() >= 6) {
+            int idx = std::stoi(p[1]);
+            if (idx >= 0 && idx < (int)job.clips.size()) {
+                auto& c = job.clips[idx];
+                c.mattePath = p[2];
+                c.matteChoke = std::clamp(std::stof(p[3]), -1.0f, 1.0f);
+                c.matteOffsetMs = std::stod(p[4]);
+                c.matteMode = (p[5] == "alpha") ? 1 : 0;
+                std::string lp = c.mattePath;
+                std::transform(lp.begin(), lp.end(), lp.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+                c.matteIsImage = (lp.size() >= 4 && (
+                    lp.rfind(".png") == lp.size() - 4 ||
+                    lp.rfind(".jpg") == lp.size() - 4 ||
+                    lp.rfind(".bmp") == lp.size() - 4 ||
+                    (lp.size() >= 5 && (lp.rfind(".jpeg") == lp.size() - 5 || lp.rfind(".webp") == lp.size() - 5))
+                ));
             }
         } else if (p[0] == "CLIP_ANIM" && p.size() >= 8) {
             int idx = std::stoi(p[1]);
@@ -712,6 +751,9 @@ static bool loadRenderManifest(const std::string& path, RenderJob& job) {
                 g.halation = std::stof(p[33]);
                 g.prismEdge = std::stof(p[34]);
                 g.anamorphicFlare = std::stof(p[35]);
+            }
+            if (p.size() >= 37) {
+                g.colorDensity = std::clamp(std::stof(p[36]), -0.5f, 1.0f);
             }
             job.grades.push_back(g);
         } else if (p[0] == "TEXT" && p.size() >= 11) {
@@ -818,14 +860,16 @@ VSOut mainVS(uint vid : SV_VertexID) {
 // Full Color + 3-Way Color Wheels + Per-Clip 3D LUT + Gradient Overlays +
 // Creative FX (Sharpen/RGBSplit/DreamGlow/VHS/FilmGrain/CinemaBars) + True Blend Modes!
 static const char* HLSL_LAYER_PS_A = R"(
-Texture2D<float>  texY      : register(t0);
-Texture2D<float2> texUV     : register(t1);
-Texture2D<float4> texRgba   : register(t2);
-Texture3D<float4> lutTex    : register(t3);
-Texture2D<float4> dstBgTex  : register(t4);
-Texture2D<float>  prevTexY  : register(t5);
-Texture2D<float2> prevTexUV : register(t6);
-SamplerState      linSmp    : register(s0);
+Texture2D<float>  texY         : register(t0);
+Texture2D<float2> texUV        : register(t1);
+Texture2D<float4> texRgba      : register(t2);
+Texture3D<float4> lutTex       : register(t3);
+Texture2D<float4> dstBgTex     : register(t4);
+Texture2D<float>  prevTexY     : register(t5);
+Texture2D<float2> prevTexUV    : register(t6);
+Texture2D<float>  matteTexY    : register(t7);
+Texture2D<float4> matteTexRgba : register(t8);
+SamplerState      linSmp       : register(s0);
 
 cbuffer LayerCB : register(b0) {
     float4 transform0; // x=scaleX, y=scaleY, z=offsetX, w=offsetY
@@ -844,13 +888,13 @@ cbuffer LayerCB : register(b0) {
     float4 fxParams2;  // x=cinemaBars, y=timeSec, z=invOutW, w=invOutH
     float4 chroma0;    // x=mode(0..3), y=sim, z=smooth, w=spill
     float4 chroma1;    // xyz=keyRGB, w=faceCropBias
-    float4 mask0;      // x=shape(0..3), y=cx, z=cy, w=feather
+    float4 mask0;      // x=shape(0..4: 4=matte), y=cx, z=cy, w=feather
     float4 mask1;      // x=w, y=h, z=cosRot, w=sinRot
     float4 mask2;      // x=invert(1/0), y=animBlur, z=burnAlpha, w=glitchAmt
     float4 fxParams3;  // x=mosaic, y=tiltShift, z=oldFilm, w=lightLeak
     float4 borderParams; // xyz=borderRGB, w=borderWidthPx
-    float4 slowMoParams; // x=prevFrameWeight (0..1 GPU temporal frame blend)
-    float4 fxParams4;  // x=halation, y=prismEdge, z=anamorphicFlare, w=0
+    float4 slowMoParams; // x=prevFrameWeight, y=matteChoke(-1..1), z=matteIsRgba(0/1), w=matteMode(0=luma,1=alpha)
+    float4 fxParams4;  // x=halation, y=prismEdge, z=anamorphicFlare, w=colorDensity
 };
 
 struct VSOut {
@@ -1203,6 +1247,17 @@ static const char* HLSL_LAYER_PS_B = R"(
         rgb += liftVec.xyz * (shW * 0.45) + gammaVec.xyz * (midW * 0.45) + gainVec.xyz * (hiW * 0.45);
         rgb = saturate(rgb);
 
+        // Subtractive 35mm Film Color Density (deepens saturated colors without affecting neutrals)
+        if (abs(fxParams4.w) > 0.01) {
+            float cMax = max(rgb.r, max(rgb.g, rgb.b));
+            float cMin = min(rgb.r, min(rgb.g, rgb.b));
+            float chroma = cMax - cMin;
+            float densScale = clamp(1.0 - fxParams4.w * chroma * 0.44, 0.42, 1.38);
+            rgb = saturate(rgb * densScale);
+            float dLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+            rgb = saturate(lerp(float3(dLuma, dLuma, dLuma), rgb, 1.0 + fxParams4.w * 0.14));
+        }
+
         if (liftVec.w > 0.5 && gainVec.w > 0.01) {
             float n = gammaVec.w;
             float3 coord = (rgb * (n - 1.0) + 0.5) / n;
@@ -1279,9 +1334,55 @@ static const char* HLSL_LAYER_PS_B = R"(
         }
     }
 
-    // Feathered Masks (circle / rectangle / linear)
+    // Feathered Masks (circle / rectangle / linear) + Native GPU Track Matte (mShape == 4)
     int mShape = (int)(mask0.x + 0.5);
-    if (mShape > 0) {
+    if (mShape == 4) {
+        float2 muv = saturate(suv);
+        float mRad = max(0.0, mask0.w) * 0.036;
+        float mVal = 0.0;
+        if (mRad > 0.0004) {
+            static const float2 kMatteOffs[8] = {
+                float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1),
+                float2(0.707, 0.707), float2(-0.707, 0.707), float2(0.707, -0.707), float2(-0.707, -0.707)
+            };
+            float2 stepUv = float2(mRad, mRad * asp);
+            float accM = 0.0;
+            if (slowMoParams.z > 0.5) {
+                float4 c0 = matteTexRgba.SampleLevel(linSmp, muv, 0);
+                accM = ((slowMoParams.w > 0.5) ? c0.a : dot(c0.rgb, float3(0.2126, 0.7152, 0.0722))) * 0.24;
+                for (int mk = 0; mk < 8; ++mk) {
+                    float4 ck = matteTexRgba.SampleLevel(linSmp, saturate(muv + kMatteOffs[mk] * stepUv), 0);
+                    float vk = (slowMoParams.w > 0.5) ? ck.a : dot(ck.rgb, float3(0.2126, 0.7152, 0.0722));
+                    accM += vk * 0.095;
+                }
+            } else {
+                float y0 = saturate((matteTexY.SampleLevel(linSmp, muv, 0) - (16.0 / 255.0)) * (255.0 / 219.0));
+                accM = y0 * 0.24;
+                for (int mk = 0; mk < 8; ++mk) {
+                    float yk = saturate((matteTexY.SampleLevel(linSmp, saturate(muv + kMatteOffs[mk] * stepUv), 0) - (16.0 / 255.0)) * (255.0 / 219.0));
+                    accM += yk * 0.095;
+                }
+            }
+            mVal = saturate(accM);
+        } else {
+            if (slowMoParams.z > 0.5) {
+                float4 c0 = matteTexRgba.SampleLevel(linSmp, muv, 0);
+                mVal = (slowMoParams.w > 0.5) ? c0.a : dot(c0.rgb, float3(0.2126, 0.7152, 0.0722));
+            } else {
+                mVal = saturate((matteTexY.SampleLevel(linSmp, muv, 0) - (16.0 / 255.0)) * (255.0 / 219.0));
+            }
+        }
+        float choke = clamp(slowMoParams.y, -1.0, 1.0);
+        float mAlpha = mVal;
+        if (abs(choke) > 0.005) {
+            float shift = choke * 0.45;
+            float lo = saturate(0.08 - shift);
+            float hi = saturate(0.92 - shift);
+            mAlpha = smoothstep(lo, max(lo + 0.025, hi), mVal);
+        }
+        if (mask2.x > 0.5) mAlpha = 1.0 - mAlpha;
+        a *= saturate(mAlpha);
+    } else if (mShape > 0) {
         float2 mp = (i.uv - float2(0.5 + mask0.y, 0.5 + mask0.z)) * float2(asp, 1.0);
         float2 mr = float2(mp.x * mask1.z + mp.y * mask1.w, -mp.x * mask1.w + mp.y * mask1.z);
         mr.x /= asp;
@@ -1491,6 +1592,16 @@ float4 mainPS(VSOut i) : SV_TARGET {
     float midW = saturate(1.0 - abs(luma - 0.5) * 2.0);
     rgb += liftVec.xyz * (shW * 0.45) + gammaVec.xyz * (midW * 0.45) + gainVec.xyz * (hiW * 0.45);
     rgb = saturate(rgb);
+
+    if (abs(fxParams4.w) > 0.01) {
+        float cMax = max(rgb.r, max(rgb.g, rgb.b));
+        float cMin = min(rgb.r, min(rgb.g, rgb.b));
+        float chroma = cMax - cMin;
+        float densScale = clamp(1.0 - fxParams4.w * chroma * 0.44, 0.42, 1.38);
+        rgb = saturate(rgb * densScale);
+        float dLuma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        rgb = saturate(lerp(float3(dLuma, dLuma, dLuma), rgb, 1.0 + fxParams4.w * 0.14));
+    }
 
     if (lutParams.x > 0.5 && lutParams.z > 0.01) {
         float n = lutParams.y;
@@ -2901,9 +3012,20 @@ static int runRender(const RenderJob& job) {
         return 17;
     }
 
-    // 9. Prepare Lazy Clip Decoders, RGBA Motion Title Overlay Pipes & DirectWrite Text Formats
+    // 9. Prepare Lazy Clip Decoders, Track Matte Decoders, RGBA Motion Title Overlay Pipes & DirectWrite Text Formats
     std::vector<ClipDecoder> decoders(job.clips.size());
-    for (size_t i = 0; i < job.clips.size(); ++i) decoders[i].spec = job.clips[i];
+    std::vector<ClipDecoder> matteDecoders(job.clips.size());
+    for (size_t i = 0; i < job.clips.size(); ++i) {
+        decoders[i].spec = job.clips[i];
+        if (job.clips[i].maskShape == 4 && !job.clips[i].mattePath.empty()) {
+            matteDecoders[i].spec.filePath = job.clips[i].mattePath;
+            matteDecoders[i].spec.isImage = job.clips[i].matteIsImage;
+            matteDecoders[i].spec.tlStartMs = job.clips[i].tlStartMs;
+            matteDecoders[i].spec.durMs = job.clips[i].durMs;
+            matteDecoders[i].spec.srcStartMs = 0.0;
+            matteDecoders[i].spec.speed = 1.0;
+        }
+    }
     std::vector<RgbaOverlayPipe> ovPipes(job.overlays.size());
     for (size_t i = 0; i < job.overlays.size(); ++i) ovPipes[i].spec = job.overlays[i];
 
@@ -3208,7 +3330,7 @@ static int runRender(const RenderJob& job) {
                     cb->fxParams4[0] = g.halation;
                     cb->fxParams4[1] = g.prismEdge;
                     cb->fxParams4[2] = g.anamorphicFlare;
-                    cb->fxParams4[3] = 0.0f;
+                    cb->fxParams4[3] = g.colorDensity;
                     ctx->Unmap(gradeCb.Get(), 0);
                 }
                 ID3D11ShaderResourceView* gSrvs[2] = { canvasSrv.Get(), gLut ? gLut->srv.Get() : nullptr };
@@ -3247,6 +3369,7 @@ static int runRender(const RenderJob& job) {
 
             if (tMs > cEnd + 350.0) {
                 if (preloader.getState(ci) != 0) preloader.closeClipAsync(ci);
+                if (matteDecoders[ci].opened) matteDecoders[ci].close();
                 continue;
             }
             if (tMs < cStart - lookaheadMs) continue;
@@ -3279,6 +3402,21 @@ static int runRender(const RenderJob& job) {
             double srcProg = mapTimelineToSourceProgress(u, c.speedCurve, c.curveWinLo, c.curveWinHi, c.customCurvePts);
             double srcMs = c.srcStartMs + (srcProg * c.durMs) * c.speed;
             if (!dec.advanceTo(dev.Get(), ctx.Get(), srcMs)) continue;
+
+            // Lazy-open & advance synchronized Track Matte decoder when mShape == 4
+            bool hasActiveMatte = false;
+            ClipDecoder& mdec = matteDecoders[ci];
+            if (c.maskShape == 4 && !c.mattePath.empty()) {
+                if (!mdec.opened) {
+                    mdec.open(dev.Get(), dxgiMgr.Get(), wicFactory.Get(), job.ffmpegPath, job.fps);
+                }
+                if (mdec.opened) {
+                    double matteSrcMs = std::max(0.0, clampedLocalMs + c.matteOffsetMs);
+                    if (mdec.advanceTo(dev.Get(), ctx.Get(), matteSrcMs)) {
+                        hasActiveMatte = (mdec.srvY != nullptr || mdec.srvRgba != nullptr);
+                    }
+                }
+            }
 
             float alpha = evalKeyframes(c.opacityKf, localMs, c.opacity);
             float dipBlack = 0.0f;
@@ -3411,7 +3549,12 @@ static int runRender(const RenderJob& job) {
             float curY = evalKeyframes(c.yKf, localMs, c.y) + slideY;
             float curRot = evalKeyframes(c.rotKf, localMs, c.rotDeg) + animRotAdd;
             float rad = curRot * 3.14159265f / 180.0f;
-            float maskRad = c.maskRotDeg * 3.14159265f / 180.0f;
+            float curMaskX = evalKeyframes(c.maskXKf, localMs, c.maskX);
+            float curMaskY = evalKeyframes(c.maskYKf, localMs, c.maskY);
+            float curMaskW = evalKeyframes(c.maskWKf, localMs, c.maskW);
+            float curMaskH = evalKeyframes(c.maskHKf, localMs, c.maskH);
+            float curMaskRot = evalKeyframes(c.maskRotKf, localMs, c.maskRotDeg);
+            float maskRad = curMaskRot * 3.14159265f / 180.0f;
 
             CachedLut* clipLut = (!c.lutPath.empty() && lutCache.count(c.lutPath)) ? &lutCache[c.lutPath] : nullptr;
 
@@ -3481,12 +3624,12 @@ static int runRender(const RenderJob& job) {
                     cb->chroma0[2] = c.chromaSmooth;
                     cb->chroma0[3] = c.chromaSpill;
                     cb->chroma1[0] = c.chromaR; cb->chroma1[1] = c.chromaG; cb->chroma1[2] = c.chromaB; cb->chroma1[3] = c.faceCropBias;
-                    cb->mask0[0] = (float)c.maskShape;
-                    cb->mask0[1] = c.maskX;
-                    cb->mask0[2] = c.maskY;
+                    cb->mask0[0] = (c.maskShape == 4 && !hasActiveMatte) ? 0.0f : (float)c.maskShape;
+                    cb->mask0[1] = curMaskX;
+                    cb->mask0[2] = curMaskY;
                     cb->mask0[3] = c.maskFeather;
-                    cb->mask1[0] = c.maskW;
-                    cb->mask1[1] = c.maskH;
+                    cb->mask1[0] = curMaskW;
+                    cb->mask1[1] = curMaskH;
                     cb->mask1[2] = std::cos(maskRad);
                     cb->mask1[3] = std::sin(maskRad);
                     cb->mask2[0] = c.maskInvert ? 1.0f : 0.0f;
@@ -3502,30 +3645,32 @@ static int runRender(const RenderJob& job) {
                     cb->borderParams[2] = c.borderB;
                     cb->borderParams[3] = (c.borderWidthPx > 0.3f) ? std::max(1.0f, (c.borderWidthPx / 1080.0f) * (float)job.width) : 0.0f;
                     cb->slowMoParams[0] = (dec.prevSrvY && dec.prevSrvUV) ? dec.smoothPrevWeight : 0.0f;
-                    cb->slowMoParams[1] = 0.0f;
-                    cb->slowMoParams[2] = 0.0f;
-                    cb->slowMoParams[3] = 0.0f;
+                    cb->slowMoParams[1] = c.matteChoke;
+                    cb->slowMoParams[2] = (hasActiveMatte && mdec.srvRgba != nullptr) ? 1.0f : 0.0f;
+                    cb->slowMoParams[3] = (float)c.matteMode;
                     cb->fxParams4[0] = c.halation;
                     cb->fxParams4[1] = c.prismEdge;
                     cb->fxParams4[2] = c.anamorphicFlare;
-                    cb->fxParams4[3] = 0.0f;
+                    cb->fxParams4[3] = c.colorDensity;
                     ctx->Unmap(layerCb.Get(), 0);
                 }
 
-                ID3D11ShaderResourceView* srvs[7] = {
+                ID3D11ShaderResourceView* srvs[9] = {
                     dec.srvY.Get(),
                     dec.srvUV.Get(),
                     dec.srvRgba.Get(),
                     clipLut ? clipLut->srv.Get() : nullptr,
                     (effectiveBlendMode > 0 && snapSrv) ? snapSrv.Get() : nullptr,
                     (dec.smoothPrevWeight > 0.005f) ? dec.prevSrvY.Get() : nullptr,
-                    (dec.smoothPrevWeight > 0.005f) ? dec.prevSrvUV.Get() : nullptr
+                    (dec.smoothPrevWeight > 0.005f) ? dec.prevSrvUV.Get() : nullptr,
+                    hasActiveMatte ? mdec.srvY.Get() : nullptr,
+                    hasActiveMatte ? mdec.srvRgba.Get() : nullptr
                 };
                 ctx->PSSetConstantBuffers(0, 1, layerCb.GetAddressOf());
-                ctx->PSSetShaderResources(0, 7, srvs);
+                ctx->PSSetShaderResources(0, 9, srvs);
                 ctx->Draw(3, 0);
-                ID3D11ShaderResourceView* nullSrvs[7] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-                ctx->PSSetShaderResources(0, 7, nullSrvs);
+                ID3D11ShaderResourceView* nullSrvs[9] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+                ctx->PSSetShaderResources(0, 9, nullSrvs);
             };
 
             // Optional GPU Blur-BG fill behind contained/scaled clip (ideal for 16:9 inside 9:16 Reels!)
@@ -3782,6 +3927,7 @@ static int runRender(const RenderJob& job) {
 
     preloader.stop();
     for (auto& d : decoders) d.close();
+    for (auto& md : matteDecoders) md.close();
     for (auto& o : ovPipes) o.close();
     HRESULT fhr = writer->Finalize();
     if (FAILED(fhr)) {

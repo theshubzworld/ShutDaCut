@@ -46,9 +46,27 @@ export interface StemSplitResult {
 }
 export type WorkspaceMode = 'edit' | 'script';
 export type TimelineTool = 'select' | 'blade' | 'slip';
-export type KeyframeProperty = 'scale' | 'x' | 'y' | 'rotation' | 'opacity' | 'volume';
+export type KeyframeProperty =
+  | 'scale'
+  | 'x'
+  | 'y'
+  | 'rotation'
+  | 'opacity'
+  | 'volume'
+  | 'maskX'
+  | 'maskY'
+  | 'maskWidth'
+  | 'maskHeight'
+  | 'maskRotation';
 export type KeyframeEasing = 'linear' | 'easeInOut' | 'easeIn' | 'easeOut' | 'bounce';
-export type MaskShapeId = 'none' | 'circle' | 'rectangle' | 'linear';
+export type MaskShapeId = 'none' | 'circle' | 'rectangle' | 'linear' | 'matte';
+export type SmartMaskEngineId = 'sam2_tiny' | 'ben3' | 'rvm' | 'sam3_text';
+
+export interface SmartMaskPoint {
+  x: number; // 0..1 normalized frame X
+  y: number; // 0..1 normalized frame Y
+  label: 1 | 0; // 1 = include (+), 0 = exclude (-)
+}
 
 export interface ClipMask {
   shape: MaskShapeId;
@@ -56,9 +74,100 @@ export interface ClipMask {
   y: number; // -0.5..0.5 center offset
   width: number; // 0.1..1.25 normalized
   height: number; // 0.1..1.25 normalized
-  feather: number; // 0..0.4
+  feather: number; // 0..0.4 (for matte: 0..0.4 maps to 0..32px GPU soft feather)
   rotation: number; // -180..180 deg
   invert: boolean;
+  /** Local filesystem path to a grayscale/alpha Track Matte video (.mp4) or image (.png). */
+  mattePath?: string;
+  /** Preview media URL (`sdc-media://local/...`) for synced real-time matte playback. */
+  matteMediaUrl?: string;
+  /** Shrink (-1) or expand (+1) matte edges to eliminate halos/spill around subjects. */
+  choke?: number;
+  /** Optional matte sync offset in ms relative to clip sourceStartMs. */
+  matteOffsetMs?: number;
+  /** Preview-only Ruby-Lith (translucent pink) mask overlay on the Cinema Monitor. */
+  overlayPreview?: boolean;
+  /** Preview-only alignment helper while lining up V2 AI clips over V1 original clips. */
+  alignBlendMode?: 'none' | 'onion' | 'difference';
+  /** Matte channel extraction mode (default 'luma'). */
+  maskMode?: 'luma' | 'alpha';
+  /** Optional metadata of the Smart Mask engine/prompt used to generate this matte. */
+  smartMaskEngine?: SmartMaskEngineId;
+  smartMaskPrompt?: string;
+}
+
+export interface SmartMaskModelStatus {
+  id: SmartMaskEngineId;
+  label: string;
+  description: string;
+  installed: boolean;
+  sizeMb: number;
+  license: string;
+  modelPath?: string;
+  supportsPoints: boolean;
+  supportsTextPrompt: boolean;
+  autoCutout: boolean;
+}
+
+export interface SmartMaskCapabilities {
+  pythonAvailable: boolean;
+  pythonPath?: string;
+  onnxRuntimeAvailable: boolean;
+  directMlAvailable: boolean;
+  cudaAvailable: boolean;
+  deviceLabel: string;
+  models: SmartMaskModelStatus[];
+}
+
+export interface SmartMaskPreviewRequest {
+  filePath: string;
+  timeSec: number;
+  engine: SmartMaskEngineId;
+  points?: SmartMaskPoint[];
+  prompt?: string;
+  threshold?: number;
+}
+
+export interface SmartMaskPreviewResult {
+  ok: boolean;
+  maskDataUrl?: string; // grayscale PNG data URL for instant Ruby-Lith preview
+  width?: number;
+  height?: number;
+  elapsedMs?: number;
+  error?: string;
+}
+
+export interface SmartMaskTrackRequest {
+  clipId: string;
+  filePath: string;
+  sourceStartSec: number;
+  durationSec: number;
+  speed?: number;
+  fps?: number;
+  engine: SmartMaskEngineId;
+  points?: SmartMaskPoint[];
+  prompt?: string;
+  trackFps?: number; // default 12 fps for blazing speed on 6GB GPUs
+  workSize?: number; // default 512 px
+  threshold?: number;
+  featherPx?: number;
+}
+
+export interface SmartMaskTrackResult {
+  ok: boolean;
+  mattePath?: string;
+  matteMediaUrl?: string;
+  durationMs?: number;
+  elapsedMs?: number;
+  engineLabel?: string;
+  error?: string;
+}
+
+export interface SmartMaskProgressEvent {
+  phase: 'downloading' | 'loading' | 'tracking' | 'encoding' | 'done' | 'error';
+  percent: number;
+  message: string;
+  engine?: SmartMaskEngineId;
 }
 
 export interface ClipChromaKey {
@@ -467,6 +576,7 @@ export interface ClipColor {
   shadows: number; // -0.5..0.5
   saturation: number; // -1..1
   vibrance: number; // -0.5..0.5
+  colorDensity?: number; // Subtractive film saturation (-0.5..1.0): deepens saturated hues like 35mm cinema print without neon glare
   temperature: number; // -1..1 (cool..warm)
   tint: number; // -1..1 (green..magenta)
   fadedFilm: number; // 0..1
@@ -918,6 +1028,7 @@ export const DEFAULT_COLOR: ClipColor = {
   shadows: 0,
   saturation: 0,
   vibrance: 0,
+  colorDensity: 0,
   temperature: 0,
   tint: 0,
   fadedFilm: 0,
@@ -1171,6 +1282,13 @@ export interface ShutDaCutBridge {
   scanEffectsPack: (folderPath?: string) => Promise<LocalEffectsScanResult>;
   openEffectsPackFolder?: (folderPath?: string) => Promise<boolean>;
   pickCubeLutFile: () => Promise<{ filePath: string; name: string } | null>;
+  pickMatteFile?: () => Promise<{ filePath: string; mediaUrl: string; name: string } | null>;
+  getSmartMaskCapabilities?: () => Promise<SmartMaskCapabilities>;
+  downloadSmartMaskModel?: (engine: SmartMaskEngineId) => Promise<{ ok: boolean; error?: string; modelPath?: string }>;
+  previewSmartMaskFrame?: (req: SmartMaskPreviewRequest) => Promise<SmartMaskPreviewResult>;
+  trackSmartMaskClip?: (req: SmartMaskTrackRequest, ref?: ProjectRef) => Promise<SmartMaskTrackResult>;
+  cancelSmartMask?: () => Promise<void>;
+  onSmartMaskProgress?: (cb: (ev: SmartMaskProgressEvent) => void) => () => void;
   readLutFile: (filePath: string) => Promise<string | null>;
   saveCustomCubeLut?: (req: SaveCustomLutRequest) => Promise<SaveCustomLutResult>;
   extractMediaFrames?: (req: ExtractMediaFramesRequest) => Promise<ExtractMediaFramesResult>;

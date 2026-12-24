@@ -18,6 +18,7 @@ const bundle = await build({
   stdin: {
     contents: `export * from './src/store/editorStore';
       export * from './shared/speedCurves';
+      export * from './shared/keyframes';
       export * from './shared/titles';
       export * from './src/engine/titleRenderer';
       export { drawTextClip } from './src/engine/compositor';
@@ -2716,4 +2717,101 @@ test('package.json description stays safely under Windows 260-char IShellLink IN
     `package.json description length (${pkg.description.length}) must stay <= 200 chars so NSIS CreateShortCut never overflows IShellLink and corrupts the Windows Start Menu icon`
   );
   assert.ok(/^[\x20-\x7E]+$/.test(pkg.description), 'package.json description must stay plain ASCII for NSIS ANSI/Unicode shortcut safety');
+});
+
+test('v0.8.40: Subtractive 35mm Film Color Density works on Hardware GPU eligibility, Adjustment Layers & FFmpeg export parity', async () => {
+  const p = project();
+  p.clips[0].durationMs = 1000;
+  p.clips[0].color = { ...p.clips[0].color, enabled: true, colorDensity: 0.65 };
+
+  // 1. Hardware GPU stays eligible with Color Density on clips & Adjustment Layers
+  const caps = await api.detectCapabilities();
+  const gpuOut = path.join(dir, 'color-density-gpu.mp4');
+  if (caps.nvencAvailable) {
+    assert.equal(
+      await api.canUseNativeGpuExport(p, { ...opts, outputPath: gpuOut, encoder: 'auto' }),
+      true,
+      'colorDensity must run natively in HLSL without falling back to FFmpeg/Vulkan'
+    );
+  }
+
+  // 2. Real FFmpeg fallback export (encoder: 'x264') succeeds with colorDensity geq filter
+  const ffOut = path.join(dir, 'color-density-x264.mp4');
+  const res = await api.runProjectExport(p, { ...opts, outputPath: ffOut, encoder: 'x264' }, () => {});
+  assert.equal(res.ok, true, `Color Density FFmpeg export failed: ${res.error}`);
+  assert.ok(fs.existsSync(ffOut) && fs.statSync(ffOut).size > 1000);
+});
+
+test('v0.9.0: Keyframeable Shape Masks & Native D3D11 GPU Luma Track Matte export parity', async () => {
+  const { evaluateClipMask } = api;
+  assert.equal(typeof evaluateClipMask, 'function');
+
+  // 1. Keyframeable shape mask interpolation (maskX, maskY, maskWidth, maskHeight, maskRotation)
+  const p = project();
+  p.clips[0].durationMs = 1200;
+  p.clips[0].mask = {
+    shape: 'circle',
+    x: -0.2,
+    y: 0,
+    width: 0.4,
+    height: 0.4,
+    feather: 0.08,
+    rotation: 0,
+    invert: false,
+  };
+  p.clips[0].keyframes = {
+    maskX: [
+      { id: 'mk1', timeMs: 0, value: -0.2, easing: 'linear' },
+      { id: 'mk2', timeMs: 1200, value: 0.2, easing: 'linear' },
+    ],
+    maskWidth: [
+      { id: 'mw1', timeMs: 0, value: 0.3, easing: 'linear' },
+      { id: 'mw2', timeMs: 1200, value: 0.7, easing: 'linear' },
+    ],
+  };
+  const midMask = evaluateClipMask(p.clips[0], p.clips[0].timelineStartMs + 600);
+  assert.ok(Math.abs(midMask.x - 0) < 0.005, `expected maskX ~0 at midpoint, got ${midMask.x}`);
+  assert.ok(Math.abs(midMask.width - 0.5) < 0.005, `expected maskWidth ~0.5 at midpoint, got ${midMask.width}`);
+
+  // 2. Real Native D3D11 GPU Track Matte export using a grayscale matte MP4 (t7/t8 HLSL shader!)
+  const matteMp4 = path.join(dir, 'synth_luma_matte.mp4');
+  execFileSync(
+    api.resolveFfmpegPath(),
+    [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=30:d=1.2,drawbox=x=96:y=24:w=128:h=132:color=white:t=fill',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', matteMp4,
+    ],
+    { windowsHide: true }
+  );
+  assert.ok(fs.existsSync(matteMp4));
+
+  p.clips[0].keyframes = undefined;
+  p.clips[0].mask = {
+    shape: 'matte',
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 1,
+    feather: 0.05,
+    rotation: 0,
+    invert: false,
+    mattePath: matteMp4,
+    choke: 0.1,
+    matteOffsetMs: 0,
+    maskMode: 'luma',
+  };
+
+  const caps = await api.detectCapabilities();
+  const gpuMatteOut = path.join(dir, 'track-matte-gpu.mp4');
+  if (caps.nvencAvailable) {
+    assert.equal(
+      await api.canUseNativeGpuExport(p, { ...opts, outputPath: gpuMatteOut, encoder: 'auto' }),
+      true,
+      'Track Matte (shape: matte) must stay 100% eligible for Native D3D11 GPU Export'
+    );
+    const gpuRes = await api.runProjectExport(p, { ...opts, outputPath: gpuMatteOut, encoder: 'auto' }, () => {});
+    assert.equal(gpuRes.ok, true, `Native GPU Track Matte export failed: ${gpuRes.error}`);
+    assert.ok(fs.existsSync(gpuMatteOut) && fs.statSync(gpuMatteOut).size > 2000);
+  }
 });

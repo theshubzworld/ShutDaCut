@@ -9,6 +9,7 @@ import type {
   NgxInstallProgressEvent,
   ProjectPayload,
   ShutDaCutBridge,
+  SmartMaskProgressEvent,
 } from '../shared/types';
 
 const api: ShutDaCutBridge = {
@@ -96,6 +97,17 @@ const api: ShutDaCutBridge = {
   scanEffectsPack: (folderPath?: string) => ipcRenderer.invoke('sdc:effects-scan', folderPath),
   openEffectsPackFolder: (folderPath?: string) => ipcRenderer.invoke('sdc:effects-open-folder', folderPath),
   pickCubeLutFile: () => ipcRenderer.invoke('sdc:pick-cube-lut'),
+  pickMatteFile: () => ipcRenderer.invoke('sdc:pick-matte-file'),
+  getSmartMaskCapabilities: () => ipcRenderer.invoke('sdc:smart-mask-capabilities'),
+  downloadSmartMaskModel: (engine) => ipcRenderer.invoke('sdc:smart-mask-download', engine),
+  previewSmartMaskFrame: (req) => ipcRenderer.invoke('sdc:smart-mask-preview', req),
+  trackSmartMaskClip: (req, ref) => ipcRenderer.invoke('sdc:smart-mask-track', req, ref),
+  cancelSmartMask: () => ipcRenderer.invoke('sdc:smart-mask-cancel'),
+  onSmartMaskProgress: (cb: (event: SmartMaskProgressEvent) => void) => {
+    const handler = (_ev: Electron.IpcRendererEvent, payload: SmartMaskProgressEvent) => cb(payload);
+    ipcRenderer.on('sdc:smart-mask-progress', handler);
+    return () => ipcRenderer.removeListener('sdc:smart-mask-progress', handler);
+  },
   readLutFile: (filePath: string) => ipcRenderer.invoke('sdc:read-lut-file', filePath),
   saveCustomCubeLut: (req) => ipcRenderer.invoke('sdc:save-custom-lut', req),
   extractMediaFrames: (req) => ipcRenderer.invoke('sdc:extract-media-frames', req),

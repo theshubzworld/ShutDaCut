@@ -57,7 +57,19 @@ import { cacheParsedCubeLut, getOrRequestCubeLut, parseCubeLut } from './lut3d';
 import { getPlayheadMs } from './playheadClock';
 import { renderTitleOverlaysForExport } from './titleExporter';
 
-const KEYFRAME_PROPS: readonly KeyframeProperty[] = ['scale', 'x', 'y', 'rotation', 'opacity', 'volume'];
+const KEYFRAME_PROPS: readonly KeyframeProperty[] = [
+  'scale',
+  'x',
+  'y',
+  'rotation',
+  'opacity',
+  'volume',
+  'maskX',
+  'maskY',
+  'maskWidth',
+  'maskHeight',
+  'maskRotation',
+];
 const VALID_EASINGS: ReadonlySet<string> = new Set(['linear', 'easeInOut', 'easeIn', 'easeOut', 'bounce']);
 const VALID_SPEED_CURVES: ReadonlySet<string> = new Set([
   'none',
@@ -3011,6 +3023,64 @@ async function executeMcpMethod(
           window.shutdacut.cleanupTitleOverlays?.(createdTitleFiles).catch(() => {});
         }
       }
+    }
+
+    case 'generate_smart_mask': {
+      const cid = typeof p.clipId === 'string' ? p.clipId : s.selectedClipId || '';
+      if (!cid) throw new Error('clipId is required');
+      assertEditable(cid);
+      const clip = s.clips.find((c) => c.id === cid);
+      if (!clip || !clip.assetId) throw new Error(`Clip not found or has no media asset: ${cid}`);
+      const asset = s.assets.find((a) => a.id === clip.assetId);
+      if (!asset?.filePath) throw new Error('Clip media filePath not available');
+      if (!window.shutdacut?.trackSmartMaskClip) {
+        throw new Error('Smart Mask IPC bridge unavailable');
+      }
+      const engine = (p.engine === 'ben3' || p.engine === 'sam3_text' ? p.engine : 'sam2_tiny') as 'sam2_tiny' | 'ben3' | 'sam3_text';
+      const points = Array.isArray(p.points) ? (p.points as Array<{ x: number; y: number; label: 1 | 0 }>) : undefined;
+      const res = await window.shutdacut.trackSmartMaskClip(
+        {
+          clipId: clip.id,
+          filePath: asset.filePath,
+          sourceStartSec: (clip.sourceStartMs || 0) / 1000,
+          durationSec: clip.durationMs / 1000,
+          speed: clip.speed || 1,
+          fps: s.fps || 30,
+          engine,
+          points,
+          prompt: typeof p.prompt === 'string' ? p.prompt : undefined,
+          trackFps: typeof p.trackFps === 'number' ? p.trackFps : 12,
+          workSize: typeof p.workSize === 'number' ? p.workSize : 512,
+        },
+        currentProjectRef()
+      );
+      if (!res.ok || !res.mattePath) {
+        throw new Error(res.error || 'Smart Mask tracking failed');
+      }
+      const st = useEditorStore.getState();
+      st.selectClip(clip.id, 'replace');
+      st.commitHistorySnapshot();
+      st.updateSelectedMask({
+        shape: 'matte',
+        mattePath: res.mattePath,
+        matteMediaUrl: res.matteMediaUrl,
+        feather: typeof p.feather === 'number' ? p.feather : 0.04,
+        choke: typeof p.choke === 'number' ? p.choke : 0,
+        invert: p.invert === true,
+        smartMaskEngine: engine,
+        smartMaskPrompt: typeof p.prompt === 'string' ? p.prompt : undefined,
+      });
+      return {
+        data: {
+          clipId: clip.id,
+          mattePath: res.mattePath,
+          engineLabel: res.engineLabel,
+          elapsedMs: res.elapsedMs,
+          ...compactMeta(),
+          ...(shouldReturnTimeline(p, false) ? { timeline: summarizeTimeline() } : {}),
+        },
+        summary: `Applied AI Smart Matte (${res.engineLabel || engine}) to ${clip.name}`,
+      };
     }
 
     case 'undo': {
