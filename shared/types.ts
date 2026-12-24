@@ -83,7 +83,7 @@ export interface ClipMask {
   matteMediaUrl?: string;
   /** Shrink (-1) or expand (+1) matte edges to eliminate halos/spill around subjects. */
   choke?: number;
-  /** Optional matte sync offset in ms relative to clip sourceStartMs. */
+  /** Matte time at the start of this timeline segment, in milliseconds. */
   matteOffsetMs?: number;
   /** Preview-only Ruby-Lith (translucent pink) mask overlay on the Cinema Monitor. */
   overlayPreview?: boolean;
@@ -143,6 +143,10 @@ export interface SmartMaskTrackRequest {
   sourceStartSec: number;
   durationSec: number;
   speed?: number;
+  speedCurve?: SpeedCurveId;
+  speedCurvePoints?: Array<[number, number]>;
+  curveWindow?: [number, number];
+  anchorSec?: number;
   fps?: number;
   engine: SmartMaskEngineId;
   points?: SmartMaskPoint[];

@@ -26,7 +26,7 @@ import type {
 import { detectCapabilities, resolveFfmpegPath } from './mediaProbe';
 import { cancelActiveUpscale } from './upscaler';
 import { dialogueFilters } from './dialogue';
-import { checkExportInputs, publishDirect } from './exportSafety';
+import { checkExportInputs, missingMatteReason, publishDirect } from './exportSafety';
 import { hardCutFrames, renderMuxTiming } from './renderTiming';
 import { planExportAi } from '../shared/exportAi';
 import { aiError, enhanceAndVerify, finishAiExport } from './exportAi';
@@ -948,6 +948,32 @@ function buildMaskPgmFile(
   return pgmPath;
 }
 
+// Evaluate animated masks in normalized canvas coordinates at each output PTS.
+// FFmpeg geq registers keep keyframe expressions out of the per-axis expansions.
+function animatedMaskFilter(clip: TimelineClip, start: number, aspect: number): string | undefined {
+  const m = clip.mask;
+  const k = clip.keyframes;
+  if (!m || !k || ![k.maskX, k.maskY, k.maskWidth, k.maskHeight, k.maskRotation].some(p => p?.length)) return;
+  const value = (prop: keyof typeof k, fallback: number) =>
+    buildFfmpegKeyframeExpr(k[prop], start, fallback, v => v, 'T') ?? String(fallback);
+  const f = Math.max(0.002, m.feather * 0.5);
+  const expr = [
+    `st(0,(X/(W-1)-0.5-(${value('maskX', m.x)}))*${aspect})`,
+    `st(1,Y/(H-1)-0.5-(${value('maskY', m.y)}))`,
+    `st(2,(${value('maskRotation', m.rotation)})*PI/180)`,
+    `st(3,(ld(0)*cos(ld(2))+ld(1)*sin(ld(2)))/${aspect})`,
+    'st(4,ld(1)*cos(ld(2))-ld(0)*sin(ld(2)))',
+    `st(5,clip(${value('maskWidth', m.width)},0.05,1.5)/2)`,
+    `st(6,clip(${value('maskHeight', m.height)},0.05,1.5)/2)`,
+  ];
+  const d = m.shape === 'circle' ? 'hypot(ld(3)/ld(5),ld(4)/ld(6))-1'
+    : m.shape === 'linear' ? 'ld(4)' : 'max(abs(ld(3))-ld(5),abs(ld(4))-ld(6))';
+  expr.push(`st(7,clip(0.5+(${d})/${m.shape === 'circle' ? 4*f : 2*f},0,1))`);
+  const edge = 'ld(7)*ld(7)*(3-2*ld(7))';
+  expr.push(`255*(${m.invert ? edge : '1-' + edge})`);
+  return `geq=lum='${expr.join(';')}'`;
+}
+
 interface ExportChunkSpec {
   index: number;
   startFrame: number;
@@ -1539,6 +1565,8 @@ function getNativeGpuFallbackReason(
   for (let i = 0; i < overlappingVisual.length; i++) {
     const clip = overlappingVisual[i];
     const label = clip.name || clip.id;
+    const missing = missingMatteReason(clip);
+    if (missing) return missing;
     // Native GPU renderer supports all preset curves, partial curveWindow intervals, and custom speedCurvePoints!
     if (clip.kind === 'adjustment') {
       if (clip.videoFx?.denoise || clip.videoFx?.deflicker) return `Temporal denoise/deflicker on "${label}"`;
@@ -1945,7 +1973,7 @@ function writeNativeGpuManifest(
       lines.push(
         `CLIP_MASK|${clipIdx}|${mk.shape}|${(mk.x || 0).toFixed(4)}|${(mk.y || 0).toFixed(4)}|${(mk.width || 0.5).toFixed(4)}|${(mk.height || 0.5).toFixed(4)}|${(mk.feather ?? 0.05).toFixed(4)}|${(mk.rotation || 0).toFixed(2)}|${mk.invert ? 1 : 0}`
       );
-      if (mk.shape === 'matte' && mk.mattePath && fs.existsSync(mk.mattePath)) {
+      if (mk.shape === 'matte' && mk.mattePath) {
         lines.push(
           `CLIP_MATTE|${clipIdx}|${mk.mattePath}|${(mk.choke ?? 0).toFixed(4)}|${(mk.matteOffsetMs ?? 0).toFixed(1)}|${mk.maskMode || 'luma'}`
         );
@@ -2953,13 +2981,14 @@ export async function runProjectExport(
 
       let maskInputIdx: number | undefined;
       if (clip.mask && clip.mask.shape !== 'none') {
-        if (clip.mask.shape === 'matte' && clip.mask.mattePath && fs.existsSync(clip.mask.mattePath)) {
+        if (clip.mask.shape === 'matte' && clip.mask.mattePath) {
           const isImg = /\.(png|jpg|jpeg|webp|bmp)$/i.test(clip.mask.mattePath);
           if (isImg) {
             args.push('-loop', '1', '-framerate', String(fps), '-t', (chunkDurSec + 0.2).toFixed(3), '-i', clip.mask.mattePath);
           } else {
             const matteSeekSec = Math.max(0, (chunkStartSec - clip.timelineStartMs / 1000) + ((clip.mask.matteOffsetMs || 0) / 1000));
-            if (matteSeekSec > 0.01) args.push('-ss', matteSeekSec.toFixed(4));
+            if (matteSeekSec > 0.001) args.push('-ss', matteSeekSec.toFixed(4));
+            if (clip.mask.maskMode === 'alpha' && /\.webm$/i.test(clip.mask.mattePath)) args.push('-c:v', 'libvpx-vp9');
             args.push('-t', (chunkDurSec + 0.25).toFixed(3), '-i', clip.mask.mattePath);
           }
           maskInputIdx = nextInputIdx++;
@@ -3163,7 +3192,10 @@ export async function runProjectExport(
 
     // Multiplies a clip's existing alpha (opacity, fades, PNG alpha, chroma key) with a grayscale PGM mask
     // instead of bare alphamerge, which would overwrite existing alpha and leave opaque black margins.
-    const applyMultiplyMask = (srcLabel: string, mInputIdx: number, tag: string): string => {
+    const applyMultiplyMask = (
+      srcLabel: string, mInputIdx: number, tag: string, clip: TimelineClip,
+      placement?: { geometry: string[]; x: string; y: string; width: number; height: number }
+    ): string => {
       const sRgb = `${tag}rgb`;
       const sAlp = `${tag}alp`;
       const aOld = `${tag}ao`;
@@ -3172,8 +3204,42 @@ export async function runProjectExport(
       const mOut = `${tag}mo`;
       filterParts.push(`[${srcLabel}]format=rgba,split=2[${sRgb}][${sAlp}]`);
       filterParts.push(`[${sAlp}]alphaextract,format=gray[${aOld}]`);
-      filterParts.push(`[${mInputIdx}:v]scale=${outW}:${outH}:flags=bilinear,format=gray[${mScaled}]`);
-      filterParts.push(`[${aOld}][${mScaled}]blend=all_mode=multiply:shortest=1[${aMul}]`);
+      const mask = clip.mask!;
+      const start = clip.timelineStartMs / 1000 - chunkStartSec;
+      const filters: string[] = [];
+      if (mask.shape === 'matte') {
+        const delay = Math.max(0, start - (mask.matteOffsetMs ?? 0) / 1000);
+        filters.push('setpts=PTS-STARTPTS', `fps=${fps}`,
+          `tpad=start_mode=clone:start_duration=${delay.toFixed(5)}:stop_mode=clone:stop_duration=${chunkDurSec.toFixed(5)}`,
+          `trim=duration=${chunkDurSec.toFixed(5)}`,
+          mask.maskMode === 'alpha' ? 'format=rgba,alphaextract' : 'format=gray');
+        const shift = Math.max(-1, Math.min(1, mask.choke ?? 0)) * 0.45;
+        if (Math.abs(shift) > 0.00225) {
+          const lo = Math.max(0, .08 - shift);
+          const hi = Math.min(1, .92 - shift);
+          const t = `clip((val/255-${lo})/${hi-lo},0,1)`;
+          filters.push(`lut=y='255*${t}*${t}*(3-2*${t})'`);
+        }
+        if (mask.invert) filters.push('negate');
+        if (placement) {
+          filters.push(`scale=${placement.width}:${placement.height}:flags=bilinear`, 'setsar=1', ...placement.geometry);
+          filterParts.push(`[${mInputIdx}:v]${filters.join(',')}[${tag}local]`);
+          filterParts.push(`color=black:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(5)},format=gray[${tag}bg]`);
+          filters.length = 0;
+          filters.push(`overlay=x=${placement.x}:y=${placement.y}:format=auto`, 'format=gray');
+        } else {
+          filters.push(`scale=${outW}:${outH}:flags=bilinear`);
+        }
+        const sigma = mask.feather * Math.min(outW, outH) * .06;
+        if (sigma > .4) filters.push(`gblur=sigma=${sigma.toFixed(3)}`);
+      } else {
+        const animated = animatedMaskFilter(clip, start, outW / outH);
+        if (animated) filters.push(animated);
+        filters.push(`scale=${outW}:${outH}:flags=bilinear`, 'format=gray');
+      }
+      const input = placement ? `[${tag}bg][${tag}local]` : `[${mInputIdx}:v]`;
+      filterParts.push(`${input}${filters.join(',')}[${mScaled}]`);
+      filterParts.push(`[${aOld}][${mScaled}]blend=all_mode=multiply[${aMul}]`);
       filterParts.push(`[${sRgb}][${aMul}]alphamerge[${mOut}]`);
       return mOut;
     };
@@ -3443,7 +3509,7 @@ export async function runProjectExport(
           filterParts.push(`[${bOut}]${alphaChain.join(',')}[${finAdj}]`);
           let adjOverlaySrc = finAdj;
           if (maskInputIdx !== undefined) {
-            adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmb${idx}`);
+            adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmb${idx}`, clip);
           }
           const enClause = coversWholeChunk ? '' : `:enable='between(t,${visStartStr},${visEndStr})'`;
           filterParts.push(`[${origB}][${adjOverlaySrc}]overlay=0:0:eof_action=pass${enClause}[${nextBase}]`);
@@ -3467,7 +3533,7 @@ export async function runProjectExport(
         filterParts.push(`[${adjCur}]${alphaChain.join(',')}[${finAdj}]`);
         let adjOverlaySrc = finAdj;
         if (maskInputIdx !== undefined) {
-          adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmn${idx}`);
+          adjOverlaySrc = applyMultiplyMask(finAdj, maskInputIdx, `adjmn${idx}`, clip);
         }
         const enClause = coversWholeChunk ? '' : `:enable='between(t,${visStartStr},${visEndStr})'`;
         filterParts.push(`[${origLbl}][${adjOverlaySrc}]overlay=0:0:eof_action=pass${enClause}[${nextBase}]`);
@@ -3567,6 +3633,7 @@ export async function runProjectExport(
         const whipEnd = (localTlStartNum + 0.24).toFixed(4);
         preChain.push(`gblur=sigma=${sigma}:enable='between(t,${localTlStart},${whipEnd})'`);
       }
+      const geometryStart = preChain.length;
       const ct = Math.max(0, Math.min(0.45, clip.transform.cropTop || 0));
       const cb = Math.max(0, Math.min(0.45, clip.transform.cropBottom || 0));
       const cl = Math.max(0, Math.min(0.45, clip.transform.cropLeft || 0));
@@ -3577,8 +3644,6 @@ export async function runProjectExport(
         const ch = Math.max(0.1, 1 - ct - cb).toFixed(4);
         preChain.push(`crop=iw*${cw}:ih*${ch}:iw*${cl.toFixed(4)}:ih*${ct.toFixed(4)}`);
       }
-      if (clip.transform.flipH) preChain.push('hflip');
-      if (clip.transform.flipV) preChain.push('vflip');
       const skipNoopScale =
         !hasScaleKf &&
         clip.transform.fit === 'cover' &&
@@ -3595,6 +3660,10 @@ export async function runProjectExport(
           preChain.push(scaleExpr);
         }
       }
+      // Flip the displayed box after fitting, including face-biased cover crops.
+      if (clip.transform.flipH) preChain.push('hflip');
+      if (clip.transform.flipV) preChain.push('vflip');
+      const geometry = preChain.slice(geometryStart);
       if ((clip.transform.borderWidth ?? 0) > 0.5) {
         const bw = Math.max(1, Math.round(((clip.transform.borderWidth || 0) / 1080) * outW));
         const bHex = (clip.transform.borderColor || '#0C0D0F').replace('#', '').trim() || '0C0D0F';
@@ -4081,7 +4150,11 @@ export async function runProjectExport(
         }
         filterParts.push(`color=c=black@0.0:s=${outW}x${outH}:r=${fps}:d=${chunkDurSec.toFixed(4)},format=rgba[${mCanvas}]`);
         filterParts.push(`[${mCanvas}][${fgInput}]overlay=x=${oxExpr}:y=${oyExpr}:eof_action=pass:format=auto[${mLay}]`);
-        finalClipLabel = applyMultiplyMask(mLay, maskInputIdx, `vmk${idx}`);
+        finalClipLabel = applyMultiplyMask(mLay, maskInputIdx, `vmk${idx}`, clip,
+          clip.mask?.shape === 'matte' ? {
+            geometry: [...geometry, ...postChain.filter(f => /^(rotate|scale)=/.test(f))],
+            x: oxExpr, y: oyExpr, width: asset?.width || outW, height: asset?.height || outH,
+          } : undefined);
       }
 
       // Base-layer Zero-Copy Fast Path: skip blank canvas + overlay when V1 clip fills the whole chunk!

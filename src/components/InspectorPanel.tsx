@@ -44,7 +44,7 @@ import {
   MUSIC_LYRIC_STYLE_LIST,
   MUSIC_THEMES,
 } from '../../shared/musicThemes';
-import { SPEED_CURVE_PRESETS } from '../../shared/speedCurves';
+import { SPEED_CURVE_PRESETS, sourceOffsetMs } from '../../shared/speedCurves';
 import { BUNDLED_TITLE_FONTS, getTitleTemplate, supportsTitleWordAccent, supportsTitleWrapping, TITLE_TEMPLATES } from '../../shared/titles';
 import {
   DEFAULT_AUDIO_FX,
@@ -104,6 +104,7 @@ import {
   CAPTION_PRESETS,
   getCaptionStyleLook,
   useEditorStore,
+  captureMaskTarget,
   type InspectorTabId,
 } from '../store/editorStore';
 
@@ -1322,7 +1323,10 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                         return;
                       }
                       const localSec = Math.max(0, (livePlayheadMs - visualClip.timelineStartMs) / 1000);
-                      const srcSec = (visualClip.sourceStartMs || 0) / 1000 + localSec * (visualClip.speed || 1);
+                      const srcSec = visualClip.kind === 'image' ? 0 :
+                        (visualClip.sourceStartMs + sourceOffsetMs(visualClip, localSec * 1000)) / 1000;
+                      const initial = useEditorStore.getState();
+                      setSmartMaskPickMode(true);
                       setSmartMaskBusy(true);
                       setSmartMaskProg({ phase: 'loading', percent: 35, message: 'Previewing current frame…', engine: smartMaskEngine });
                       try {
@@ -1333,6 +1337,9 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           points: smartMaskPoints,
                           prompt: smartMaskPrompt,
                         });
+                        const state = useEditorStore.getState();
+                        if (!state.smartMaskPickMode || state.projectId !== initial.projectId ||
+                            state.selectedClipId !== visualClip.id || state.smartMaskPoints !== smartMaskPoints) return;
                         if (res.ok && res.maskDataUrl) {
                           setSmartMaskPreviewDataUrl(res.maskDataUrl);
                           pushToast(`Mask preview ready (${res.elapsedMs ?? 0} ms)`, 'success');
@@ -1357,6 +1364,7 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                       setSmartMaskBusy(true);
                       const off = window.shutdacut.onSmartMaskProgress?.((ev) => setSmartMaskProg(ev));
                       try {
+                        const applyMask = captureMaskTarget(visualClip);
                         const res = await window.shutdacut.trackSmartMaskClip(
                           {
                             clipId: visualClip.id,
@@ -1364,6 +1372,10 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             sourceStartSec: (visualClip.sourceStartMs || 0) / 1000,
                             durationSec: visualClip.durationMs / 1000,
                             speed: visualClip.speed || 1,
+                            speedCurve: visualClip.speedCurve,
+                            curveWindow: visualClip.curveWindow,
+                            speedCurvePoints: visualClip.speedCurvePoints,
+                            anchorSec: Math.max(0, (livePlayheadMs - visualClip.timelineStartMs) / 1000),
                             fps: useEditorStore.getState().fps || 30,
                             engine: smartMaskEngine,
                             points: smartMaskPoints,
@@ -1374,18 +1386,19 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                           currentProjectRef()
                         );
                         if (res.ok && res.mattePath) {
-                          commitHistorySnapshot();
-                          updateSelectedMask({
+                          if (!applyMask({
                             shape: 'matte',
                             mattePath: res.mattePath,
                             matteMediaUrl: res.matteMediaUrl,
-                            feather: mk.feather || 0.04,
+                            feather: mk.feather ?? 0.04,
                             choke: mk.choke ?? 0,
                             invert: false,
                             smartMaskEngine,
                             smartMaskPrompt: smartMaskEngine === 'sam3_text' ? smartMaskPrompt : undefined,
-                          });
-                          setSmartMaskPickMode(false);
+                          })) {
+                            pushToast('The original clip changed. The generated matte was not applied.', 'info');
+                            return;
+                          }
                           pushToast(
                             `AI Smart Matte applied (${res.engineLabel || smartMaskEngine}${res.elapsedMs ? ` · ${(res.elapsedMs / 1000).toFixed(1)}s` : ''})`,
                             'success'
@@ -1447,14 +1460,13 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                                   <button
                                     type="button"
                                     onClick={async () => {
+                                      const applyMask = captureMaskTarget(visualClip);
                                       const picked = await window.shutdacut?.pickMatteFile?.();
                                       if (!picked) return;
-                                      commitHistorySnapshot();
-                                      updateSelectedMask({
-                                        shape: 'matte',
-                                        mattePath: picked.filePath,
-                                        matteMediaUrl: picked.mediaUrl,
-                                      });
+                                      if (!applyMask({ mattePath: picked.filePath, matteMediaUrl: picked.mediaUrl })) {
+                                        pushToast('The clip changed. Import the matte again.', 'info');
+                                        return;
+                                      }
                                       pushToast(`Loaded Track Matte: ${picked.name}`, 'success');
                                     }}
                                     className="px-2 h-5 rounded bg-carbon-800 hover:bg-carbon-700 border border-[var(--hairline)] text-[10px] text-[#F1F3F5] font-medium"
@@ -1522,6 +1534,11 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                                 ))}
                               </div>
 
+                              {smartMaskEngine === 'sam3_text' && (
+                                <p className="text-[10px] text-[#AEB4BC]">
+                                  Uses your local ComfyUI Python environment and SAM 3.1 checkpoint. No running server needed.
+                                </p>
+                              )}
                               {activeModel && !activeModel.installed && (
                                 <button
                                   type="button"
@@ -1638,6 +1655,17 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                               )}
                             </div>
 
+                            <label className="flex items-center justify-between text-[11px]">
+                              Matte channel
+                              <select className="bg-carbon-800 rounded px-2 py-1" value={mk.maskMode ?? 'luma'}
+                                onChange={e => {
+                                  commitHistorySnapshot();
+                                  updateSelectedMask({ maskMode: e.target.value === 'alpha' ? 'alpha' : 'luma' });
+                                }}>
+                                <option value="luma">Luminance</option>
+                                <option value="alpha">Alpha</option>
+                              </select>
+                            </label>
                             {/* Live GPU Matte Refinement Sliders */}
                             <ProSliderRow
                               label="Feather"
@@ -1662,8 +1690,8 @@ export const InspectorPanel: React.FC<{ width: number }> = ({ width }) => {
                             <ProSliderRow
                               label="Matte Sync"
                               value={mk.matteOffsetMs ?? 0}
-                              min={-500}
-                              max={500}
+                              min={Math.min(-500, Math.floor((mk.matteOffsetMs ?? 0) / 1000) * 1000)}
+                              max={Math.max(500, Math.ceil((mk.matteOffsetMs ?? 0) / 1000) * 1000)}
                               step={10}
                               display={`${Math.round(mk.matteOffsetMs ?? 0)}ms`}
                               onStart={commitHistorySnapshot}

@@ -3904,7 +3904,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       ...(active ? {} : { smartMaskPreviewDataUrl: null }),
     })),
   setSmartMaskPoints: (pts) => set({ smartMaskPoints: pts }),
-  addSmartMaskPoint: (pt) => set((s) => ({ smartMaskPoints: [...s.smartMaskPoints, pt] })),
+  addSmartMaskPoint: (pt) => set((s) => ({ smartMaskPoints: [...s.smartMaskPoints, pt], smartMaskPreviewDataUrl: null })),
   clearSmartMaskPoints: () => set({ smartMaskPoints: [], smartMaskPreviewDataUrl: null }),
   setSmartMaskPreviewDataUrl: (url) => set({ smartMaskPreviewDataUrl: url }),
 
@@ -6921,3 +6921,38 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 }));
+
+// Monitor pins and the single-frame preview belong to exactly one clip.
+useEditorStore.subscribe((state, previous) => {
+  if (state.projectId !== previous.projectId || state.selectedClipId !== previous.selectedClipId) {
+    if (state.smartMaskPickMode || state.smartMaskPoints.length || state.smartMaskPreviewDataUrl) {
+      useEditorStore.setState({ smartMaskPickMode: false, smartMaskPoints: [], smartMaskPreviewDataUrl: null });
+    }
+  }
+});
+
+// Capture the media and edit before an async operation. Never write to a later selection.
+export function captureMaskTarget(clip: TimelineClip) {
+  const initial = useEditorStore.getState();
+  const file = initial.assets.find(a => a.id === clip.assetId)?.filePath;
+  return (patch: Partial<ClipMask>): boolean => {
+    const state = useEditorStore.getState();
+    const current = state.clips.find(c => c.id === clip.id);
+    if (state.projectId !== initial.projectId || !current || current.assetId !== clip.assetId ||
+        state.assets.find(a => a.id === current.assetId)?.filePath !== file ||
+        state.tracks.find(t => t.id === current.trackId)?.locked ||
+        current.sourceStartMs !== clip.sourceStartMs || current.durationMs !== clip.durationMs ||
+        current.speed !== clip.speed || current.speedCurve !== clip.speedCurve ||
+        current.speedCurvePoints !== clip.speedCurvePoints || current.curveWindow !== clip.curveWindow ||
+        current.mask !== clip.mask) return false;
+    state.updateClip(clip.id, {
+      mask: { ...DEFAULT_MASK, ...current.mask, shape: 'matte', matteOffsetMs: 0, maskMode: 'luma',
+        alignBlendMode: 'none', smartMaskEngine: undefined, smartMaskPrompt: undefined, ...patch },
+    });
+    if (state.selectedClipId === clip.id) {
+      state.clearSmartMaskPoints();
+      state.setSmartMaskPickMode(false);
+    }
+    return true;
+  };
+}

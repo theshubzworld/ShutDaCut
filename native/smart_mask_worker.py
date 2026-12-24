@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
+import math
 from pathlib import Path
 
 import numpy as np
@@ -72,15 +72,19 @@ def extract_clip_frames(
     track_fps: float,
     work_width: int,
     tmp_dir: str,
+    duration_sec: float,
+    time_expr: str,
 ) -> list[Path]:
     out_pat = os.path.join(tmp_dir, "frame_%05d.jpg")
-    vf = f"fps={track_fps:.3f},scale={work_width}:-2:flags=lanczos"
+    count = max(1, math.ceil(duration_sec * track_fps))
+    vf = (f"setpts='{time_expr}',tpad=stop_mode=clone:stop_duration={duration_sec:.5f},"
+          f"fps={track_fps:.3f},scale={work_width}:-2:flags=lanczos")
     cmd = [
         ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
         "-ss", f"{max(0.0, src_start_sec):.3f}",
         "-t", f"{max(0.1, src_span_sec):.3f}",
         "-i", video_path,
-        "-vf", vf,
+        "-vf", vf, "-frames:v", str(count),
         "-q:v", "3",
         out_pat
     ]
@@ -261,15 +265,43 @@ class BenRunner:
 
 # ── Engine 3: Local ComfyUI SAM 3.1 Text-Prompt Bridge (Optional) ─────────────
 
-def detect_comfy_url() -> str | None:
-    for port in (8000, 8188):
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/system_stats", timeout=1.5) as r:
-                if r.status == 200:
-                    return f"http://127.0.0.1:{port}"
-        except Exception:
-            pass
-    return None
+class Sam3Runner:
+    """Run local SAM 3.1 in this process without a server or custom nodes."""
+    def __init__(self, args):
+        if not args.prompt.strip():
+            raise ValueError("Enter a subject to track.")
+        if not os.path.isfile(args.checkpoint) or not os.path.isfile(
+                os.path.join(args.comfy_root, "comfy_extras", "nodes_sam3.py")):
+            raise FileNotFoundError("SAM 3.1 needs a checkpoint and a compatible ComfyUI runtime.")
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        sys.path.insert(0, args.comfy_root)
+        import torch
+        import comfy.sd
+        from comfy_extras.nodes_sam3 import SAM3_Detect, SAM3_VideoTrack, SAM3_TrackToMask
+        self.torch = torch
+        self.detect, self.track, self.unpack = SAM3_Detect, SAM3_VideoTrack, SAM3_TrackToMask
+        with torch.inference_mode():
+            self.model, clip, *_ = comfy.sd.load_checkpoint_guess_config(args.checkpoint, output_vae=False)
+            self.conditioning = clip.encode_from_tokens_scheduled(clip.tokenize(args.prompt.strip()))
+
+    def masks(self, paths):
+        # Limit resident decoded frames and tracker memory for long clips.
+        for start in range(0, len(paths), 48):
+            batch = paths[start:start + 48]
+            images = [np.asarray(Image.open(p).convert("RGB")) for p in batch]
+            with self.torch.inference_mode():
+                pixels = self.torch.from_numpy(np.stack(images)).float().div_(255)
+                if len(batch) == 1:
+                    out = self.detect.execute(self.model, pixels, conditioning=self.conditioning,
+                                              refine_iterations=1)[0]
+                else:
+                    tracks = self.track.execute(pixels, self.model, conditioning=self.conditioning,
+                                                detect_interval=1)[0]
+                    out = self.unpack.execute(tracks)[0]
+                    del tracks
+                result = out.clamp(0, 1).mul(255).byte().cpu().numpy()
+            yield from result
 
 
 def encode_matte_video(
@@ -280,6 +312,7 @@ def encode_matte_video(
     out_w: int,
     out_h: int,
     out_path: str,
+    duration_sec: float,
     feather_px: float = 0.0,
 ) -> None:
     in_pat = os.path.join(mask_dir, "mask_%05d.png")
@@ -289,12 +322,13 @@ def encode_matte_video(
     # Smooth temporal blend back to timeline FPS when tracking at 10-12 fps
     if out_fps > track_fps + 0.5:
         vf_parts.append(f"framerate=fps={out_fps:.3f}:interp_start=0:interp_end=255:scene=100")
-    vf_parts.append("format=yuv420p")
+    vf_parts.extend(["tpad=stop_mode=clone:stop_duration=1", f"fps={out_fps:.5f}", "format=yuv420p"])
     cmd = [
         ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
         "-framerate", f"{track_fps:.3f}",
         "-i", in_pat,
         "-vf", ",".join(vf_parts),
+        "-frames:v", str(max(1, round(duration_sec * out_fps))),
         "-c:v", "libx264", "-preset", "fast", "-crf", "16",
         "-an", "-movflags", "+faststart",
         out_path
@@ -321,6 +355,10 @@ def main() -> int:
     parser.add_argument("--points-json", default="[]")
     parser.add_argument("--prompt", default="")
     parser.add_argument("--output", default="")
+    parser.add_argument("--checkpoint", default="")
+    parser.add_argument("--comfy-root", default="")
+    parser.add_argument("--time-expr", default="")
+    parser.add_argument("--anchor-sec", type=float, default=0)
     args = parser.parse_args()
 
     t0 = time.perf_counter()
@@ -342,7 +380,6 @@ def main() -> int:
             "directMlAvailable": dml_ok,
             "cudaAvailable": cuda_ok,
             "providers": providers,
-            "comfyUrl": detect_comfy_url(),
         }))
         return 0
 
@@ -364,7 +401,9 @@ def main() -> int:
             return 0
 
         buf = io.BytesIO()
-        Image.fromarray(mask, mode="L").save(buf, format="PNG")
+        preview = Image.new("RGBA", img.size, (255, 255, 255, 0))
+        preview.putalpha(Image.fromarray(mask))
+        preview.save(buf, format="PNG")
         b64 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         print(json.dumps({
@@ -377,21 +416,6 @@ def main() -> int:
         return 0
 
     if args.mode == "track":
-        if args.engine == "sam3_text":
-            comfy_url = detect_comfy_url()
-            if not comfy_url:
-                print(json.dumps({
-                    "ok": False,
-                    "error": "SAM 3.1 Text-Prompt mode requires ComfyUI running locally (port 8000/8188). Start ComfyUI or use Click Object (SAM 2.1 ONNX) / Auto Subject (BEN2) which run 100% standalone!"
-                }))
-                return 0
-            # Helpful message until direct ComfyUI API dispatch is triggered with uploaded video
-            print(json.dumps({
-                "ok": False,
-                "error": f"ComfyUI detected at {comfy_url}. Use Click Object (SAM 2.1 ONNX) or Auto Subject (BEN2) for instant 1-click native tracking, or export your SAM 3.1 mask MP4 and click 'Import Matte…'."
-            }))
-            return 0
-
         tmp_root = tempfile.mkdtemp(prefix="sdc_smartmask_")
         try:
             frames_dir = os.path.join(tmp_root, "frames")
@@ -400,19 +424,26 @@ def main() -> int:
             os.makedirs(masks_dir, exist_ok=True)
 
             out_w, out_h = probe_video_dims(args.ffprobe, args.video)
-            src_span = max(0.1, args.duration_sec * max(0.25, args.speed))
+            speed = max(0.01, args.speed)
+            src_span = args.duration_sec * speed
             work_w = max(320, min(1024, args.work_size))
             track_fps = max(6.0, min(30.0, args.track_fps))
 
             emit_progress("loading", 8, f"Extracting frames at {track_fps:.0f} fps…")
             frame_paths = extract_clip_frames(
-                args.ffmpeg, args.video, args.source_start_sec, src_span, track_fps, work_w, frames_dir
+                args.ffmpeg, args.video, args.source_start_sec, src_span, track_fps, work_w, frames_dir,
+                args.duration_sec, args.time_expr or f"(PTS-STARTPTS)/{speed:.8f}"
             )
             if not frame_paths:
                 print(json.dumps({"ok": False, "error": "No video frames could be extracted from clip."}))
                 return 0
 
-            if args.engine == "sam2_tiny":
+            if args.engine == "sam3_text":
+                emit_progress("loading", 18, "Loading SAM 3.1.")
+                sam3 = Sam3Runner(args)
+                text_masks = sam3.masks(frame_paths)
+                engine_label = "SAM 3.1 Text"
+            elif args.engine == "sam2_tiny":
                 emit_progress("loading", 18, "Loading SAM 2.1 Tiny ONNX…")
                 runner = Sam2TinyRunner(os.path.join(args.model_dir, "sam2_tiny"))
                 engine_label = f"SAM 2.1 Tiny ({runner.provider})"
@@ -426,13 +457,24 @@ def main() -> int:
             prev_mask = None
             total = len(frame_paths)
 
-            for idx, fp in enumerate(frame_paths):
+            anchor = min(total - 1, max(0, round(args.anchor_sec * track_fps))) if args.engine == "sam2_tiny" else 0
+            order = list(range(anchor, total)) + list(range(anchor - 1, -1, -1))
+            detected = False
+            for step, idx in enumerate(order):
+                fp = frame_paths[idx]
+                if idx == anchor - 1:
+                    prev_gray, prev_mask, cur_pts = anchor_state
                 img = Image.open(fp).convert("RGB")
                 cur_gray = np.asarray(img.convert("L"), dtype=np.uint8)
                 if args.engine == "sam2_tiny":
-                    if idx > 0 and prev_mask is not None:
+                    if prev_mask is not None:
                         cur_pts = sample_next_points(prev_mask, cur_pts, prev_gray, cur_gray)
                     mask = runner.segment_image(img, cur_pts)
+                    if idx == anchor:
+                        anchor_state = cur_gray, mask, cur_pts
+                elif args.engine == "sam3_text":
+                    mask = next(text_masks)
+                    detected |= bool(mask.any())
                 else:
                     mask = runner.segment_image(img)
 
@@ -443,13 +485,15 @@ def main() -> int:
                 Image.fromarray(mask, mode="L").save(os.path.join(masks_dir, f"mask_{idx + 1:05d}.png"))
                 prev_gray = cur_gray
                 prev_mask = mask
-                pct = 20.0 + (idx + 1) / max(1, total) * 65.0
-                emit_progress("tracking", pct, f"Tracking frame {idx + 1}/{total}…")
+                pct = 20.0 + (step + 1) / max(1, total) * 65.0
+                emit_progress("tracking", pct, f"Tracking frame {step + 1}/{total}…")
 
+            if args.engine == "sam3_text" and not detected:
+                raise ValueError("No matching subject found. Try a different text prompt.")
             emit_progress("encoding", 88, "Encoding synchronized Luma Matte MP4…")
             os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
             encode_matte_video(
-                args.ffmpeg, masks_dir, track_fps, args.fps, out_w, out_h, args.output, args.feather_px
+                args.ffmpeg, masks_dir, track_fps, args.fps, out_w, out_h, args.output, args.duration_sec, args.feather_px
             )
             emit_progress("done", 100, "Smart Matte ready")
             elapsed_ms = int((time.perf_counter() - t0) * 1000)

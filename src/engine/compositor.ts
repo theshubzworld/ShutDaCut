@@ -74,7 +74,13 @@ export interface RenderFrameParams {
   nowMs?: number;
 }
 
+interface SourceViewport {
+  x: number; y: number; w: number; h: number;
+  rotation: number; flipH: boolean; flipV: boolean;
+}
+
 export interface ClipOverlayRect {
+  source?: SourceViewport;
   cx: number;
   cy: number;
   w: number;
@@ -719,7 +725,8 @@ function resolveMattePreviewUrl(mask: ClipMask): string | null {
 
 function getSyncedMatteDrawable(
   mask: ClipMask,
-  localMs: number
+  localMs: number,
+  clipId: string
 ): HTMLVideoElement | HTMLImageElement | null {
   const url = resolveMattePreviewUrl(mask);
   if (!url) return null;
@@ -735,7 +742,10 @@ function getSyncedMatteDrawable(
     }
     return img.complete && img.naturalWidth > 0 ? img : null;
   }
-  let vid = matteVideoCache.get(url);
+  // Simultaneous uses of one file can have independent clocks.
+  const key = `${clipId}|${url}`;
+  let vid = matteVideoCache.get(key);
+  if (vid) matteVideoCache.delete(key);
   if (!vid) {
     vid = document.createElement('video');
     vid.muted = true;
@@ -744,9 +754,16 @@ function getSyncedMatteDrawable(
     vid.crossOrigin = 'anonymous';
     vid.src = url;
     vid.load();
-    matteVideoCache.set(url, vid);
   }
-  if (vid.readyState < 2 || vid.videoWidth <= 0) return null;
+  matteVideoCache.set(key, vid);
+  if (matteVideoCache.size > 16) {
+    const oldest = matteVideoCache.keys().next().value!;
+    const stale = matteVideoCache.get(oldest)!;
+    matteVideoCache.delete(oldest);
+    stale.removeAttribute('src');
+    stale.load();
+  }
+  if (vid.videoWidth <= 0 || (vid.readyState < 2 && !vid.seeking)) return null;
   const targetSec = Math.max(0, (localMs + (mask.matteOffsetMs || 0)) / 1000);
   const clamped = Number.isFinite(vid.duration) && vid.duration > 0 ? Math.min(vid.duration - 0.01, targetSec) : targetSec;
   if (!vid.seeking && Math.abs(vid.currentTime - clamped) > 0.055) {
@@ -764,7 +781,9 @@ function applyFeatheredMaskToScratch(
   width: number,
   height: number,
   mask: ClipMask,
-  localMs = 0
+  localMs = 0,
+  rect?: ClipOverlayRect | null,
+  clipId = ''
 ): void {
   if (!mask || mask.shape === 'none') return;
   const maskCanvas = ensureScratchCanvas('mask_alpha', width, height);
@@ -772,8 +791,12 @@ function applyFeatheredMaskToScratch(
   if (!maskCanvas || !mctx) return;
 
   if (mask.shape === 'matte') {
-    const matteSrc = getSyncedMatteDrawable(mask, localMs);
-    if (!matteSrc) return;
+    const matteSrc = getSyncedMatteDrawable(mask, localMs, clipId);
+    if (!matteSrc) {
+      // Leave an unlinked clip visible for picking. Never flash a linked layer unmasked.
+      if (mask.mattePath) scratchCtx.clearRect(0, 0, width, height);
+      return;
+    }
     const workW = Math.min(width, 480);
     const workH = Math.max(2, Math.round((workW / Math.max(1, width)) * height));
     const lumaCanvas = ensureScratchCanvas('mask_luma_work', workW, workH);
@@ -814,7 +837,18 @@ function applyFeatheredMaskToScratch(
     mctx.save();
     mctx.clearRect(0, 0, width, height);
     if (featherPx > 0.4) mctx.filter = `blur(${featherPx.toFixed(1)}px)`;
-    mctx.drawImage(lumaCanvas, 0, 0, workW, workH, 0, 0, width, height);
+    // The native shader samples the same source UV as the picture.
+    if (rect?.source) {
+      const v = rect.source;
+      mctx.translate(rect.cx * width, rect.cy * height);
+      mctx.rotate(v.rotation * Math.PI / 180);
+      mctx.scale(v.flipH ? -1 : 1, v.flipV ? -1 : 1);
+      const w = rect.w * width;
+      const h = rect.h * height;
+      mctx.drawImage(lumaCanvas, v.x * workW, v.y * workH, v.w * workW, v.h * workH, -w/2, -h/2, w, h);
+    } else {
+      mctx.drawImage(lumaCanvas, 0, 0, workW, workH, 0, 0, width, height);
+    }
     mctx.filter = 'none';
     mctx.restore();
 
@@ -1042,7 +1076,7 @@ function applyAdjustmentLayer(
     applyCreativeVideoFxToCanvas(targetCtx, width, height, clip.videoFx, nowMs, 1);
     if (hasMask) {
       const evalMask = evaluateClipMask(clip, timeMs);
-      if (evalMask) applyFeatheredMaskToScratch(targetCtx, width, height, evalMask, localMs);
+      if (evalMask) applyFeatheredMaskToScratch(targetCtx, width, height, evalMask, localMs, null, clip.id);
     }
     ctx.save();
     if (hasSpatialTransform && !hasMask && !hasBlend && adjAlpha >= 0.99) {
@@ -1414,6 +1448,10 @@ function drawVisualClip(
       ? getOrRequestCubeLut(clip.color.lutPath)
       : null;
 
+  const viewport: SourceViewport = {
+    x: effSrcX/srcW, y: effSrcY/srcH, w: effSrcW/srcW, h: effSrcH/srcH,
+    rotation: finalRot + impactRot, flipH: Boolean(flipH), flipV: Boolean(flipV),
+  };
   if (fit === 'cover') {
     let sx = effSrcX;
     let sy = effSrcY;
@@ -1427,6 +1465,10 @@ function drawVisualClip(
       const faceBias = Math.max(-0.35, Math.min(0.35, evalT.faceCropBias || 0));
       sy = effSrcY + (effSrcH - sh) * (0.5 - faceBias);
     }
+    viewport.x = sx/srcW;
+    viewport.y = sy/srcH;
+    viewport.w = sw/srcW;
+    viewport.h = sh/srcH;
     const asx = sx * keyScaleX;
     const asy = sy * keyScaleY;
     const asw = sw * keyScaleX;
@@ -1603,8 +1645,9 @@ function drawVisualClip(
   ctx.restore();
 
   return {
-    cx: finalCx / canvasW,
-    cy: finalCy / canvasH,
+    source: viewport,
+    cx: (finalCx + impactDx) / canvasW,
+    cy: (finalCy + impactDy) / canvasH,
     w: (clipW * finalScaleMul) / canvasW,
     h: (clipH * finalScaleMul) / canvasH,
   };
@@ -2305,7 +2348,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
               drawMusicBackdrop(bctx, width, height, activeCfg, localSec, liveAudioSample, coverImg);
               if (clip.mask && clip.mask.shape !== 'none') {
                 const evalMask = evaluateClipMask(clip, timeMs);
-                if (evalMask) applyFeatheredMaskToScratch(bctx, width, height, evalMask, localSec * 1000);
+                if (evalMask) applyFeatheredMaskToScratch(bctx, width, height, evalMask, localSec * 1000, null, clip.id);
               }
               ctx.save();
               ctx.globalAlpha = alpha;
@@ -2394,7 +2437,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
                   width,
                   height,
                   evalMask,
-                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs)
+                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs), r, ov.clip.id
                 );
               }
             }
@@ -2474,7 +2517,7 @@ export function renderCompositeFrame(params: RenderFrameParams): {
                   width,
                   height,
                   evalMask,
-                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs)
+                  Math.max(0, ov.effTimeMs - ov.clip.timelineStartMs), r, ov.clip.id
                 );
               }
             }

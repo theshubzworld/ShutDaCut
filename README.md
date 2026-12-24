@@ -47,16 +47,16 @@ Edit and export on your PC, even offline. Use ShutDaCut for personal projects, m
 
 ## 🚀 Quick start
 
-1. [Download ShutDaCut v0.9.0 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.9.0/ShutDaCut.Setup.0.9.0.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
+1. [Download ShutDaCut v0.9.1 for Windows x64](https://github.com/theshubzworld/ShutDaCut/releases/download/v0.9.1/ShutDaCut.Setup.0.9.1.exe) or [check the latest release](https://github.com/theshubzworld/ShutDaCut/releases/latest).
 2. Install the editor and open **Sample Kit** to try a ready-made timeline, or drag your clips into the **Media Pool**.
 3. Press `Space` to play, `C` to split a clip and `Ctrl+E` to export an MP4 or audio master (MP3, WAV, FLAC, Opus, M4A).
 
 <details>
-<summary>Verify the unsigned v0.9.0 installer</summary>
+<summary>Verify the unsigned v0.9.1 installer</summary>
 
-In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.9.0.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
+In PowerShell, open the download folder and run `Get-FileHash .\ShutDaCut.Setup.0.9.1.exe -Algorithm SHA256`. Compare the result with the hash below. Stop if they differ.
 
-`c3d29203f926826a6fff945ead0917a1c3792a02439456546176704d39848c5b`
+`b8e7afd51121de9d937bf75b4b081e6e9fed463b26e85c5be1af5f10812ca4e1`
 
 </details>
 

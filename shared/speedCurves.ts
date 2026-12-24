@@ -222,11 +222,16 @@ export function timelineOffsetMs(c: TimelineClip, sourceMs: number): number {
 
 // Retain the original curve interval. Each piece's average speed still describes its source span.
 export function sliceRamp(c: TimelineClip, start: number, end: number): Partial<TimelineClip> {
-  if (!c.speedCurve || c.speedCurve === 'none' || end <= start || start < 0 || end > c.durationMs) return {};
+  // A linked matte runs on the clip timeline, including when the source is retimed.
+  const matte = start && c.mask?.shape === 'matte' && c.mask.mattePath
+    ? { mask: { ...c.mask, matteOffsetMs: (c.mask.matteOffsetMs ?? 0) + start } }
+    : {};
+  if (!c.speedCurve || c.speedCurve === 'none' || end <= start || start < 0 || end > c.durationMs) return matte;
   const [lo, hi] = c.curveWindow ?? [0, 1];
   const at = (t: number) => lo + (hi - lo) * t / c.durationMs;
   const src = sourceOffsetMs(c, start);
   return {
+    ...matte,
     curveWindow: [at(start), at(end)],
     sourceStartMs: c.sourceStartMs + src,
     speed: (sourceOffsetMs(c, end) - src) / (end - start),

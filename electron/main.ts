@@ -473,7 +473,7 @@ function registerIpc(): void {
     for (const p of filePaths || []) {
       if (!p) continue;
       try {
-        if (!fs.existsSync(p)) missing.push(p);
+        if (!fs.statSync(p, { throwIfNoEntry: false })?.isFile()) missing.push(p);
       } catch {
         missing.push(p);
       }

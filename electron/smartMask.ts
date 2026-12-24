@@ -17,6 +17,7 @@ import type {
 } from '../shared/types';
 import { resolveFfmpegPath, resolveFfprobePath } from './mediaProbe';
 import { getDefaultNgxInstallDir } from './upscaler';
+import { buildSpeedCurveFfmpegSetpts } from '../shared/speedCurves';
 import { getWorkspaceInfo } from './workspace';
 
 const execFileAsync = promisify(execFile);
@@ -106,29 +107,36 @@ export function getSmartMaskModelsRoot(): string {
   return dir;
 }
 
-function findExistingSam3Checkpoint(): string | null {
-  const candidates = [
-    path.join(getSmartMaskModelsRoot(), 'sam3_text', 'sam3.1_multiplex_fp16.safetensors'),
-    path.join('D:\\AI GENRATION\\ComfyUIEXE\\models\\checkpoints', 'sam3.1_multiplex_fp16.safetensors'),
-    path.join(os.homedir(), 'Documents', 'ComfyUI', 'models', 'checkpoints', 'sam3.1_multiplex_fp16.safetensors'),
-  ];
-  // Also inspect ComfyUI Desktop config.json basePath if installed
+function comfyLocations(): string[] {
+  const bases = [process.env.COMFYUI_HOME, path.join(os.homedir(), 'Documents', 'ComfyUI'),
+    'D:/AI GENRATION/ComfyUIEXE'].filter((p): p is string => Boolean(p));
   try {
-    const cfgPath = path.join(process.env.APPDATA || '', 'ComfyUI', 'config.json');
-    if (fs.existsSync(cfgPath)) {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { basePath?: string };
-      if (cfg.basePath) {
-        candidates.unshift(
-          path.join(cfg.basePath, 'models', 'checkpoints', 'sam3.1_multiplex_fp16.safetensors'),
-          path.join(cfg.basePath, 'models', 'sam3', 'sam3.1_multiplex_fp16.safetensors')
-        );
-      }
+    const { basePath } = JSON.parse(fs.readFileSync(path.join(process.env.APPDATA || '', 'ComfyUI', 'config.json'), 'utf8'));
+    if (typeof basePath === 'string' && path.isAbsolute(basePath)) bases.push(basePath);
+  } catch { /* Portable installs have no Desktop configuration. */ }
+  return [...new Set(bases)];
+}
+
+function findExistingSam3Checkpoint(): string | null {
+  const name = 'sam3.1_multiplex_fp16.safetensors';
+  const candidates = [path.join(getSmartMaskModelsRoot(), 'sam3_text', name)];
+  for (const base of comfyLocations()) {
+    for (const root of [base, path.join(base, 'ComfyUI')]) {
+      candidates.push(path.join(root, 'models', 'checkpoints', name), path.join(root, 'models', 'sam3', name));
     }
-  } catch {
-    // ignore
   }
-  for (const p of candidates) {
-    if (fs.existsSync(p) && fs.statSync(p).size > 50_000_000) return p;
+  return candidates.find(p => (fs.statSync(p, { throwIfNoEntry: false })?.size ?? 0) > 50_000_000) ?? null;
+}
+
+function findSam3Runtime() {
+  const desktop = path.join(os.homedir(), 'AppData', 'Local', 'Programs',
+    '@comfyorgcomfyui-electron', 'resources', 'ComfyUI');
+  for (const base of comfyLocations()) {
+    const root = [path.join(base, 'ComfyUI'), base, desktop].find(p =>
+      fs.existsSync(path.join(p, 'comfy_extras', 'nodes_sam3.py')));
+    const python = [path.join(base, '.venv', 'Scripts', 'python.exe'),
+      path.join(base, 'python_embeded', 'python.exe')].find(p => fs.existsSync(p));
+    if (root && python) return { root, python };
   }
   return null;
 }
@@ -433,8 +441,13 @@ export async function trackSmartMaskClip(
   _ref?: ProjectRef,
   onProgress?: (ev: SmartMaskProgressEvent) => void
 ): Promise<SmartMaskTrackResult> {
-  const py = await resolvePythonBinary();
-  if (!py) return { ok: false, error: 'Python + onnxruntime not found. Install onnxruntime-directml or import an external matte.' };
+  const sam3 = req.engine === 'sam3_text' ? findSam3Runtime() : null;
+  if (req.engine === 'sam3_text') {
+    if (!req.prompt?.trim()) return { ok: false, error: 'Enter a subject to track.' };
+    if (!sam3) return { ok: false, error: 'Text tracking needs a local ComfyUI runtime with SAM 3.1 support. Set COMFYUI_HOME to your installation folder.' };
+  }
+  const py = sam3?.python ?? await resolvePythonBinary();
+  if (!py) return { ok: false, error: 'Install Python with onnxruntime-directml, numpy and Pillow.' };
 
   const spec = MODEL_CATALOG.find((m) => m.id === req.engine);
   if (spec && !isModelInstalled(spec).installed) {
@@ -450,15 +463,20 @@ export async function trackSmartMaskClip(
 
   const worker = resolveWorkerScriptPath();
   const args = [
-    worker,
+    '-B', worker,
     '--mode', 'track',
+    ...(sam3 ? ['--comfy-root', sam3.root, '--checkpoint', findExistingSam3Checkpoint() || ''] : []),
+    '--anchor-sec', String(req.anchorSec ?? 0),
+    ...(req.speedCurve && req.speedCurve !== 'none'
+      ? ['--time-expr', buildSpeedCurveFfmpegSetpts(req.speedCurve, req.durationSec,
+        req.speed || 1, 0, req.curveWindow, req.speedCurvePoints)] : []),
     '--engine', req.engine,
     '--model-dir', getSmartMaskModelsRoot(),
     '--ffmpeg', resolveFfmpegPath(),
     '--ffprobe', resolveFfprobePath(),
     '--video', req.filePath,
     '--source-start-sec', String(Math.max(0, req.sourceStartSec || 0)),
-    '--duration-sec', String(Math.max(0.1, req.durationSec || 3)),
+    '--duration-sec', String(Math.max(0.035, req.durationSec || 3)),
     '--speed', String(req.speed || 1),
     '--fps', String(req.fps || 30),
     '--track-fps', String(req.trackFps || 12),

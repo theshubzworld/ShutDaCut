@@ -2815,3 +2815,114 @@ test('v0.9.0: Keyframeable Shape Masks & Native D3D11 GPU Luma Track Matte expor
     assert.ok(fs.existsSync(gpuMatteOut) && fs.statSync(gpuMatteOut).size > 2000);
   }
 });
+
+// Output file size cannot distinguish a successful composite from an unmasked render.
+test('Track matte export checks actual pixels on stacked clips and refuses offline masks', async () => {
+  const ff = (...args) => execFileSync(bin, ['-v', 'error', '-y', ...args], { windowsHide: true, maxBuffer: 8e6 });
+  const white = path.join(dir, 'matte-top.mp4');
+  const matte = path.join(dir, 'matte-half.mp4');
+  const alpha = path.join(dir, 'opaque-black.png');
+  const gray = path.join(dir, 'gray.png');
+  const make = (file, filters) => ff('-f', 'lavfi', '-i', filters, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file);
+  make(white, 'color=white:s=320x180:r=30:d=1');
+  make(matte, 'color=black:s=320x180:r=30:d=1,drawbox=x=0:y=0:w=160:h=180:color=white:t=fill');
+  for (const [file, color] of [[alpha, 'black'], [gray, 'gray']]) {
+    ff('-f', 'lavfi', '-i', 'color=' + color + ':s=320x180,format=rgba', '-frames:v', '1', file);
+  }
+  const p = project();
+  p.clips[0].durationMs = 2000;
+  p.assets.push({ ...p.assets[0], id: 'white', filePath: white, hasAudio: false, durationMs: 1000 });
+  const top = { ...structuredClone(p.clips[0]), id: 'top', trackId: 'track-v2', assetId: 'white',
+    durationMs: 1000, sourceDurationMs: 1000, timelineStartMs: 1000 };
+  p.clips.push(top);
+  const mask = { shape: 'matte', mattePath: matte, maskMode: 'luma', feather: 0, x: 0, y: 0,
+    width: 0.25, height: 1, rotation: 0, invert: false };
+  let idx = 0;
+  const render = async (encoder, patch = {}) => {
+    top.mask = { ...mask, ...patch };
+    const outputPath = path.join(dir, 'matte-output-' + idx++ + '.mp4');
+    const config = { ...opts, encoder, outputPath };
+    if (encoder === 'auto') assert.equal(await api.canUseNativeGpuExport(p, config), true);
+    const result = await api.runProjectExport(p, config, () => {});
+    assert.equal(result.ok, true, result.error);
+    const pixels = ff('-i', outputPath, '-pix_fmt', 'gray', '-f', 'rawvideo', '-');
+    assert.equal(pixels.length, 320 * 180 * 60);
+    return (x, y = 90, t = 45) => pixels[(180 * t + y) * 320 + x];
+  };
+  const caps = await api.detectCapabilities();
+  for (const encoder of caps.nvencAvailable ? ['x264', 'auto'] : ['x264']) {
+    top.mask = { ...mask, mattePath: matte + '.missing' };
+    const cfg = { ...opts, encoder, outputPath: path.join(dir, 'offline.mp4') };
+    assert.equal(await api.canUseNativeGpuExport(p, cfg), false);
+    const offline = await api.runProjectExport(p, cfg, () => {});
+    assert.equal(offline.ok, false);
+    assert.match(offline.error, /missing track matte/i);
+    assert.equal(fs.existsSync(cfg.outputPath), false);
+    top.mask = mask;
+    assert.match(api.checkExportInputs(p, { ...cfg, outputPath: matte }), /protect the original/);
+    let at = await render(encoder);
+    assert.ok(at(80, 90, 5) < 30 && at(80) > 220 && at(240) < 30, encoder + ' delayed V2');
+    at = await render(encoder, { invert: true });
+    assert.ok(at(80) < 30 && at(240) > 220, encoder + ' invert');
+    at = await render(encoder, { mattePath: alpha, maskMode: 'alpha' });
+    assert.ok(at(80) > 220, encoder + ' alpha');
+    at = await render(encoder, { mattePath: gray, choke: 1 });
+    assert.ok(at(80) > 220, encoder + ' expand');
+    at = await render(encoder, { shape: 'linear' });
+    assert.ok(at(80, 45) > 220 && at(240, 135) < 30, encoder + ' linear mask direction');
+    top.transform.flipH = true;
+    at = await render(encoder);
+    assert.ok(at(80) < 30 && at(240) > 220, encoder + ' flip');
+    top.transform.flipH = false;
+    top.keyframes = { maskX: [
+      { timeMs: 0, value: -0.25, easing: 'easeInOut', id: 'a' },
+      { timeMs: 1000, value: 0.25, easing: 'easeInOut', id: 'b' },
+    ] };
+    at = await render(encoder, { shape: 'rectangle' });
+    assert.ok(at(80, 90, 32) > 220 && at(80, 90, 57) < 30 && at(240, 90, 57) > 220, encoder + ' keyframes');
+    top.keyframes = undefined;
+  }
+});
+
+test('Track matte offset survives edits, MCP relink clears stale URL and health checks offline files', async () => {
+  const id = begin();
+  get().updateSelectedMask({ shape: 'matte', mattePath: 'old.mp4', matteMediaUrl: 'old-url', matteOffsetMs: 60 });
+  get().trimClipLeft(id, 1000);
+  assert.equal(get().clips[0].mask.matteOffsetMs, 1060);
+  get().splitClipAtTime(id, 2500);
+  assert.equal(get().clips[1].mask.matteOffsetMs, 2560);
+  await api.executeMcpMethod('edit_clip', { clipId: id, mask: { mattePath: 'new.mp4' } });
+  assert.equal(get().clips[0].mask.matteMediaUrl, undefined);
+  assert.equal(get().clips[0].mask.matteOffsetMs, 0);
+  const prev = window.shutdacut;
+  try {
+    window.shutdacut = { checkMissingMedia: async paths => paths.filter(p => p === 'new.mp4') };
+    const audit = await api.executeMcpMethod('audit_timeline_health', {});
+    assert.equal(audit.data.healthy, false);
+    assert.equal(audit.data.hardwareGpuCheck.eligible, false);
+    assert.deepEqual(audit.data.missingMattes.map(m => m.clipId), [id]);
+  } finally { window.shutdacut = prev; }
+});
+
+test('Smart Mask retains its original target, discards stale edits and resets monitor pins', () => {
+  const id = begin();
+  const apply = api.captureMaskTarget(get().clips[0]);
+  get().setSmartMaskPickMode(true);
+  get().addSmartMaskPoint({ x: 0.5, y: 0.5, label: 1 });
+  get().addAssetToTimeline('media', 'track-v2', 0);
+  const other = get().clips.find(c => c.trackId === 'track-v2').id;
+  get().selectClip(other, 'replace');
+  assert.equal(get().smartMaskPoints.length, 0);
+  assert.equal(apply({ mattePath: 'tracked.mp4' }), true);
+  assert.equal(get().selectedClipId, other);
+  assert.equal(get().clips.find(c => c.id === other).mask?.mattePath, undefined);
+  assert.equal(get().clips.find(c => c.id === id).mask.mattePath, 'tracked.mp4');
+  const stale = api.captureMaskTarget(get().clips.find(c => c.id === id));
+  get().trimClipLeft(id, 300);
+  assert.equal(stale({ mattePath: 'stale.mp4' }), false);
+  get().setSmartMaskPickMode(true);
+  get().addSmartMaskPoint({ x: 0.1, y: 0.5, label: 0 });
+  get().startNewProject('New project', '16:9', 30);
+  assert.equal(get().smartMaskPickMode, false);
+  assert.equal(get().smartMaskPoints.length, 0);
+});

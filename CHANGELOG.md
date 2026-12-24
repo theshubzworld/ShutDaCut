@@ -2,6 +2,12 @@
 
 This history lists development changes and Windows releases, newest first. A build can appear here before it is published. See [GitHub Releases](https://github.com/theshubzworld/ShutDaCut/releases) for available downloads.
 
+## 0.9.1 — Track Matte & AI Smart Mask Hardening (GPU Parity, Offline Safety & SAM 3.1 Runtime)
+
+- **Native D3D11 GPU & Canvas Track Matte Parity (`shutdacut_gpu_render.cpp`, `compositor.ts`, `exporter.ts`):** Aligned track matte UV sampling with cropped viewports and vertically flipped face-biased frames, updated `shutdacut-gpu-render.exe`, and added FFmpeg `geq` expression evaluation for keyframeable animated shape masks (`maskX`, `maskY`, `maskWidth`, `maskHeight`, `maskRotation`).
+- **Missing Matte Export Safety & Offset Preservation (`exportSafety.ts`, `main.ts`, `speedCurves.ts`, `mcpHandler.ts`):** Blocked exports when an active track matte file is missing/offline (instead of silently rendering black), protected matte files from being overwritten as export destinations, preserved `matteOffsetMs` across blade splits and speed-ramp slicing, and cleared stale `matteMediaUrl` values when relinking via MCP.
+- **AI Smart Mask Reliability & Local ComfyUI SAM 3.1 Tracking (`smartMask.ts`, `smart_mask_worker.py`, `InspectorPanel.tsx`, `PreviewStage.tsx`, `editorStore.ts`):** Fixed `SAM 2.1 Tiny` tensor handling and worker tracking with anchor frames and speed-curve timing, added direct local ComfyUI Python runtime detection for `SAM 3.1` text-prompt tracking (no running server required), guarded async mask previews/tracking against stale clip switches, and added regression suites (`scripts/editor-regression.test.mjs`, `scripts/test_smart_mask.py`).
+
 ## 0.9.0 — Universal Track Matte, Keyframeable Shape Masks & ONNX DirectML AI Smart Mask (Zero-Fallback D3D11 GPU)
 
 - **Native Direct3D 11 GPU Track Matte (`shutdacut_gpu_render.cpp`, `compositor.ts`, `exporter.ts`, `InspectorPanel.tsx`):** Attach any grayscale/alpha mask video (`.mp4`/`.mov`/`.webm`) or `.png` to a `V2` clip via **Mask → AI Matte → Import Matte…** to cleanly composite AI-edited clothing/objects over crisp original `V1` footage — keeping real faces, backgrounds, and zero watermarks untouched. Runs **100% natively in D3D11 HLSL (`t7`/`t8`)** with a 9-tap GPU soft feather kernel, live **Expand/Choke (`-100%..+100%`)**, **Matte Sync Offset**, **Invert**, **Ruby-Lith Mask Overlay**, and **Onion-Skin / Difference V2-over-V1 Alignment** preview.

@@ -1027,7 +1027,11 @@ float4 mainPS(VSOut i) : SV_TARGET {
 
     // Cover / Contain source aspect mapping (honors independent boxScaleX/Y split-screen aspect & faceCropBias)
     float boxAsp = asp * (transform0.x / max(0.001, transform0.y));
-    float arRatio = boxAsp / max(0.001, srcAsp);
+    // Track mattes and their pictures use the same cropped viewport as Canvas.
+    bool trackMatte = mask0.x > 3.5;
+    float2 span = max(float2(0.01, 0.01), 1.0 - crop.xy - crop.zw);
+    float fitAsp = trackMatte ? srcAsp * span.x / span.y : srcAsp;
+    float arRatio = boxAsp / max(0.001, fitAsp);
     float2 suv = r;
     if (params0.w > 0.5) {
         if (abs(r.x) > 0.5 || abs(r.y) > 0.5) discard;
@@ -1044,9 +1048,14 @@ float4 mainPS(VSOut i) : SV_TARGET {
         suv += float2(0.5, 0.5);
     }
 
-    // Flip H / V
+    // Flip around the displayed box before the cover crop for face-biased framing.
     if (params2.y > 0.5) suv.x = 1.0 - suv.x;
-    if (params2.z > 0.5) suv.y = 1.0 - suv.y;
+    if (params2.z > 0.5) {
+        suv.y = 1.0 - suv.y;
+        if (trackMatte && params0.w > 0.5 && arRatio > 1.0)
+            suv.y -= 2.0 * clamp(chroma1.w, -0.35, 0.35) * (1.0 - 1.0 / arRatio);
+    }
+    if (trackMatte) suv = crop.xy + span * suv;
 
     // Crop bounds check
     if (suv.x < crop.x || suv.x > (1.0 - crop.z) || suv.y < crop.y || suv.y > (1.0 - crop.w)) {
@@ -1396,7 +1405,7 @@ static const char* HLSL_LAYER_PS_B = R"(
             float sdf = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
             mAlpha = 1.0 - smoothstep(-feather * 0.5, feather * 0.5, sdf);
         } else if (mShape == 3) { // linear split
-            mAlpha = smoothstep(-feather * 0.5, feather * 0.5, mr.x);
+            mAlpha = 1.0 - smoothstep(-feather * 0.5, feather * 0.5, mr.y);
         }
         if (mask2.x > 0.5) mAlpha = 1.0 - mAlpha;
         a *= saturate(mAlpha);
@@ -3024,6 +3033,10 @@ static int runRender(const RenderJob& job) {
             matteDecoders[i].spec.durMs = job.clips[i].durMs;
             matteDecoders[i].spec.srcStartMs = 0.0;
             matteDecoders[i].spec.speed = 1.0;
+            // NV12 has no alpha plane. Preserve real alpha on e.g. ProRes 4444.
+            matteDecoders[i].spec.forceFfmpegPipe = job.clips[i].matteMode == 1;
+            matteDecoders[i].spec.srcWHint = job.width;
+            matteDecoders[i].spec.srcHHint = job.height;
         }
     }
     std::vector<RgbaOverlayPipe> ovPipes(job.overlays.size());
@@ -3418,6 +3431,12 @@ static int runRender(const RenderJob& job) {
                 }
             }
 
+            if (c.maskShape == 4 && !hasActiveMatte) {
+                fprintf(stderr, "ERROR: Failed to decode track matte %s at %.1f ms\n",
+                        c.mattePath.c_str(), clampedLocalMs + c.matteOffsetMs);
+                return 22;
+            }
+
             float alpha = evalKeyframes(c.opacityKf, localMs, c.opacity);
             float dipBlack = 0.0f;
             float dipWhite = 0.0f;
@@ -3624,7 +3643,7 @@ static int runRender(const RenderJob& job) {
                     cb->chroma0[2] = c.chromaSmooth;
                     cb->chroma0[3] = c.chromaSpill;
                     cb->chroma1[0] = c.chromaR; cb->chroma1[1] = c.chromaG; cb->chroma1[2] = c.chromaB; cb->chroma1[3] = c.faceCropBias;
-                    cb->mask0[0] = (c.maskShape == 4 && !hasActiveMatte) ? 0.0f : (float)c.maskShape;
+                    cb->mask0[0] = (float)c.maskShape;
                     cb->mask0[1] = curMaskX;
                     cb->mask0[2] = curMaskY;
                     cb->mask0[3] = c.maskFeather;

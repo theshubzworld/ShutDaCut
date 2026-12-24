@@ -47,6 +47,7 @@ import { computeAutoBalancePatch, type ExposureStats } from './videoScopes';
 import {
   CLIP_FINISH_RESET_COLOR,
   useEditorStore,
+  captureMaskTarget,
   type CornerStyleMode,
   type IconPackMode,
   type LayoutFeelMode,
@@ -987,6 +988,10 @@ async function executeMcpMethod(
       }
       if (p.mask && typeof p.mask === 'object') {
         clipPatch.mask = { ...(target.mask || { shape: 'none', x: 0, y: 0, width: 0.65, height: 0.65, feather: 0.08, rotation: 0, invert: false }), ...(p.mask as Partial<ClipMask>) };
+        if (clipPatch.mask.mattePath !== target.mask?.mattePath) {
+          delete clipPatch.mask.matteMediaUrl;
+          clipPatch.mask.matteOffsetMs = (p.mask as Partial<ClipMask>).matteOffsetMs ?? 0;
+        }
       }
       if (p.chromaKey && typeof p.chromaKey === 'object') {
         clipPatch.chromaKey = { ...(target.chromaKey || { enabled: false, mode: 'chroma', keyColor: '#00D146', similarity: 0.28, smoothness: 0.12, spillSuppress: 0.55 }), ...(p.chromaKey as Partial<ClipChromaKey>) };
@@ -2155,6 +2160,12 @@ async function executeMcpMethod(
 
       // 8. Native Direct3D 11 Hardware GPU render eligibility check
       const hardwareGpuBlockers: Array<{ clipId: string; name: string; reason: string }> = [];
+      const masked = activeClips.filter(c => c.kind !== 'audio' && c.mask?.shape === 'matte');
+      const paths = [...new Set(masked.map(c => c.mask?.mattePath).filter((p): p is string => Boolean(p)))];
+      const offline = new Set(paths.length ? await window.shutdacut?.checkMissingMedia?.(paths) ?? paths : []);
+      const missingMattes = masked.filter(c => !c.mask?.mattePath || offline.has(c.mask.mattePath))
+        .map(c => ({ clipId: c.id, name: c.name, reason: 'Missing or unverified track matte', path: c.mask?.mattePath }));
+      hardwareGpuBlockers.push(...missingMattes);
       for (const c of visualClips) {
         if (c.videoFx?.denoise || c.videoFx?.deflicker) {
           hardwareGpuBlockers.push({ clipId: c.id, name: c.name, reason: 'Temporal CPU denoise/deflicker' });
@@ -2262,6 +2273,7 @@ async function executeMcpMethod(
       }
 
       const issueCount =
+        missingMattes.length +
         doubleStackedFx.length +
         invalidOrOverlongTransitions.length +
         legacyGridDoubleScale.length +
@@ -2276,6 +2288,7 @@ async function executeMcpMethod(
       return {
         data: {
           healthy: issueCount === 0,
+          missingMattes,
           issueCount,
           advisoryWarningCount,
           doubleStackedFx,
@@ -3038,6 +3051,8 @@ async function executeMcpMethod(
       }
       const engine = (p.engine === 'ben3' || p.engine === 'sam3_text' ? p.engine : 'sam2_tiny') as 'sam2_tiny' | 'ben3' | 'sam3_text';
       const points = Array.isArray(p.points) ? (p.points as Array<{ x: number; y: number; label: 1 | 0 }>) : undefined;
+      if (clip.kind !== 'video' && clip.kind !== 'image') throw new Error('Select an image or video clip.');
+      const applyMask = captureMaskTarget(clip);
       const res = await window.shutdacut.trackSmartMaskClip(
         {
           clipId: clip.id,
@@ -3045,6 +3060,9 @@ async function executeMcpMethod(
           sourceStartSec: (clip.sourceStartMs || 0) / 1000,
           durationSec: clip.durationMs / 1000,
           speed: clip.speed || 1,
+          speedCurve: clip.speedCurve,
+          curveWindow: clip.curveWindow,
+          speedCurvePoints: clip.speedCurvePoints,
           fps: s.fps || 30,
           engine,
           points,
@@ -3057,10 +3075,7 @@ async function executeMcpMethod(
       if (!res.ok || !res.mattePath) {
         throw new Error(res.error || 'Smart Mask tracking failed');
       }
-      const st = useEditorStore.getState();
-      st.selectClip(clip.id, 'replace');
-      st.commitHistorySnapshot();
-      st.updateSelectedMask({
+      if (!applyMask({
         shape: 'matte',
         mattePath: res.mattePath,
         matteMediaUrl: res.matteMediaUrl,
@@ -3069,7 +3084,7 @@ async function executeMcpMethod(
         invert: p.invert === true,
         smartMaskEngine: engine,
         smartMaskPrompt: typeof p.prompt === 'string' ? p.prompt : undefined,
-      });
+      })) throw new Error('The target clip changed during tracking. The matte was not applied.');
       return {
         data: {
           clipId: clip.id,

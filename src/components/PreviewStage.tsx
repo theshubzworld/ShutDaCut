@@ -1439,7 +1439,8 @@ export const PreviewStage: React.FC = () => {
                 Math.abs(rect.cx - prev.cx) < 0.002 &&
                 Math.abs(rect.cy - prev.cy) < 0.002 &&
                 Math.abs(rect.w - prev.w) < 0.002 &&
-                Math.abs(rect.h - prev.h) < 0.002
+                Math.abs(rect.h - prev.h) < 0.002 &&
+                JSON.stringify(rect.source) === JSON.stringify(prev.source)
               ) {
                 return prev;
               }
@@ -2176,21 +2177,39 @@ export const PreviewStage: React.FC = () => {
           )}
 
           {/* Direct On-Canvas Smart Mask Interactive Click Overlay (+/- points + instant Ruby-Lith preview) */}
-          {smartMaskPickMode && selectedClip && (selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
+          {smartMaskPickMode && selectedRect?.source && selectedClip && (selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
                 const rect = e.currentTarget.getBoundingClientRect();
                 if (rect.width <= 1 || rect.height <= 1) return;
-                const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+                const v = selectedRect.source!;
+                const dx = e.clientX - rect.left - rect.width * selectedRect.cx;
+                const dy = e.clientY - rect.top - rect.height * selectedRect.cy;
+                const a = v.rotation * Math.PI / 180;
+                const u = 0.5 + (dx*Math.cos(a) + dy*Math.sin(a)) * (v.flipH ? -1 : 1) / (rect.width * selectedRect.w);
+                const t = 0.5 + (dy*Math.cos(a) - dx*Math.sin(a)) * (v.flipV ? -1 : 1) / (rect.height * selectedRect.h);
+                if (u < 0 || t < 0 || u > 1 || t > 1) return;
+                const nx = v.x + v.w * u;
+                const ny = v.y + v.h * t;
                 const label: 1 | 0 = e.button === 2 || e.altKey ? 0 : 1;
                 addSmartMaskPoint({ x: nx, y: ny, label });
               }}
               onContextMenu={(e) => e.preventDefault()}
               className="absolute inset-0 z-30 cursor-crosshair select-none"
             >
+              <div className="absolute overflow-hidden pointer-events-none" style={{
+                width: `${selectedRect.w * 100}%`, height: `${selectedRect.h * 100}%`,
+                left: `${(selectedRect.cx - selectedRect.w / 2) * 100}%`,
+                top: `${(selectedRect.cy - selectedRect.h / 2) * 100}%`,
+                transform: `rotate(${selectedRect.source.rotation}deg) scale(${selectedRect.source.flipH ? -1 : 1}, ${selectedRect.source.flipV ? -1 : 1})`,
+              }}>
+              <div className="absolute" style={{
+                width: `${100 / selectedRect.source.w}%`, height: `${100 / selectedRect.source.h}%`,
+                left: `${-100 * selectedRect.source.x / selectedRect.source.w}%`,
+                top: `${-100 * selectedRect.source.y / selectedRect.source.h}%`,
+              }}>
               {smartMaskPreviewDataUrl && (
                 <div
                   className="absolute inset-0 pointer-events-none"
@@ -2214,6 +2233,8 @@ export const PreviewStage: React.FC = () => {
                   {pt.label === 1 ? '+' : '−'}
                 </div>
               ))}
+              </div>
+              </div>
               <div
                 onPointerDown={(e) => e.stopPropagation()}
                 className="absolute top-2.5 left-1/2 -translate-x-1/2 flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#0C0D0F]/92 border border-signal-400/50 text-[10px] text-[#F1F3F5] shadow-xl backdrop-blur-md whitespace-nowrap"

@@ -22,6 +22,15 @@ const AUDIO_FORMAT_EXT: Record<string, string> = {
   m4a: '.m4a',
 };
 
+export function missingMatteReason(c: ProjectPayload['clips'][number]): string | undefined {
+  if (c.mask?.shape !== 'matte') return;
+  const file = c.mask.mattePath;
+  try {
+    if (file && fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return;
+  } catch { /* An inaccessible file needs relinking too. */ }
+  return `Missing track matte for "${c.name}". Relink the matte or disable the mask before exporting.`;
+}
+
 export function checkExportInputs(project: ProjectPayload, config: ExportConfig): string | undefined {
   if (config.audioOnly) {
     const expectedExt = AUDIO_FORMAT_EXT[config.audioFormat || 'mp3'] || '.mp3';
@@ -33,7 +42,8 @@ export function checkExportInputs(project: ProjectPayload, config: ExportConfig)
   }
   if (fs.existsSync(config.outputPath)) {
     const dest = identity(config.outputPath);
-    if (project.assets.some(a => a.filePath && identity(a.filePath) === dest)) {
+    if (project.assets.some(a => a.filePath && identity(a.filePath) === dest) ||
+        project.clips.some(c => c.mask?.mattePath && identity(c.mask.mattePath) === dest)) {
       return 'This file is imported in the project. Choose a different export name to protect the original.';
     }
   }
@@ -50,6 +60,10 @@ export function checkExportInputs(project: ProjectPayload, config: ExportConfig)
     if (track.hidden && c.kind !== 'audio') continue;
     last = Math.max(last, c.timelineStartMs + c.durationMs);
     if (c.timelineStartMs >= end || c.timelineStartMs + c.durationMs <= start) continue;
+    if (!config.audioOnly && c.kind !== 'audio') {
+      const issue = missingMatteReason(c);
+      if (issue) return issue;
+    }
     if (c.kind === 'text' || c.kind === 'adjustment' || c.kind === 'backdrop') continue;
     const asset = c.assetId && assets.get(c.assetId);
     if (!asset || !asset.filePath) return `Missing media record for "${c.name}". Restore the asset or remove the clip.`;
